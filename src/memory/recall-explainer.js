@@ -70,10 +70,11 @@ export function createRecallExplainerMethod({
       : (cleanSpeaker ? [cleanSpeaker, wcFlag, wcFlag] : []);
     const inspectRows = db.prepareCached(`
       SELECT * FROM memory_facts
-      WHERE scope IN (${placeholders})${extraOwnerSql}
+      WHERE (scope IN (${placeholders})${extraOwnerSql})
+        AND (NOT (kind = 'habit' AND category = '候选习惯') OR (scope = ? AND owner_uid = ?))
       ORDER BY archived ASC, importance DESC, updated_at DESC
       LIMIT 100
-    `).all(...scopes, ...extraOwnerArgs);
+    `).all(...scopes, ...extraOwnerArgs, sc, cleanSpeaker);
 
     const actualSelected = recall({
       scope: sc,

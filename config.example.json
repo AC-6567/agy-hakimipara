@@ -1,5 +1,6 @@
 {
   "backend": "agy-cli",
+  "extensions": { "scheduler": { "enabled": false, "allowedExtensions": [] } },
   "agy": {
     "backendMode": "auto",
     "performance": {

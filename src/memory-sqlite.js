@@ -1,5 +1,5 @@
 import { createRecallExplainerMethod } from './memory/recall-explainer.js';
-import { createSleepConsolidationMethods } from './memory/sleep-consolidation.js';
+import { blocksHabitCandidate, createSleepConsolidationMethods, HABIT_CORRECTION_CUE } from './memory/sleep-consolidation.js';
 import { createAffectionAndProfileMethods } from './memory/affection-and-profiles.js';
 import { createSelfPromisesAndHistoryMethods } from './memory/self-promises-and-history.js';
 import { initSqliteMemorySchema } from './memory/schema-and-migrations.js';
@@ -614,8 +614,8 @@ export function createSqliteMemoryEngine({
   }
 
   const stmtInsertEvent = db.prepareCached(`
-    INSERT INTO raw_events(scope, group_id, user_id, nickname, text, is_self, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO raw_events(scope, group_id, user_id, nickname, text, is_self, created_at, habit_evidence)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const stmtUpsertActivity = db.prepareCached(`
     INSERT INTO member_profiles(group_id, user_id, nickname, summary, tags_json, msg_count, interaction_count, affinity, last_seen_at, updated_at)
@@ -924,6 +924,7 @@ export function createSqliteMemoryEngine({
     text = '',
     isSelf = false,
     isDirectToBot = false,
+    habitEvidence = false,
     ts = Date.now(),
   } = {}) {
     if (closed) return;
@@ -944,8 +945,21 @@ export function createSqliteMemoryEngine({
       : String(scope || (rawGid ? (isWc ? `wechat:group:${rawGid}` : `group:${rawGid}`) : (uid ? (isWc ? `wechat:private:${uid}` : `private:${uid}`) : 'global')));
     const profileGid = rawGid ? (isWc ? `wechat:${rawGid}` : rawGid) : (pm ? (isWc ? 'wechat:private' : 'private') : '');
     try {
-      const evRes = stmtInsertEvent.run(sc, profileGid, uid, cleanName, cleanText, isSelf ? 1 : 0, now);
+      const directEvidence = !isSelf && habitEvidence === true && /^\d{1,24}$/.test(uid);
+      const evRes = stmtInsertEvent.run(sc, profileGid, uid, cleanName, cleanText, isSelf ? 1 : 0, now, directEvidence ? 1 : 0);
       upsertRawEventSegFts(evRes.lastInsertRowid, cleanName, cleanText);
+      // Only new review-only candidates, not established memory/role settings.
+      // Match real chat origin and exact scope/owner, never identity aliases.
+      if (directEvidence && HABIT_CORRECTION_CUE.test(cleanText)) {
+        const candidates = db.prepareCached(`
+          SELECT id, content FROM memory_facts
+          WHERE scope = ? AND owner_uid = ? AND archived = 0 AND kind = 'habit' AND category = '候选习惯'
+        `).all(sc, uid);
+        for (const candidate of candidates) {
+          const theme = /提到「([^」]+)」/.exec(candidate.content)?.[1];
+          if (blocksHabitCandidate(cleanText, theme)) archiveFact(candidate.id, now);
+        }
+      }
       if (isSelf) {
         applyRoleBondTagsForSession(sc, cleanText, { userId: uid, nowMs: now });
         recordSelfFactsFromReply(cleanText, { scope: 'global', nowMs: now });
@@ -1180,6 +1194,10 @@ export function createSqliteMemoryEngine({
     return created;
   }
 
+  function isReviewOnlyHabit(kind, category, key) {
+    return (kind === 'habit' && category === '候选习惯') || String(key || '').startsWith('habit-candidate.');
+  }
+
   function addFact({
     scope = 'global',
     kind = 'fact',
@@ -1217,6 +1235,7 @@ export function createSqliteMemoryEngine({
     const cleanKind = String(kind || 'fact').slice(0, 24);
     const cleanCat = String(category || '其他').trim().slice(0, 16) || '其他';
     const cleanKey = String(factKey || '').trim().slice(0, 48);
+    if (isReviewOnlyHabit(cleanKind, cleanCat, cleanKey)) return { ok: false, reason: 'habit_candidate_reserved' };
     const cleanDate = String(eventDate || '').trim().slice(0, 24);
     const rawOwner = String(ownerUid || '').trim();
     const fallbackOwner = privM ? privM[1] : (isDesktopPet ? resolveOwnerQq() : '');
@@ -1253,7 +1272,8 @@ export function createSqliteMemoryEngine({
       }
     }
     const existing = existingRows.filter(
-      (r) => (r.visibility || 'public') === vis && String(r.owner_uid || '').trim() === cleanOwner,
+      (r) => !isReviewOnlyHabit(r.kind, r.category, r.fact_key)
+        && (r.visibility || 'public') === vis && String(r.owner_uid || '').trim() === cleanOwner,
     );
     for (const row of existing) {
       if (row.content === clean || jaccardBigram(row.content, clean) >= 0.78) {
@@ -1364,6 +1384,7 @@ export function createSqliteMemoryEngine({
     if (!Number.isSafeInteger(numId) || numId <= 0) return { ok: false, reason: 'invalid_id' };
     const cur = db.prepareCached(`SELECT * FROM memory_facts WHERE id = ?`).get(numId);
     if (!cur) return { ok: false, reason: 'not_found' };
+    if (isReviewOnlyHabit(cur.kind, cur.category, cur.fact_key)) return { ok: false, reason: 'habit_candidate_read_only' };
     const nextContent = content !== undefined ? String(content).trim() : cur.content;
     if (!passesMemoryQualityGate(nextContent)) return { ok: false, reason: 'rejected_by_quality_gate' };
     const nextCat = category !== undefined ? (String(category).trim().slice(0, 16) || '其他') : (cur.category || '其他');
@@ -1373,6 +1394,7 @@ export function createSqliteMemoryEngine({
       ? Math.max(nextImp, Number(cur.intrinsic_weight) || 0)
       : Math.max(Number(cur.intrinsic_weight) || 0, nextImp);
     const nextKey = factKey !== undefined ? String(factKey).trim().slice(0, 48) : (cur.fact_key || '');
+    if (isReviewOnlyHabit(nextKind, nextCat, nextKey)) return { ok: false, reason: 'habit_candidate_reserved' };
     const nextDate = eventDate !== undefined ? String(eventDate).trim().slice(0, 24) : (cur.event_date || '');
     const nextHooks = hooks !== undefined
       ? buildFactHooks(nextContent, hooks)
@@ -1554,7 +1576,7 @@ export function createSqliteMemoryEngine({
       rows = db.prepareCached(`
         SELECT f.id, f.content, e.model AS prev_model FROM memory_facts f
         LEFT JOIN memory_embeddings e ON f.id = e.fact_id
-        WHERE f.archived = 0
+        WHERE f.archived = 0 AND NOT (f.kind = 'habit' AND f.category = '候选习惯')
         ORDER BY f.importance DESC, f.updated_at DESC
         LIMIT ?
       `).all(lim);
@@ -1562,7 +1584,7 @@ export function createSqliteMemoryEngine({
       rows = db.prepareCached(`
         SELECT f.id, f.content, e.model AS prev_model FROM memory_facts f
         LEFT JOIN memory_embeddings e ON f.id = e.fact_id
-        WHERE f.archived = 0 AND (e.fact_id IS NULL OR COALESCE(e.model, '') <> ?)
+        WHERE f.archived = 0 AND NOT (f.kind = 'habit' AND f.category = '候选习惯') AND (e.fact_id IS NULL OR COALESCE(e.model, '') <> ?)
         ORDER BY CASE WHEN e.fact_id IS NULL THEN 0 ELSE 1 END, f.importance DESC, f.updated_at DESC
         LIMIT ?
       `).all(cleanModel, lim);
@@ -1570,7 +1592,7 @@ export function createSqliteMemoryEngine({
       rows = db.prepareCached(`
         SELECT f.id, f.content, e.model AS prev_model FROM memory_facts f
         LEFT JOIN memory_embeddings e ON f.id = e.fact_id
-        WHERE f.archived = 0 AND e.fact_id IS NULL
+        WHERE f.archived = 0 AND NOT (f.kind = 'habit' AND f.category = '候选习惯') AND e.fact_id IS NULL
         ORDER BY f.importance DESC, f.updated_at DESC
         LIMIT ?
       `).all(lim);
@@ -1770,8 +1792,8 @@ export function createSqliteMemoryEngine({
     const placeholders = scopes.map(() => '?').join(', ');
     const visClause = allowDm ? '1 = 1' : "(COALESCE(f.visibility, 'public') <> 'dm' AND f.scope NOT LIKE 'private:%' AND f.scope NOT LIKE '%:private:%' AND LOWER(f.scope) <> 'desktop:pet')";
     const visClausePlain = allowDm ? '1 = 1' : "(COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%' AND LOWER(scope) <> 'desktop:pet')";
-    const noInjectClauseF = includeNoInject ? '1 = 1' : 'COALESCE(f.no_inject, 0) = 0';
-    const noInjectClausePlain = includeNoInject ? '1 = 1' : 'COALESCE(no_inject, 0) = 0';
+    const noInjectClauseF = `NOT (f.kind = 'habit' AND f.category = '候选习惯') AND ${includeNoInject ? '1 = 1' : 'COALESCE(f.no_inject, 0) = 0'}`;
+    const noInjectClausePlain = `NOT (kind = 'habit' AND category = '候选习惯') AND ${includeNoInject ? '1 = 1' : 'COALESCE(no_inject, 0) = 0'}`;
     const crossScopeOwnerFts = interopPlan.crossScopeOwnerFts;
     const crossScopeOwnerPlain = interopPlan.crossScopeOwnerPlain;
     const crossOwnerArgs = interopPlan.crossOwnerArgs;
@@ -1950,6 +1972,7 @@ export function createSqliteMemoryEngine({
           }
           if (!cur || Number(cur.archived) !== 0) continue;
           if (!allowDm && isRowDmCheck(cur)) continue;
+          if (cur.kind === 'habit' && cur.category === '候选习惯') continue;
           if (!includeNoInject && Number(cur.no_inject) === 1) continue;
           if (factDecay(cur) <= 0) continue;
           if (!pool.has(cur.id)) pool.set(cur.id, cur);
@@ -2355,7 +2378,7 @@ export function createSqliteMemoryEngine({
     const scopes = interopPlan.scopes;
     const placeholders = scopes.map(() => '?').join(', ');
     const visClause = allowDm ? '1 = 1' : "(COALESCE(f.visibility, 'public') <> 'dm' AND f.scope NOT LIKE 'private:%' AND f.scope NOT LIKE '%:private:%' AND LOWER(f.scope) <> 'desktop:pet')";
-    const noInjectClauseF = includeNoInject ? '1 = 1' : 'COALESCE(f.no_inject, 0) = 0';
+    const noInjectClauseF = `NOT (f.kind = 'habit' AND f.category = '候选习惯') AND ${includeNoInject ? '1 = 1' : 'COALESCE(f.no_inject, 0) = 0'}`;
     const { crossScopeOwnerFts: ownerClause, crossOwnerArgs: ownerArgs } = interopPlan;
 
     let historyJob;

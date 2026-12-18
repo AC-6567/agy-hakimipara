@@ -6,6 +6,7 @@
  * - getMemberAffinity / getMemberDetail / collectMemberContextBundle；
  * - consolidateMember / consolidateMemberAsync / flushBacklog。
  */
+import { createHash } from 'node:crypto';
 import {
   tokenizeMultilingual,
 } from '../bm25-search.js';
@@ -37,6 +38,15 @@ import {
   sanitizeDisplayName,
   summarizeActiveTimeSlot,
 } from './text-and-member-heuristics.js';
+
+export const HABIT_CORRECTION_CUE = /(?:别再|不要再|不许再|别这么|不要这么)/u;
+export function blocksHabitCandidate(text, theme) {
+  const value = String(text || '');
+  return HABIT_CORRECTION_CUE.test(value) && (
+    /(?:这么|这样|那样)叫我/u.test(value)
+    || (Boolean(theme) && value.toLowerCase().includes(String(theme).toLowerCase()))
+  );
+}
 
 export function createSleepConsolidationMethods({
   db,
@@ -111,12 +121,13 @@ export function createSleepConsolidationMethods({
         `).all(sc);
         const kept = [];
         for (const r of rows) {
-          if (Number(r.no_inject) === 1) {
+          if (Number(r.no_inject) === 1 || r.kind === 'episodic') {
             kept.push(r);
             continue;
           }
           const dup = kept.find(
-            (k) => (k.visibility || 'public') === (r.visibility || 'public')
+            (k) => k.kind !== 'episodic' && Number(k.no_inject) !== 1
+              && (k.visibility || 'public') === (r.visibility || 'public')
               && String(k.owner_uid || '').trim() === String(r.owner_uid || '').trim()
               && jaccardBigram(k.content, r.content) >= 0.78,
           );
@@ -139,56 +150,104 @@ export function createSleepConsolidationMethods({
         }
       }
 
-      // 阶段 1.5（v20 episodic -> habit 归纳）：超过 7 天且 >=3 条同主题零散近期经历自动压缩为 1 条长期习惯，源经历软归档并标记 rolled_into
-      const episodicCutoff = nowMs - 7 * 24 * 60 * 60 * 1000;
+      // 人物・会话限定的待审核习惯。仅接受确实有三天原话支持的经历；
+      // 老数据缺失原话/日期/入站来源时不猜，不改既有习惯。
+      const episodicCutoff = nowMs - 7 * 86_400_000;
       const oldEpisodics = db.prepareCached(`
         SELECT * FROM memory_facts
         WHERE archived = 0 AND kind = 'episodic' AND COALESCE(rolled_into, 0) = 0
-          AND importance <= 3 AND COALESCE(no_inject, 0) = 0 AND created_at <= ?
-        ORDER BY created_at ASC
-        LIMIT 200
+          AND COALESCE(superseded_by, 0) = 0 AND importance <= 3 AND COALESCE(no_inject, 0) = 0
+          AND owner_uid <> '' AND event_date <> '' AND quote <> '' AND created_at <= ?
+        ORDER BY created_at DESC, id DESC LIMIT 200
       `).all(episodicCutoff);
       if (oldEpisodics.length >= 3) {
         const buckets = new Map();
+        const findEvidence = db.prepareCached(`
+          SELECT id, text, created_at FROM raw_events
+          WHERE scope = ? AND user_id = ? AND is_self = 0 AND habit_evidence = 1
+            AND created_at >= ? AND created_at < ?
+          ORDER BY id DESC LIMIT 250
+        `);
+        const findCorrections = db.prepareCached(`
+          SELECT text FROM raw_events
+          WHERE scope = ? AND user_id = ? AND is_self = 0 AND habit_evidence = 1 AND created_at <= ?
+            AND (text LIKE '%别再%' OR text LIKE '%不要再%' OR text LIKE '%不许再%' OR text LIKE '%别这么%' OR text LIKE '%不要这么%')
+          ORDER BY id DESC LIMIT 201
+        `);
+        const existingCandidate = db.prepareCached(`
+          SELECT 1 FROM memory_facts
+          WHERE scope = ? AND owner_uid = ? AND visibility = ? AND fact_key = ? LIMIT 1
+        `);
+        const linkEvidence = db.prepareCached('UPDATE memory_facts SET rolled_into = ? WHERE id = ?');
+        const normalizeQuote = (value) => String(value || '').trim().replace(/\s+/g, ' ');
+        const unattributedCue = /[「」『』“”"`]|\[CQ:|(?:转发|引用|原话|他说|她说|机器人说|猫猫说)/iu;
         for (const ep of oldEpisodics) {
-          const bKey = `${ep.scope}|${ep.visibility || 'public'}|${ep.owner_uid || ''}`;
-          if (!buckets.has(bKey)) buckets.set(bKey, []);
-          buckets.get(bKey).push(ep);
+          const match = /^(?:(?:qq|wechat):)?(group|private):(\d{1,24})$/.exec(ep.scope);
+          const owner = String(ep.owner_uid || '');
+          if (!match || !/^\d{1,24}$/.test(owner)) continue;
+          const priv = match[1] === 'private';
+          if (priv ? ep.visibility !== 'dm' || match[2] !== owner : ep.visibility !== 'public') continue;
+          const date = ep.event_date;
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+          const start = Date.parse(`${date}T00:00:00+08:00`);
+          if (!Number.isFinite(start) || start <= 0 || getAffectionBeijingDate(start) !== date || start > episodicCutoff) continue;
+          const quote = normalizeQuote(ep.quote);
+          if (quote.length < 3 || unattributedCue.test(quote) || HABIT_CORRECTION_CUE.test(quote)) continue;
+          const raw = findEvidence.all(ep.scope, owner, start, Math.min(start + 86_400_000, episodicCutoff + 1))
+            .find((e) => normalizeQuote(e.text) === quote && Number(e.created_at) <= Number(ep.created_at));
+          if (!raw) continue;
+          const key = JSON.stringify([ep.scope, ep.visibility, owner]);
+          if (!buckets.has(key)) buckets.set(key, []);
+          buckets.get(key).push({ ep, date, quote, eventId: raw.id });
         }
-        for (const [, epRows] of buckets.entries()) {
-          if (epRows.length < 3) continue;
+        for (const rows of buckets.values()) {
+          if (rows.length < 3) continue;
+          const first = rows[0].ep;
+          const corrections = findCorrections.all(first.scope, first.owner_uid, nowMs);
+          // Do not overrule an existing boundary if the bounded scan is incomplete.
+          if (corrections.length >= 201) continue;
           const tokenToRows = new Map();
-          for (const ep of epRows) {
-            const toks = [...new Set(tokenizeMultilingual(ep.content).filter((t) => isCleanTagToken(t) && t.length >= 2))];
+          for (const row of rows) {
+            const toks = [...new Set(tokenizeMultilingual(row.ep.content)
+              .filter((t) => isCleanTagToken(t) && t.length >= 2 && row.quote.toLowerCase().includes(t.toLowerCase())))];
             for (const tk of toks) {
               if (!tokenToRows.has(tk)) tokenToRows.set(tk, []);
-              tokenToRows.get(tk).push(ep);
+              tokenToRows.get(tk).push(row);
             }
           }
           const sortedThemes = [...tokenToRows.entries()]
-            .filter(([, list]) => list.length >= 3)
             .sort((a, b) => b[1].length - a[1].length || b[0].length - a[0].length);
           const consumedIds = new Set();
-          for (const [themeTok, list] of sortedThemes) {
-            const avail = list.filter((x) => !consumedIds.has(x.id));
-            if (avail.length < 3) continue;
-            const sampleSnips = avail.slice(-2).map((x) => x.content.slice(0, 26)).join('；');
-            const base = avail[avail.length - 1];
-            const habitContent = `长期习惯：多次出现与「${themeTok}」相关的日常（例如：${sampleSnips}）`.slice(0, 180);
+          for (const [theme, list] of sortedThemes) {
+            if (corrections.some(({ text }) => blocksHabitCandidate(text, theme))) continue;
+            const uniqueDays = new Set();
+            const uniqueEvents = new Set();
+            const evidence = [];
+            for (const row of list) {
+              if (consumedIds.has(row.ep.id) || uniqueDays.has(row.date) || uniqueEvents.has(row.eventId)) continue;
+              uniqueDays.add(row.date);
+              uniqueEvents.add(row.eventId);
+              evidence.push(row);
+            }
+            if (evidence.length < 3) continue;
+            const key = `habit-candidate.${createHash('sha256').update(theme.toLowerCase()).digest('hex').slice(0, 24)}`;
+            // Existing/archive entries act as a dismissal marker. Keep source
+            // episodes available for ordinary recall rather than hiding them.
+            if (existingCandidate.get(first.scope, first.owner_uid, first.visibility, key)) continue;
+            const dates = [...uniqueDays].sort();
+            const habitContent = `候选习惯：该会话本人在 ${dates.length} 个不同日期提到「${theme}」（${dates[0]} 至 ${dates.at(-1)}），待核对。`.slice(0, 180);
             const habitHooks = buildFactHooks(habitContent);
-            const habitValence = inferFactValence(habitContent);
             const insHabit = stmtInsertFact.run(
-              base.scope, 'habit', '生活', '', '', base.owner_uid || '', base.visibility || 'public', 0,
-              avail.some((x) => Number(x.first_era) === 1) ? 1 : 0,
-              habitContent, habitHooks, '', 3, 4, habitValence, nowMs, nowMs,
+              first.scope, 'habit', '候选习惯', key, '', first.owner_uid, first.visibility, 1, 0,
+              habitContent, habitHooks, '', 3, 3, 0, nowMs, nowMs,
             );
             const habitId = Number(insHabit.lastInsertRowid);
-            upsertMemoryFactSegFts(habitId, habitContent, '', habitHooks);
-            const stmtRoll = db.prepareCached('UPDATE memory_facts SET archived = 1, rolled_into = ?, updated_at = ? WHERE id = ?');
-            for (const srcRow of avail) {
-              stmtRoll.run(habitId, nowMs, srcRow.id);
-              consumedIds.add(srcRow.id);
+            upsertMemoryFactSegFts(habitId, habitContent, key, habitHooks);
+            for (const { ep } of evidence) {
+              linkEvidence.run(habitId, ep.id);
+              consumedIds.add(ep.id);
             }
+            writeAudit('habit_candidate', 'fact', first.scope, String(habitId), `跨 ${dates.length} 天；源经历 #${evidence.map(({ ep }) => ep.id).join(', #')}`, nowMs);
             habitsRolledUp += 1;
           }
         }
@@ -639,27 +698,30 @@ export function createSleepConsolidationMethods({
       SELECT * FROM memory_facts
       WHERE archived = 0 AND COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%' AND LOWER(scope) <> 'desktop:pet'
         AND ${factOwnerWhere.sql}
+        AND (NOT (kind = 'habit' AND category = '候选习惯') OR (scope = ? AND owner_uid = ?))
       ORDER BY CASE WHEN scope = ? THEN 0 ELSE 1 END, importance DESC, updated_at DESC
       LIMIT 80
-    `).all(...factOwnerWhere.args, scopeKey);
+    `).all(...factOwnerWhere.args, scopeKey, uid, scopeKey);
 
     const dmFacts = db.prepareCached(`
       SELECT * FROM memory_facts
       WHERE archived = 0
+        AND (NOT (kind = 'habit' AND category = '候选习惯') OR (scope = ? AND owner_uid = ?))
         AND (
           scope IN (${dmPlaceholders})
           OR (visibility = 'dm' AND ${factOwnerWhere.sql})
         )
       ORDER BY importance DESC, updated_at DESC
       LIMIT 80
-    `).all(...dmScopes, ...factOwnerWhere.args);
+    `).all(scopeKey, uid, ...dmScopes, ...factOwnerWhere.args);
 
     const archivedFacts = db.prepareCached(`
       SELECT * FROM memory_facts
       WHERE archived = 1
+        AND (NOT (kind = 'habit' AND category = '候选习惯') OR (scope = ? AND owner_uid = ?))
         AND (${factOwnerWhere.sql} OR (scope IN (${dmPlaceholders}) AND COALESCE(owner_uid, '') = ''))
       ORDER BY updated_at DESC LIMIT 60
-    `).all(...factOwnerWhere.args, ...dmScopes);
+    `).all(scopeKey, uid, ...factOwnerWhere.args, ...dmScopes);
 
     const relOwnerWhere = buildClusterWhereSql(clusterMembers, 'owner_uid', 'scope');
     const relations = isPriv
@@ -1210,12 +1272,12 @@ export function createSleepConsolidationMethods({
             const existingFacts = isPrivate
               ? db.prepareCached(`
                   SELECT category, fact_key AS factKey, content FROM memory_facts
-                  WHERE archived = 0 AND (owner_uid = ? OR scope = ?) AND COALESCE(visibility, 'public') = 'dm'
+                  WHERE archived = 0 AND NOT (kind = 'habit' AND category = '候选习惯') AND (owner_uid = ? OR scope = ?) AND COALESCE(visibility, 'public') = 'dm'
                   ORDER BY importance DESC, updated_at DESC LIMIT 20
                 `).all(uid, scopeKey)
               : db.prepareCached(`
                   SELECT category, fact_key AS factKey, content FROM memory_facts
-                  WHERE archived = 0 AND owner_uid = ? AND scope IN (?, 'global')
+                  WHERE archived = 0 AND NOT (kind = 'habit' AND category = '候选习惯') AND owner_uid = ? AND scope IN (?, 'global')
                     AND COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%'
                   ORDER BY importance DESC, updated_at DESC LIMIT 20
                 `).all(uid, scopeKey);

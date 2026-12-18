@@ -231,7 +231,7 @@ export function createSendChainAndPromptQueue(deps) {
     }
   }
 
-  function sendToQQ(key, msg, { ai = false, segments = null } = {}) {
+  function sendToQQ(key, msg, { ai = false, segments = null, checkCurrentTarget = null } = {}) {
     const safeMsg = redactKnownTokensOnly(msg);
     const parsedTarget = typeof parsePlatformKey === 'function' ? parsePlatformKey(key) : null;
     const kind = parsedTarget ? parsedTarget.kind : key.split(':')[0];
@@ -246,7 +246,11 @@ export function createSendChainAndPromptQueue(deps) {
       try { beforeAiTextSend(key); } catch {}
     }
     let sendChain = sendChainFor(key);
-    const assertSendAllowed = captureSendGuard(key, { ai });
+    const checkSendPolicy = captureSendGuard(key, { ai });
+    const assertSendAllowed = () => {
+      if (checkCurrentTarget && checkCurrentTarget() !== true) throw new Error('发送目标已不再获准');
+      return checkSendPolicy();
+    };
     let thisCallFailed = false;
     // 最后一段确认后即可返回结果，后续同会话发送仍排在冷却之后。
     // 嵌套发送由外层链串行化，必须在本次调用内等完间隔。
@@ -595,7 +599,7 @@ export function createSendChainAndPromptQueue(deps) {
     return JSON.stringify([!!owner, owner?.ownerQq ?? owner?.ownerQQ, owner?.ownerWechatId]);
   }
 
-  function inputPlan(key, st, context, reason) {
+  function inputPlan(key, st, context, reason, visionRows = st?.unread) {
     // Context includes sender names and earlier replies. Classify only new user text.
     const incoming = (st?.unread || []).filter(m => m && !m.isSelf).slice(-8);
     const texts = incoming.map(m => String(m.plain || m.text || '').trim());
@@ -609,7 +613,7 @@ export function createSendChainAndPromptQueue(deps) {
     const hasAnyMedia = incoming.some(m => m.hasMedia || m.media?.length || m.hasForward);
     const skipRemoteEmbed = Boolean(fast?.shortChatSkipRemoteEmbed !== false && !deepFactCue && !hasAnyMedia && query.length > 0 && query.length <= 24);
     const { explicit, defer } = classifyWakeVision({
-      isGroup: isGroupSessionKey(key), wakeReason: reason, unreadMessages: st?.unread,
+      isGroup: isGroupSessionKey(key), wakeReason: reason, unreadMessages: visionRows,
     });
     const recall = history ? Number(cfg.semanticAux?.historyEmbedTimeoutMs) || 1200
       : Number(cfg.semanticAux?.wakeEmbedTimeoutMs) || 150;
@@ -692,7 +696,7 @@ export function createSendChainAndPromptQueue(deps) {
   function startWakeInputs(key, reason, st, snapshotLimit) {
     const recall = !ownerContext?.isTargetKey?.(key) && cfg.semanticAux?.enabled && cfg.semanticAux?.embeddingEnabled
       && cfg.socialV2?.memoryV2?.enabled !== false && typeof sqliteMemory?.recallAsync === 'function';
-    const hasMedia = st.unread?.some(m => m?.hasMedia);
+    const hasMedia = st.unread?.some(m => m?.hasMedia || m?.media?.length);
     if (!recall && !hasMedia) return null;
     const query = extractContextQueryV2(st);
     const plan = inputPlan(key, st, query, reason);
@@ -986,7 +990,11 @@ export function createSendChainAndPromptQueue(deps) {
         ? extractContextQueryV2(wakeState)
         : '';
       slangContextQuery = wakeContextQuery || (typeof extractContextQueryV2 === 'function' ? extractContextQueryV2(wakeState) : '');
-      const plan = inputPlan(key, wakeState, wakeContextQuery, opts.wakeReason);
+      // Vision must only classify messages actually included in this turn, not
+      // arrivals after the snapshot window. Keep raw media metadata for classification.
+      const visionSeqs = new Set(wakeSnapshot?.messages?.map(msg => msg.seq));
+      const visionRows = (wakeState.unread || []).filter(msg => visionSeqs.has(msg.seq));
+      const plan = inputPlan(key, wakeState, wakeContextQuery, opts.wakeReason, visionRows);
       const deferVision = !wakeSnapshot || plan.deferVision;
       const reuse = early && early.access === plan.access && early.st === wakeState && early.seq === wakeState.lastUnreadSeq
         && early.token === wakeToken && early.query === wakeContextQuery;
@@ -1039,6 +1047,12 @@ export function createSendChainAndPromptQueue(deps) {
         if (preCachedImages.length) {
           wakeSnapshot.preCachedImages = preCachedImages;
         }
+        const hasImageInSnapshot = visionRows.some(row => Array.isArray(row.media) && row.media.length
+          ? row.media.some(item => ['image', 'face', 'sticker'].includes(item?.kind || item?.type))
+          : row.hasMedia);
+        const uncachedImageHint = preCachedImages.length === 0 && hasImageInSnapshot && cfg.socialV2?.tools?.getImages !== false
+          ? ' 若需看图，请对快照中对应消息调用 qq_get_message_images，传入当前 key 和该消息的 messageId，按本轮只读工具参数说明调用；不要用其他消息或猜测替代。'
+          : '';
         const skippedNote = Number(wakeSnapshot.skippedOlderUnreadCount) > 0
           ? `（已聚焦含触发消息的最新窗口，略过更早 ${wakeSnapshot.skippedOlderUnreadCount} 条潜水期未读；如需翻更早上下文可查最近消息/历史）`
           : '';
@@ -1046,7 +1060,7 @@ export function createSendChainAndPromptQueue(deps) {
           const visionDirectNote = externalNativeVisionReady ? '图片已作为原生多模态画面直接附带，无需额外调看图工具，可直接流式回复。' : '';
           snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n快照已完整${skippedNote}，无需再查未读或等待。${visionDirectNote}仅确认已处理的本地 seq=${wakeSnapshot.readThroughSeq}，新消息留待下轮。`;
         } else if (dietEligible && !preCachedImages.length) {
-          snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n（接续本会话：上方为本轮增量消息${skippedNote}，partial=true 可调 qq_get_unread_messages(afterSeq=readThroughSeq)，收尾请用快照 readThroughSeq）`;
+          snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n（接续本会话：上方为本轮增量消息${skippedNote}，partial=true 可调 qq_get_unread_messages(afterSeq=readThroughSeq)，收尾请用快照 readThroughSeq）${uncachedImageHint}`;
         } else {
           const activeAgyMode = String(api?.getEffectiveBackend?.() || api?.backendMode || cfg?.agy?.backendMode || cfg?.agy?.mode || '').trim().toLowerCase();
           const isClientLsVisionMode = Boolean(isAgyBackend && !checkExtBackend() && activeAgyMode !== 'agy-cli');
@@ -1061,7 +1075,7 @@ export function createSendChainAndPromptQueue(deps) {
             ? (isClientLsVisionMode
               ? ' 消息含图片或动图，请先调 qq_get_message_images(key, messageId, token)；若返回 [Resource offloaded to ...]，该当前会话 media_* 已免弹窗预授权，必须立即调 read_file 读该会话下的 media_* 文件看图（多图也可传 imageIndex=1..N 逐张内联查看；仅禁调 read_file 读 media-cache 本地缓存路径）。'
               : ' 若快照含 preCachedImages，可直接 read_file(Path=filePath) 看图后一步回复，无需再调 qq_get_message_images。')
-            : '';
+            : uncachedImageHint;
           snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n以上消息已提供${skippedNote}，无需重复查询；partial=true 时用 qq_get_unread_messages(afterSeq=readThroughSeq) 继续读取。${waitSnapGuide}${imgHint}收尾只确认你已处理的 readThroughSeq（本地 seq，非 QQ messageId），传给 qq_mark_read 或 qq_set_wake_config 的 throughSeq；新到消息留待处理。`;
         }
         auditSections.snapshot = snapBlock;

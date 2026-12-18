@@ -211,6 +211,14 @@ export function createConfigAndTokenGuard({
     const file = readJsonSafe(p, null, true);
     if (!file || typeof file !== 'object' || Array.isArray(file)) throw new Error(`配置格式错误：${p}`);
     const cfg = {
+      // Only local, explicit installs can enable scheduled plugin notifications.
+      extensions: {
+        scheduler: {
+          enabled: file.extensions?.scheduler?.enabled === true,
+          allowedExtensions: Array.isArray(file.extensions?.scheduler?.allowedExtensions)
+            ? file.extensions.scheduler.allowedExtensions.slice(0, 8) : [],
+        },
+      },
       backend: 'agy-cli',
       dsh: {
         baseUrl: 'http://127.0.0.1:3080',

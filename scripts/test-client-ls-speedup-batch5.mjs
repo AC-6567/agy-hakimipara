@@ -1513,6 +1513,17 @@ test('图片占位符不冒充看图指令，直接点名单图保留视觉上�
   assert.deepEqual(classify('[图片]', false, 'private'), { explicit: true, defer: false });
   assert.deepEqual(classify('好呀[表情123]', false, 'private'), { explicit: false, defer: false });
   assert.deepEqual(classify('这张图写的什么[图片]', true, 'atMention'), { explicit: true, defer: false });
+  for (const reason of ['poke', 'keyword:看图', 'anyMessage@seq6']) {
+    assert.equal(classify('猫猫帮我看看这张图[图片]', true, reason).defer, false);
+  }
+  assert.equal(classify('[图片]', true, 'anyMessage').defer, true);
+  const poke = rows => classifyWakeVision({ isGroup: true, wakeReason: 'poke', unreadMessages: rows });
+  const shot = { plain: '[图片]', hasMedia: true, media: [{ kind: 'image' }] };
+  const notice = { plain: '[拍一拍]' };
+  assert.equal(poke([shot, notice]).defer, false);
+  assert.equal(poke([shot, { plain: '换个话题' }, notice]).defer, true);
+
+
 });
 
 test('完整快照续聊只复用相同话题与印象，三次跳过后刷新，更新与轮换立即重发', async () => {
@@ -1619,4 +1630,23 @@ test('极速抽屉：QQ 简单问句默认关闭，只保存本项，后端未�
   assert.equal(compact.checked, false);
   assert.equal(compact.disabled, false);
   assert.match(toasts.at(-1), /保存失败/);
+});
+
+
+test('image cache miss has a scoped fallback in both fresh and delta prompts', async () => {
+  const env = buildEndToEndPromptPipeline();
+  const cue = '若需看图，请对快照中对应消息调用 qq_get_message_images';
+  await env.queueRuntime.deliverPromptNow(env.key, '', { wakeReason: 'anyMessage' });
+  assert.ok(!env.dispatchedPrompts.at(-1).includes(cue), 'text-only turns have no media hint');
+  for (const seq of [6, 7]) {
+    env.snapRuntime.acknowledgeMessagesV2(env.st, seq - 1);
+    env.sessionStats.conversationId ||= 'same-conversation';
+    env.sessionStats.convTurns = seq - 5;
+    env.pushIncoming(seq, '群友', '猫猫，这张图写了什么？[图片]', { hasMedia: true, media: [{ kind: 'image' }] });
+    await env.queueRuntime.deliverPromptNow(env.key, '', { wakeReason: 'anyMessage' });
+    const prompt = env.dispatchedPrompts.at(-1);
+    assert.equal(extractSnapshotFromPrompt(prompt).messages.at(-1).seq, seq);
+    assert.ok(prompt.includes(cue), 'scoped cache-miss hint is present');
+    assert.ok(!extractSnapshotFromPrompt(prompt).preCachedImages);
+  }
 });

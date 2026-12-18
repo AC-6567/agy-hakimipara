@@ -57,7 +57,7 @@ export function createWikiDlqAndRelationMethods({
     for (const sc of groupScopes) {
       const facts = db.prepareCached(`
         SELECT category, content, importance, hits FROM memory_facts
-        WHERE scope = ? AND archived = 0 AND COALESCE(visibility, 'public') <> 'dm'
+        WHERE scope = ? AND archived = 0 AND NOT (kind = 'habit' AND category = '候选习惯') AND COALESCE(visibility, 'public') <> 'dm'
         ORDER BY importance DESC, hits DESC, updated_at DESC LIMIT 18
       `).all(sc);
       const gm = db.prepareCached(`SELECT summary FROM group_memories WHERE scope = ?`).get(sc);
@@ -98,12 +98,12 @@ export function createWikiDlqAndRelationMethods({
       const facts = isPriv
         ? db.prepareCached(`
             SELECT category, content, importance FROM memory_facts
-            WHERE archived = 0 AND (owner_uid = ? OR scope = ?) AND COALESCE(visibility, 'public') = 'dm'
+            WHERE archived = 0 AND NOT (kind = 'habit' AND category = '候选习惯') AND (owner_uid = ? OR scope = ?) AND COALESCE(visibility, 'public') = 'dm'
             ORDER BY importance DESC, updated_at DESC LIMIT 14
           `).all(p.user_id, scopeKey)
         : db.prepareCached(`
             SELECT category, content, importance FROM memory_facts
-            WHERE archived = 0 AND owner_uid = ? AND COALESCE(visibility, 'public') <> 'dm'
+            WHERE archived = 0 AND NOT (kind = 'habit' AND category = '候选习惯') AND owner_uid = ? AND COALESCE(visibility, 'public') <> 'dm'
             ORDER BY importance DESC, updated_at DESC LIMIT 14
           `).all(p.user_id);
       const tags = safeParseJsonArray(p.tags_json, 8);
@@ -171,7 +171,7 @@ export function createWikiDlqAndRelationMethods({
       const isPriv = /^(?:(?:qq|wechat):)?private:/i.test(sc);
       const dayFacts = db.prepareCached(`
         SELECT category, content FROM memory_facts
-        WHERE scope = ? AND archived = 0 AND updated_at >= ?
+        WHERE scope = ? AND archived = 0 AND updated_at >= ? AND NOT (kind = 'habit' AND category = '候选习惯')
           AND (${isPriv ? '1 = 1' : "COALESCE(visibility, 'public') <> 'dm'"})
         ORDER BY importance DESC, updated_at DESC LIMIT 8
       `).all(sc, dayWindowStart);

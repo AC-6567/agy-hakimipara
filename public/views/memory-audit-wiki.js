@@ -93,8 +93,9 @@ function renderFactRowHtml(f, { allowArchive = true } = {}) {
   const impOpts = [5, 4, 3, 2, 1].map((n) => `<option value="${n}"${Number(f.importance) === n ? ' selected' : ''}>★${n}</option>`).join('');
   const isEpisodic = String(f.kind || '').toLowerCase() === 'episodic';
   const isNoInject = Boolean(f.noInject || f.no_inject);
+  const reviewOnly = (f.kind === 'habit' && f.category === '候选习惯') || String(f.fact_key || '').startsWith('habit-candidate.');
   const kindPill = `<span class="mem-kind-pill${isEpisodic ? ' is-episodic' : ''}">${isEpisodic ? '短期事件' : '长期特征'}</span>`;
-  const noInjectPill = isNoInject
+  const noInjectPill = reviewOnly ? '<span class="mem-kind-pill">仅审阅</span>' : isNoInject
     ? '<span class="mem-kind-pill apple-badge-indigo" title="永久保留、永不自动清理，且绝不自动注入对话上下文（0 Token）">📌 永久不注入</span>'
     : '';
   return `<div class="mem-fact-item" data-fact-id="${f.id}">
@@ -105,11 +106,13 @@ function renderFactRowHtml(f, { allowArchive = true } = {}) {
         <div class="meta">★${f.importance || 3} · 印证 ×${f.hits || 1}${f.fact_key ? ` · 键:${esc(f.fact_key)}` : ''}${f.event_date ? ` · 日期:${esc(f.event_date)}` : ''} · 更新 ${formatMemTime(f.updated_at)}</div>
       </div>
       <div class="row" style="gap:4px;flex-shrink:0">
+        ${reviewOnly ? '' : `
         <button type="button" class="small" data-fact-noinject="${f.id}" data-noinject="${isNoInject ? '1' : '0'}" title="${isNoInject ? '恢复允许按相关度自动注入上下文' : '设为永久记忆卡：永不清理且绝不自动注入（0 Token）'}">${isNoInject ? '📤 恢复注入' : '📌 不注入'}</button>
-        <button type="button" class="small" data-fact-meta-toggle="${f.id}">元信息</button>
+        <button type="button" class="small" data-fact-meta-toggle="${f.id}">元信息</button>` }
         ${allowArchive ? `<button type="button" class="small is-subtle-danger" data-fact-archive="${f.id}">归档</button>` : ''}
       </div>
     </div>
+    ${reviewOnly ? '' : `
     <div class="mem-fact-meta-box" data-fact-meta-box="${f.id}" hidden>
       <select data-fedit-cat="${f.id}" aria-label="分类">${catOpts}</select>
       <select data-fedit-kind="${f.id}" aria-label="时效类型">
@@ -122,7 +125,7 @@ function renderFactRowHtml(f, { allowArchive = true } = {}) {
       <input type="text" data-fedit-content="${f.id}" value="${esc(f.content)}" style="grid-column:span 2">
       <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;grid-column:span 2"><input type="checkbox" data-fedit-noinject="${f.id}"${isNoInject ? ' checked' : ''} style="width:auto"> 📌 永久不注入（仅按需检索可见，0 自动注入且永不清理）</label>
       <button type="button" class="small primary" data-fact-save="${f.id}">保存条目</button>
-    </div>
+    </div>`}
   </div>`;
 }
 

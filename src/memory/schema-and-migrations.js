@@ -227,6 +227,9 @@ export function initSqliteMemorySchema(db, log = () => {}) {
     }
   }
 
+  // Old records have no trustworthy direct-vs-quoted provenance.
+  ensureColumns('raw_events', [['habit_evidence', 'INTEGER NOT NULL DEFAULT 0']]);
+
   ensureColumns('memory_facts', [
     ['category', "TEXT NOT NULL DEFAULT '其他'"],
     ['fact_key', "TEXT NOT NULL DEFAULT ''"],

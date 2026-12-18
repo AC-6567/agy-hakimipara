@@ -620,6 +620,19 @@
             </div>
           </div>
 
+          <details class="settings-group" id="v2OpSyntheticPreview">
+            <summary>主动搭话 · 合成场景预览（不会发送）</summary>
+            <div class="settings-content">
+              <p class="meta">固定示例：几天来聊过夜景摄影。不读取或修改你的会话、角色卡和设置。</p>
+              <ul>
+                <li data-preview-decision="defer">刚冷场：暂缓，不马上追问。</li>
+                <li data-preview-decision="speak">冷却结束：夜景摄影可成为候选，不代表会发送。</li>
+                <li data-preview-decision="quiet">明确要求不再提起：继续保持安静，冷却结束也不恢复。</li>
+                <li data-preview-decision="quiet">免打扰：保持安静，不进入话题选择。</li>
+              </ul>
+            </div>
+          </details>
+
           <!-- 零空转自驱引擎 v20：0-Token 本地静默门卫 & 30 天买账度自学习实时遥测 -->
           <div class="v2-op-lifecycle-grid u-mt-8" id="v2OpAutonomyV20Strip">
             <div class="v2-op-lifecycle-card" id="v2OpGateCard">
