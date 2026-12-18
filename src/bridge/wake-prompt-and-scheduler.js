@@ -270,7 +270,12 @@ export function createWakePromptAndScheduler(deps) {
       const participantHit = Array.isArray(t.participants) && t.participants.some((p) => p && lowerPlain.includes(String(p)));
       if (topicHit || participantHit) t.lastMentionAt = Date.now();
     }
-    const bfImages = (cfg.socialV2?.fastPath?.asyncVisionBackfill !== false && isGroupSessionKey(key))
+    const hasExternalVisionAux = Boolean(
+      cfg.semanticAux?.enabled
+      && String(cfg.semanticAux?.backend || '').trim().toLowerCase() === 'openai-compatible'
+      && String(cfg.semanticAux?.openaiBaseUrl || '').trim(),
+    );
+    const bfImages = (cfg.socialV2?.fastPath?.asyncVisionBackfill !== false && hasExternalVisionAux && isGroupSessionKey(key))
       ? pickBackfillableImages(safeMedia)
       : [];
     if (bfImages.length > 0 && runtimeDb) {
@@ -349,7 +354,31 @@ export function createWakePromptAndScheduler(deps) {
     if (hasSmartChime && isInNightQuietHours(nowMs, scCfg)) {
       return null;
     }
-    if (tr.anyMessage) return 'anyMessage';
+    const lowerPlain = String(plainContent ?? '').toLowerCase();
+    const activeNicks = getSelfNickCandidates(key);
+    const matchNameMention = () => Boolean(
+      tr.nameMention && activeNicks.length > 0
+      && activeNicks.some((nick) => lowerPlain.includes('@' + nick) || lowerPlain.includes(nick)),
+    );
+    const matchKeyword = () => {
+      if (!Array.isArray(tr.keywords) || !tr.keywords.length) return '';
+      for (const kw of tr.keywords) {
+        const kwStr = String(kw ?? '').toLowerCase();
+        if (!kwStr) continue;
+        if (/^[a-z0-9]+$/.test(kwStr) && kwStr.length <= 4) {
+          if (new RegExp(`\\b${kwStr}\\b`, 'i').test(lowerPlain)) return `keyword:${kw}`;
+        } else if (lowerPlain.includes(kwStr)) {
+          return `keyword:${kw}`;
+        }
+      }
+      return '';
+    };
+    if (tr.anyMessage) {
+      if (matchNameMention()) return 'nameMention';
+      const kwReason = matchKeyword();
+      if (kwReason) return kwReason;
+      return 'anyMessage';
+    }
     const speakerUid = String(event?.user_id ?? event?.sender?.user_id ?? '');
     const parsedGrp = parsePlatformKey(key);
     const isOwnerSpeaker = typeof isOwnerUser === 'function'
@@ -358,26 +387,14 @@ export function createWakePromptAndScheduler(deps) {
     const rhythmGuard = hasSmartChime
       ? evaluateGroupRhythmGuardrails({ st, config: scCfg, isOwner: isOwnerSpeaker, isChimeAttempt: false, now: nowMs })
       : { allowed: true, blockedReason: null };
-    const activeNicks = getSelfNickCandidates(key);
-    if (tr.nameMention && activeNicks.length > 0 && rhythmGuard.blockedReason !== 'burst_cap') {
-      const lower = String(plainContent ?? '').toLowerCase();
-      if (activeNicks.some((nick) => lower.includes('@' + nick) || lower.includes(nick))) return 'nameMention';
+    if (rhythmGuard.blockedReason !== 'burst_cap' && matchNameMention()) {
+      return 'nameMention';
     }
     if (!rhythmGuard.allowed) {
       return null;
     }
-    if (Array.isArray(tr.keywords) && tr.keywords.length) {
-      const lower = String(plainContent ?? '').toLowerCase();
-      for (const kw of tr.keywords) {
-        const kwStr = String(kw ?? '').toLowerCase();
-        if (!kwStr) continue;
-        if (/^[a-z0-9]+$/.test(kwStr) && kwStr.length <= 4) {
-          if (new RegExp(`\\b${kwStr}\\b`, 'i').test(lower)) return `keyword:${kw}`;
-        } else if (lower.includes(kwStr)) {
-          return `keyword:${kw}`;
-        }
-      }
-    }
+    const kwReason = matchKeyword();
+    if (kwReason) return kwReason;
     if (tr.question && isDirectedAtAi(plainContent)) return 'question';
     if (Array.isArray(tr.speakerIds) && tr.speakerIds.length) {
       if (speakerUid && tr.speakerIds.some((id) => String(id) === speakerUid)) {

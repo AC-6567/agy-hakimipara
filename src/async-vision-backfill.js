@@ -33,7 +33,8 @@ export function classifyWakeVision({ isGroup = false, wakeReason = '', unreadMes
   // the chosen snapshot, rather than scanning previous turns for an image.
   const pokeAfterImage = /^poke(?:[:@]|$)/i.test(reason)
     && /\[拍一拍\]/u.test(plain(last)) && hasImage(recent.at(-2));
-  const explicit = Boolean(explicitText || soleImage || pokeAfterImage);
+  const directNamedImage = /^nameMention(?:[:@]|$)/i.test(reason) && hasImage(last);
+  const explicit = Boolean(explicitText || soleImage || pokeAfterImage || directNamedImage);
   // Active mode often classifies a direct image question as anyMessage. Keep
   // that trigger's other behavior unchanged, and never prefetch unrelated bare images.
   const activeImageQuestion = /^anyMessage(?:[:@]|$)/i.test(reason) && explicitText

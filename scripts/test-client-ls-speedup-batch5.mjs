@@ -1522,6 +1522,9 @@ test('图片占位符不冒充看图指令，直接点名单图保留视觉上�
   const notice = { plain: '[拍一拍]' };
   assert.equal(poke([shot, notice]).defer, false);
   assert.equal(poke([shot, { plain: '换个话题' }, notice]).defer, true);
+  assert.equal(classifyWakeVision({ isGroup: true, wakeReason: 'nameMention', unreadMessages: [{ plain: '猫猫 [图片]', hasMedia: true }] }).defer, false);
+  assert.equal(classifyWakeVision({ isGroup: true, wakeReason: 'nameMention', unreadMessages: [{ plain: '猫猫 这是啥[图片]', hasMedia: true }] }).defer, false);
+  assert.equal(classifyWakeVision({ isGroup: true, wakeReason: 'nameMention', unreadMessages: [{ plain: '猫猫' }, shot] }).defer, false);
 
 
 });
@@ -1649,4 +1652,72 @@ test('image cache miss has a scoped fallback in both fresh and delta prompts', a
     assert.ok(prompt.includes(cue), 'scoped cache-miss hint is present');
     assert.ok(!extractSnapshotFromPrompt(prompt).preCachedImages);
   }
+});
+
+test('active anyMessage preserves nameMention/keyword priority and skips vision_backfill without external vision model', async () => {
+  const enqueued = [];
+  const cfg = {
+    ownerQQ: '10001',
+    semanticAux: { enabled: true, backend: 'antigravity', openaiBaseUrl: '' },
+    socialV2: {
+      enabled: true,
+      fastPath: { asyncVisionBackfill: true },
+      context: { recentLimit: 20, unreadLimit: 20 },
+    },
+  };
+  const st = {
+    key: 'qq:group:952700',
+    lastUnreadSeq: 0,
+    recentMessages: [],
+    unread: [],
+    wakeConfig: {
+      mode: 'active',
+      triggers: { atMention: true, nameMention: true, keywords: ['攻略'], anyMessage: true },
+    },
+  };
+  const scheduler = createWakePromptAndScheduler({
+    MAX_SEEN_MESSAGE_IDS: 500,
+    cfg,
+    socialV2: { paused: false, conversations: new Map([[st.key, st]]) },
+    sqliteMemory: { recordEvent: () => {} },
+    runtimeDb: { enqueueTask: (task) => enqueued.push(task) },
+    seenMessageIds: new Set(),
+    getSelfUserId: () => '888888',
+    parsePlatformKey: (k) => ({ key: k, platform: 'qq', kind: 'group', id: '952700' }),
+    isGroupSessionKey: (k) => k.includes('group:'),
+    canonicalV2Key: (k) => k,
+    getSocialV2State: () => st,
+    saveSocialV2State: () => {},
+    rememberSeenForwardIds: () => [],
+    isOwnerQqSessionKey: () => false,
+    onOwnerPrivateIncomingV2: () => {},
+    getCurrentMode: () => 'reserved2',
+    isGroupMutedNow: () => false,
+    hasAtAllWithoutExplicitSelf: () => false,
+    resolveSessionWakeOverrideV2: () => null,
+    getSelfNickCandidates: () => ['猫猫'],
+    isDirectedAtAi: () => false,
+  });
+
+  assert.equal(
+    scheduler.evaluateWakeTriggerV2(st.key, st, { user_id: '20001', message: [] }, 'group', '猫猫 [图片]', '猫猫 [图片]', false),
+    'nameMention',
+  );
+  assert.equal(
+    scheduler.evaluateWakeTriggerV2(st.key, st, { user_id: '20001', message: [] }, 'group', '求个攻略', '求个攻略', false),
+    'keyword:攻略',
+  );
+  assert.equal(
+    scheduler.evaluateWakeTriggerV2(st.key, st, { user_id: '20001', message: [] }, 'group', '今天吃啥', '今天吃啥', false),
+    'anyMessage',
+  );
+
+  const imgMedia = [{ kind: 'image', summary: '[图片]', file: 'g_shot.png' }];
+  scheduler.appendSocialV2Message(st.key, '群友', '[图片]', '[图片]', false, false, 'm1', imgMedia, '20001');
+  assert.equal(enqueued.length, 0);
+
+  cfg.semanticAux = { enabled: true, backend: 'openai-compatible', openaiBaseUrl: 'https://example.invalid/v1' };
+  scheduler.appendSocialV2Message(st.key, '群友', '[图片]', '[图片]', false, false, 'm2', imgMedia, '20001');
+  assert.equal(enqueued.length, 1);
+  assert.equal(enqueued[0].taskType, 'vision_backfill');
 });

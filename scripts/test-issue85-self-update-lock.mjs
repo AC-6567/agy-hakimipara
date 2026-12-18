@@ -78,7 +78,7 @@ test('Issue #85: fresh sidecar defers bridge restart while update lock is live',
   const end = src.indexOf('\n  for (const stream', start);
   assert.ok(start >= 0 && end > start);
   const init = new Function('mocks', `
-    const { path, isLiveSelfUpdateLock, isTcpPortOpen, probeBridgeVersionInfo, recycleRunningBridge } = mocks;
+    const { path, isCodeDirMutating, isLiveSelfUpdateLock, isTcpPortOpen, probeBridgeVersionInfo, recycleRunningBridge } = mocks;
     const CODE_ROOT = 'code';
     const sidecarPort = 3130;
     const readBridgePort = () => 3120;
@@ -100,6 +100,7 @@ test('Issue #85: fresh sidecar defers bridge restart while update lock is live',
   let restarts = 0;
   const ensureBackendAlive = init({
     path,
+    isCodeDirMutating: () => locked,
     isLiveSelfUpdateLock: () => locked,
     isTcpPortOpen: async () => true,
     probeBridgeVersionInfo: async () => {

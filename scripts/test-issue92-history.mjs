@@ -103,6 +103,8 @@ test('actual client-ls MCP tool locates QQ snapshot messageId before eventId, an
     const nf = await f.call({ messageId: id });
     assert.equal(nf.isError, true);
     assert.match(nf.content[0].text, /message_not_found_in_scope/);
+    assert.match(nf.content[0].text, /qq_search_history/);
+    assert.match(nf.content[0].text, /eventId/);
   }
   assert.equal(f.lookups.length, 0, 'not found must not broaden to unanchored history pagination');
   const beforeWrongScope = f.stateReads.length;

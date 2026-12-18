@@ -249,12 +249,14 @@ export function createMcpRuntimeHttp({
             let parsed = null;
             try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { parsed = null; }
             const status = response.statusCode || 0;
+            const hint = typeof parsed?.hint === 'string' ? parsed.hint.trim() : '';
+            const withHint = (baseMsg) => (hint && !baseMsg.includes(hint) ? `${baseMsg}（${hint}）` : baseMsg);
             if (status < 200 || status >= 300) {
-              finish(new Error(errorText(parsed?.error, `桥接 API HTTP ${status}`)));
+              finish(new Error(withHint(errorText(parsed?.error, `桥接 API HTTP ${status}`))));
               return;
             }
             if (parsed && typeof parsed === 'object' && parsed.ok === false) {
-              finish(new Error(errorText(parsed.error, '桥接 API 返回 ok:false（未说明原因）')));
+              finish(new Error(withHint(errorText(parsed.error, '桥接 API 返回 ok:false（未说明原因）'))));
               return;
             }
             finish(null, parsed);

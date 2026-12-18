@@ -931,6 +931,8 @@ export const registeredTools = new Map();
         if (!token) return { content: [{ type: 'text', text: '缺少当前会话令牌' }], isError: true };
         canonicalArgs.token = token;
         if (canUseBinding && declared.key && SELF_KEY_PRESERVED) canonicalArgs.key = SELF_KEY_PRESERVED;
+      } else if (boundMediaDescription && declared.key && SELF_KEY_PRESERVED) {
+        canonicalArgs.key = SELF_KEY_PRESERVED;
       }
       return handler(canonicalArgs, ...tail);
     };
