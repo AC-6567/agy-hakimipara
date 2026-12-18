@@ -8,6 +8,7 @@ import {
   AGY_EFFORT_OPTIONS,
   DEFAULT_AGY_MODEL,
   normalizeContextGuardConfig,
+  resolveEffectiveContextGuard,
   pickBestAvailableAgyModel,
 } from '../agy-client.js';
 import {
@@ -605,12 +606,19 @@ export function createSessionsAndLiveRoutes(ctx) {
           });
         }
       }
-      sendJson({
-        sessions: list,
-        contextGuard: isAgyBackend && typeof api.getContextGuard === 'function'
-          ? api.getContextGuard()
-          : normalizeContextGuardConfig(cfg.agy?.contextGuard),
-      });
+      const contextGuard = isAgyBackend && typeof api.getContextGuard === 'function'
+        ? api.getContextGuard()
+        : normalizeContextGuardConfig(cfg.agy?.contextGuard);
+      for (const row of list) {
+        if (!row.context) continue;
+        const effective = resolveEffectiveContextGuard(contextGuard, row.key);
+        row.effectiveContextGuard = {
+          enabled: effective.enabled,
+          maxContextTokens: effective.maxContextTokens,
+          maxTurnsPerConv: effective.maxTurnsPerConv,
+        };
+      }
+      sendJson({ sessions: list, contextGuard });
       return true;
     }
 
