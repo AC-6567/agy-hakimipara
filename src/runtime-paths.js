@@ -265,6 +265,20 @@ function syncRuntimeFileIfChanged(target, content) {
   }
 }
 
+function readRuntimeTextIfExists(target) {
+  for (let retry = 0; ; retry += 1) {
+    try {
+      return fs.readFileSync(target, 'utf8');
+    } catch (err) {
+      if (err?.code === 'ENOENT') return null;
+      if (!RUNTIME_REPLACE_RETRY_CODES.has(err?.code) || retry >= RUNTIME_REPLACE_RETRY_DELAYS_MS.length) {
+        throw err;
+      }
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RUNTIME_REPLACE_RETRY_DELAYS_MS[retry]);
+  }
+}
+
 function writeRuntimeFileIfMissing(target, content, { mode = 0o600, ignoreEnospc = false } = {}) {
   const expected = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
   if (fs.existsSync(target)) return;
@@ -385,7 +399,7 @@ export function ensureRuntimeInitialized(dataDir = resolveDataDir(), runtimeOpts
         && fs.readdirSync(presetBackupDir).some((name) => name.includes('.AGENTS.md.'));
       if (!hasUserAgentsBackup) {
         const nextText = fs.readFileSync(srcAgentsMd, 'utf8');
-        const curText = fs.existsSync(dstAgentsMd) ? fs.readFileSync(dstAgentsMd, 'utf8') : null;
+        const curText = readRuntimeTextIfExists(dstAgentsMd);
         if (curText === null || (nextText !== curText && isLegacyStockAgentsPrompt(curText))) {
           syncRuntimeFileIfChanged(dstAgentsMd, nextText);
         }

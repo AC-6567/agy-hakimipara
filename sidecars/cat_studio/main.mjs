@@ -23,6 +23,7 @@ import {
   clearSidecarGuardianStamp,
   computeBridgeCodeFingerprint,
   evaluateSidecarBootBridgeAction,
+  isCodeDirMutating,
   isLiveSelfUpdateLock,
   isVerifiedBridgeLockPid,
   probeBridgeVersionInfo,
@@ -429,8 +430,8 @@ function startImmortalSidecarProxy(sidecarPort, sidecarToken) {
     const portOpenNow = await isTcpPortOpen(port);
     if (portOpenNow && !initialBootPending && !checkDrift) return port;
     if (bootPromise) return bootPromise;
-    // 新开窗口或已退出的桥接也不能在更新写入期间重启。
-    if (isLiveSelfUpdateLock(CODE_ROOT)) return port;
+    // 新开窗口或已退出的桥接也不能在更新写入或依赖安装期间重启。
+    if (isCodeDirMutating(CODE_ROOT)) return port;
 
     bootPromise = (async () => {
       try {
@@ -441,7 +442,7 @@ function startImmortalSidecarProxy(sidecarPort, sidecarToken) {
         if (await isTcpPortOpen(port)) {
           if (initialBootPending) {
             const verInfo = await probeBridgeVersionInfo({ port, consoleToken: tok, timeoutMs: 1400 });
-            if (isLiveSelfUpdateLock(CODE_ROOT)) return port;
+            if (isCodeDirMutating(CODE_ROOT)) return port;
             initialBootPending = false;
             if (!verInfo || verInfo.ok !== true) {
               const lockCheck = isVerifiedBridgeLockPid(curDir);
@@ -478,7 +479,7 @@ function startImmortalSidecarProxy(sidecarPort, sidecarToken) {
                   if (!(await isTcpPortOpen(port))) break;
                 }
               } else if (decision.action === 'recycle') {
-                if (isLiveSelfUpdateLock(CODE_ROOT)) {
+                if (isCodeDirMutating(CODE_ROOT)) {
                   initialBootPending = true;
                   return port;
                 }
@@ -510,7 +511,7 @@ function startImmortalSidecarProxy(sidecarPort, sidecarToken) {
           if (await isTcpPortOpen(port)) return port;
         }
 
-        if (shuttingDown || isLiveSelfUpdateLock(CODE_ROOT)) return port;
+        if (shuttingDown || isCodeDirMutating(CODE_ROOT)) return port;
         initialBootPending = false;
         if (!managedChild || managedChild.exitCode !== null) {
           writeSidecarGuardianStamp(stDir, { pid: process.pid, ppid: process.ppid, codeRoot: CODE_ROOT, sidecarPort });

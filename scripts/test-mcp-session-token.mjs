@@ -209,6 +209,9 @@ test('media tools describe the existing CLI binding only for a bound session', a
       const result = await call('qq_get_message_images', { key, messageId: 7 });
       assert.notEqual(result.isError, true);
       assert.equal(requests.at(-1).path, '/api/images/message');
+      const bareResult = await call('qq_get_message_images', { key: 'group:123456', messageId: 7 });
+      assert.notEqual(bareResult.isError, true);
+      assert.equal(new URLSearchParams(requests.at(-1).search).get('key'), key);
     }
   }
 });
