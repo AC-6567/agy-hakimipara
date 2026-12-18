@@ -29,6 +29,7 @@ export default {
     // onMessage: async ({ sessionKey, text, config }) => ({ block: false }),
     // onBeforeWake: async ({ sessionKey, reason, config }) => ({ skip: false }),
     // onAfterReply: async ({ sessionKey, text, config }) => {},
+    // onTick: async ({ nowMs, minuteKey, config }) => ({ deliveries: [] }), // 需安装者单独开启，仅主人私聊文本
     // onConfigChange: async ({ config }) => {},
   },
 };

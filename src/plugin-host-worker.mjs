@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
+import { sanitizeTickDeliveries } from './extensions/scheduled-text-policy.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export async function runObservation(busy, fn, ctx) {
@@ -249,7 +250,7 @@ export function startPluginHostWorker() {
         }
       }
     } else {
-      for (const hk of ['onMessage', 'onBeforeWake', 'onAfterReply']) {
+      for (const hk of ['onMessage', 'onBeforeWake', 'onAfterReply', 'onTick']) {
         if (typeof def[hk] === 'function') hooks[hk] = def[hk];
       }
     }
@@ -906,7 +907,13 @@ export function startPluginHostWorker() {
               log: sandboxLog,
             }));
             hits.push(pid);
-            results.push({ pluginId: pid, output: out ?? null });
+            if (hookName === 'onTick') {
+              // Never serialize arbitrary extension output into the bridge process.
+              const deliveries = sanitizeTickDeliveries(out?.deliveries);
+              if (deliveries.length) results.push({ pluginId: pid, output: { deliveries } });
+            } else {
+              results.push({ pluginId: pid, output: out ?? null });
+            }
           } catch (err) {
             errors.push({ pluginId: pid, error: String(err?.message || err).slice(0, 200) });
           }

@@ -20,29 +20,24 @@ import { EXAMPLE_EXTENSION_SOURCE, buildExtensionScaffoldFiles } from './extensi
 import {
   EXT_ID_RE,
   MARKET_SOURCE_FILE,
+  MAX_TOTAL_HOOK_EXTRA_PROMPT_CHARS,
   coerceSettingValue,
   createDirPollFallbackWatcher,
   isPlainObject,
   reloadExtensionsInProcess,
   reloadExtensionsSandboxed,
+  sanitizeHookExtraPrompt,
   sanitizeSetupGuide,
   snapshotExtensionDirEntries,
   withTimeout,
 } from './extensions/loader-helpers.js';
 
+import { sanitizeTickDeliveries } from './extensions/scheduled-text-policy.js';
+
 export { MARKET_SOURCE_FILE };
 
 const HOOK_TIMEOUT_MS = 3000;
 const ACTION_TIMEOUT_MS = 10_000;
-const MAX_HOOK_EXTRA_PROMPT_CHARS = 500;
-const MAX_TOTAL_HOOK_EXTRA_PROMPT_CHARS = 1200;
-
-function sanitizeHookExtraPrompt(raw) {
-  if (typeof raw !== 'string') return '';
-  const cleaned = raw.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim();
-  if (!cleaned) return '';
-  return cleaned.slice(0, MAX_HOOK_EXTRA_PROMPT_CHARS);
-}
 
 /**
  * 创建热插拔扩展管理器（默认运行于无密钥子进程沙箱）。
@@ -328,10 +323,10 @@ export function createExtensionManager({
     return out;
   }
 
-  function getMatchingConfigs(field, name) {
+  function getMatchingConfigs(field, name, selected = null) {
     const out = Object.create(null);
     for (const [id, rec] of registry) {
-      if (rec.loadFailed || disabledIds.has(id) || !rec[field]?.[name]) continue;
+      if (rec.loadFailed || disabledIds.has(id) || !rec[field]?.[name] || (selected && !selected.has(id))) continue;
       out[id] = getConfig(id, { maskSecrets: false });
     }
     return out;
@@ -1095,28 +1090,36 @@ export function createExtensionManager({
     return { handled: false };
   }
 
-  function hasActiveHook(hookName) {
+  function hasActiveHook(hookName, selected = null) {
     return [...registry.values()].some(
-      (rec) => !rec.loadFailed && !disabledIds.has(rec.id) && Boolean(rec.hooks?.[hookName]),
+      (rec) => !rec.loadFailed && !disabledIds.has(rec.id) && (!selected || selected.has(rec.id)) && Boolean(rec.hooks?.[hookName]),
     );
   }
 
-  function runHook(hookName, ctx = {}) {
+  function runHook(hookName, ctx = {}, { tickAllowlist = [] } = {}) {
+    const selected = hookName === 'onTick' ? new Set(tickAllowlist) : null;
     const dispatch = async () => {
       await servingBarrier;
       if (hookName === 'onMessage') enqueueObservations(ctx);
-      return dispatchHook(hookName, ctx);
+      return dispatchHook(hookName, ctx, selected);
     };
     return hookName === 'onMessage' || hookName === 'onBeforeWake'
       ? trackWait(hookName, dispatch) : dispatch();
   }
 
-  async function dispatchHook(hookName, ctx) {
+  async function dispatchHook(hookName, ctx, selected) {
     let blocked = false;
     let skip = false;
     const replies = [];
     const extraPrompts = [];
+    const deliveries = [];
     let extraPromptChars = 0;
+    const hookTimeoutMs = HOOK_TIMEOUT_MS;
+    const formatHookReturn = () => {
+      if (hookName === 'onBeforeWake') return { blocked, skip, replies, extraPrompts };
+      if (hookName === 'onTick') return { deliveries };
+      return { blocked, skip, replies };
+    };
     const collectExtraPrompt = (extensionId, rawExtra) => {
       if (hookName !== 'onBeforeWake' || extraPromptChars >= MAX_TOTAL_HOOK_EXTRA_PROMPT_CHARS) return;
       const text = sanitizeHookExtraPrompt(rawExtra);
@@ -1128,17 +1131,22 @@ export function createExtensionManager({
       extraPrompts.push({ extensionId, text: clipped });
       extraPromptChars += clipped.length;
     };
-    if (!hasActiveHook(hookName)) {
-      return hookName === 'onBeforeWake' ? { blocked, skip, replies, extraPrompts } : { blocked, skip, replies };
+    const collectTickOutputs = (extensionId, out) => {
+      if (!selected?.has(extensionId) || deliveries.length >= 2) return;
+      for (const item of sanitizeTickDeliveries(out?.deliveries)) deliveries.push({ extensionId, ...item });
+    };
+    if (!hasActiveHook(hookName, selected)) {
+      return formatHookReturn();
     }
 
     if (useSandbox) {
       try {
         const res = await sandboxHost.runHook(hookName, {
           ctx,
-          configs: getMatchingConfigs('hooks', hookName),
+          configs: getMatchingConfigs('hooks', hookName, selected),
+          only: Boolean(selected),
           disabledIds: [...disabledIds],
-          timeoutMs: HOOK_TIMEOUT_MS,
+          timeoutMs: hookTimeoutMs,
         });
         for (const pid of res?.hits || []) {
           const rec = registry.get(pid);
@@ -1155,6 +1163,10 @@ export function createExtensionManager({
         for (const item of res?.results || []) {
           const out = item?.output;
           if (out && typeof out === 'object') {
+            if (hookName === 'onTick') {
+              collectTickOutputs(item.pluginId, out);
+              continue;
+            }
             if (out.block === true) blocked = true;
             if (out.skip === true) skip = true;
             if (typeof out.reply === 'string' && out.reply.trim()) {
@@ -1166,22 +1178,27 @@ export function createExtensionManager({
       } catch (err) {
         log(`[extensions] 沙箱钩子 ${hookName} 调用异常: ${err?.message ?? err}`);
       }
-      return hookName === 'onBeforeWake' ? { blocked, skip, replies, extraPrompts } : { blocked, skip, replies };
+      return formatHookReturn();
     }
 
     for (const rec of registry.values()) {
       if (rec.loadFailed || disabledIds.has(rec.id)) continue;
+      if (selected && !selected.has(rec.id)) continue;
       const fn = rec.hooks?.[hookName];
       if (typeof fn !== 'function') continue;
       try {
         const cfg = getConfig(rec.id, { maskSecrets: false });
         const res = await withTimeout(
           fn({ ...ctx, config: cfg, getConfig: () => getConfig(rec.id, { maskSecrets: false }) }),
-          HOOK_TIMEOUT_MS,
+          hookTimeoutMs,
           `ext:${rec.id}:${hookName}`,
         );
         rec.hitCount = (rec.hitCount || 0) + 1;
         if (res && typeof res === 'object') {
+          if (hookName === 'onTick') {
+            collectTickOutputs(rec.id, res);
+            continue;
+          }
           if (res.block === true) blocked = true;
           if (res.skip === true) skip = true;
           if (typeof res.reply === 'string' && res.reply.trim()) {
@@ -1195,7 +1212,7 @@ export function createExtensionManager({
         log(`[extensions] 钩子 ${hookName} 执行异常 (${rec.id}): ${rec.lastError}`);
       }
     }
-    return hookName === 'onBeforeWake' ? { blocked, skip, replies, extraPrompts } : { blocked, skip, replies };
+    return formatHookReturn();
   }
 
   function getStats() {
@@ -1237,9 +1254,13 @@ export function createExtensionManager({
     testCommand,
     runCommand,
     runHook,
-    async hasHook(name) {
+    canRunTick(id) {
+      const rec = registry.get(id);
+      return !!(rec && !rec.loadFailed && !disabledIds.has(id) && rec.hooks?.onTick);
+    },
+    async hasHook(name, { tickAllowlist = [] } = {}) {
       await servingBarrier;
-      return hasActiveHook(name);
+      return hasActiveHook(name, name === 'onTick' ? new Set(tickAllowlist) : null);
     },
     getStats,
   };

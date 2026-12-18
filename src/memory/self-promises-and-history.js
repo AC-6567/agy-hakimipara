@@ -405,7 +405,7 @@ export function createSelfPromisesAndHistoryMethods({
     `).all(...compat, Math.max(20, Number(maxEvents) || 360));
     const factRows = db.prepareCached(`
       SELECT ('f_' || id) AS id, content AS text, updated_at AS ts FROM memory_facts
-      WHERE scope IN (${holders}) AND archived = 0
+      WHERE scope IN (${holders}) AND archived = 0 AND NOT (kind = 'habit' AND category = '候选习惯')
       ORDER BY updated_at DESC LIMIT 160
     `).all(...compat);
     const corpus = [...evRows.reverse(), ...factRows];

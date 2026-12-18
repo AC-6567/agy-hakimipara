@@ -359,3 +359,15 @@ export default {
 - GitHub PR / 仓库 / 子目录 / 单文件链接：`https://github.com/<owner>/<repo>/pull/<num>`、`/tree/<branch>[/<subpath>]`、`/blob/<branch>/<file>.mjs`
 - Gist 链接：`https://gist.github.com/[<user>/]<gistId>`
 - HTTPS `.zip` / `.mjs` 直链
+
+
+### 可选定时纯文本通知：`hooks.onTick`
+
+定时通知默认关闭。安装者可在本地 `config.json` 的 `extensions.scheduler` 设置
+`{"enabled":true,"allowedExtensions":["your-extension-id"]}`，保存后重启桥接。
+扩展是否安装、是否启用和是否获准定时执行是独立条件；关闭调度或移除 ID 后重启可撤销该授权。
+最多授权 8 个扩展，只有已授权扩展才会收到定时调用。
+回调只获得当前时间与插件配置（不含主人的 QQ 号）；每个回调最多返回一个 500 字符纯文本：
+`{ deliveries: [{ target: "owner_private", text: "通知内容" }] }`。
+只投递到当前配置且未拒绝的 QQ 主人私聊；跨扩展共用每小时 2 次、每天 6 次的发送尝试上限（进程内计数，重启重置）。
+不支持群聊、其他联系人、图片/文件、模型唤醒或自动注入角色上下文。

@@ -15,6 +15,15 @@ export const EXT_ID_RE = /^[a-z][a-z0-9-]{1,39}$/;
 export const SKIP_DIR_NAMES = new Set(['node_modules', '.git', '.hakimi-cache', '.trash']);
 export const SNAPSHOT_DIR_NAME = '.hakimi-cache';
 export const MARKET_SOURCE_FILE = '.hakimi-source.json';
+export const MAX_HOOK_EXTRA_PROMPT_CHARS = 500;
+export const MAX_TOTAL_HOOK_EXTRA_PROMPT_CHARS = 1200;
+
+export function sanitizeHookExtraPrompt(raw) {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim();
+  if (!cleaned) return '';
+  return cleaned.slice(0, MAX_HOOK_EXTRA_PROMPT_CHARS);
+}
 
 export function isPlainObject(v) {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -295,7 +304,7 @@ export function normalizeExtensionDef(rawMod, fileName, manifest = null) {
 
   const hooks = {};
   const rawHooks = def.hooks && typeof def.hooks === 'object' ? def.hooks : def;
-  for (const hookName of ['onMessage', 'onBeforeWake', 'onAfterReply']) {
+  for (const hookName of ['onMessage', 'onBeforeWake', 'onAfterReply', 'onTick']) {
     if (typeof rawHooks?.[hookName] === 'function') {
       hooks[hookName] = rawHooks[hookName];
     }
