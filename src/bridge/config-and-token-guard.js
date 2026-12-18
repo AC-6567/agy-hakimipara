@@ -1,3 +1,4 @@
+import { imageLimitDefaults } from '../image-send-limits.js';
 import { performanceOptions } from '../turn-performance.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -475,6 +476,7 @@ export function createConfigAndTokenGuard({
           longGapMaxMs: 10000,
           maxSendPerMinute: 20,
           maxSendPerHour: 150,
+          ...imageLimitDefaults,
           maxMessageChars: 500,
           maxGapMs: 10000,
           gapBaseMs: 350,
@@ -698,6 +700,7 @@ export function createConfigAndTokenGuard({
       longGapMaxMs: 10000,
       maxSendPerMinute: 20,
       maxSendPerHour: 150,
+      ...imageLimitDefaults,
       maxMessageChars: 500,
       maxGapMs: 10000,
       gapBaseMs: 350,

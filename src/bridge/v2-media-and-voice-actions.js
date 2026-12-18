@@ -1,3 +1,4 @@
+import { checkImageRateLimit } from '../image-send-limits.js';
 import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -5,7 +6,7 @@ import path from 'node:path';
 import { recordSmartChimeReply } from '../group-enhancements.js';
 import { truncateText } from '../md-to-plain.js';
 import { stripHiddenProactiveTags } from '../owner-proactive.js';
-import { parsePlatformKey, isGroupSessionKey } from '../platform-key.js';
+import { parsePlatformKey, isGroupSessionKey, isPrivateSessionKey } from '../platform-key.js';
 import { executeOneBotPoke, resolveGroupPokeTargetUid } from '../onebot-client.js';
 import { compressImageForSticker } from '../media-normalize.js';
 import { SENSITIVE_RE } from '../sensitive.js';
@@ -667,6 +668,25 @@ export function createMediaAndVoiceActions(deps) {
   }
 
   const genImageSendTimes = new Map();
+
+  function checkImageBudget(key) {
+    const session = canonicalV2Key(key) || key;
+    const owner = isPrivateSessionKey(session) && isOwnerChatSessionKey?.(session);
+    checkImageRateLimit(genImageSendTimes.get(session) ?? [], cfg.socialV2?.send ?? {}, owner);
+    return session;
+  }
+
+  async function sendImageOnChain(key, action, params) {
+    // Recheck after waiting in the queue, before calling OneBot.
+    const session = checkImageBudget(key);
+    const data = await getBotForKey(key).call(action, params, { timeoutMs: 45000 });
+    const now = Date.now();
+    const recent = (genImageSendTimes.get(session) ?? []).filter(t => now - t < 3_600_000);
+    recent.push(now);
+    genImageSendTimes.set(session, recent);
+    return data;
+  }
+
   sessionRegistry?.registerCleanupHooks?.({
     onCleanupKey: (cleanKey) => {
       let cleaned = 0;
@@ -755,11 +775,7 @@ export function createMediaAndVoiceActions(deps) {
       throw new Error('文件内容不是受支持的图片格式');
     }
 
-    const now = Date.now();
-    const recent = (genImageSendTimes.get(key) ?? []).filter((t) => now - t < 3600_000);
-    const recentMin = recent.filter((t) => now - t < 60_000);
-    if (recentMin.length >= 2) throw new Error('生图发送过于频繁（每分钟最多 2 张）');
-    if (recent.length >= 10) throw new Error('生图发送已达每小时上限（最多 10 张）');
+    checkImageBudget(key);
 
     const partsGenImg = parsePlatformKey(key);
     if (!partsGenImg) throw new Error(`无效会话 key: ${key}`);
@@ -788,7 +804,7 @@ export function createMediaAndVoiceActions(deps) {
       try {
         await sleep(randInt(800, 1800));
         assertSendAllowed();
-        const data = await getBotForKey(key).call(action, params, { timeoutMs: 45000 });
+        const data = await sendImageOnChain(key, action, params);
         sendResolve(data);
       } catch (error) {
         sendReject(error);
@@ -797,7 +813,6 @@ export function createMediaAndVoiceActions(deps) {
     rememberSendChain(key, sendChain);
     const data = await sendResult;
     rememberSelfSentMessageId(key, data?.message_id);
-    genImageSendTimes.set(key, [...recent, Date.now()]);
     return { messageId: data?.message_id ?? null };
   }
 
@@ -825,11 +840,7 @@ export function createMediaAndVoiceActions(deps) {
       }
     }
 
-    const now = Date.now();
-    const recent = (genImageSendTimes.get(key) ?? []).filter((t) => now - t < 3600_000);
-    const recentMin = recent.filter((t) => now - t < 60_000);
-    if (recentMin.length >= 2) throw new Error('图片发送过于频繁（每分钟最多 2 张）');
-    if (recent.length >= 10) throw new Error('图片发送已达每小时上限（最多 10 张）');
+    checkImageBudget(key);
 
     let fetched = null;
     let usedUrl = primaryUrl;
@@ -890,7 +901,7 @@ export function createMediaAndVoiceActions(deps) {
     if (isInlineChain) {
       if (delayBeforeSendMs > 0) await sleep(delayBeforeSendMs);
       assertSendAllowed();
-      data = await getBotForKey(key).call(action, params, { timeoutMs: 45000 });
+      data = await sendImageOnChain(key, action, params);
     } else {
       let sendResolve;
       let sendReject;
@@ -899,7 +910,7 @@ export function createMediaAndVoiceActions(deps) {
         try {
           if (delayBeforeSendMs > 0) await sleep(delayBeforeSendMs);
           assertSendAllowed();
-          const resp = await getBotForKey(key).call(action, params, { timeoutMs: 45000 });
+          const resp = await sendImageOnChain(key, action, params);
           sendResolve(resp);
         } catch (error) {
           sendReject(error);
@@ -909,7 +920,6 @@ export function createMediaAndVoiceActions(deps) {
       data = await sendResult;
     }
     rememberSelfSentMessageId(key, data?.message_id);
-    genImageSendTimes.set(key, [...recent, Date.now()]);
     return {
       messageId: data?.message_id ?? null,
       usedUrl,
