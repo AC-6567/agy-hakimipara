@@ -1060,6 +1060,13 @@ export function createWakePromptAndScheduler(deps) {
         ? `该曲目已命中 Song ID(${rm.songId}) 永久听感卡片缓存（曲风：${card.style || '未知'}；氛围：${card.mood || '未知'}；摘要：${card.summary || card.highlights || '已缓存'}），无需再拉取音频（0 音频消耗），可直接用 ncm_room_status / ncm_get_lyrics 看当前秒数歌词并决定是否和主人聊两句。`
         : `该曲目 Song ID(${rm.songId || '未知'}) 尚未缓存听感卡片，可调用 ncm_analyze_track(songId="${rm.songId || ''}") 拉取收听音频并用 read_file 原生收听，随后用 save_card 永久保存卡片。`;
       resultPrompt = `${effBase}【唤醒 · 网易云一起听切歌同步】${key}\n当前房间正在播放：《${rm.name || '未知曲目'}》 - ${rm.artist || '未知歌手'}（Song ID: ${rm.songId || '未知'}）。\n${cacheGuide}\n你有真正想分享的听感再自然发消息；若只想安静陪听不打断，直接仅输出单个句号「。」结束本轮。`;
+    } else if (/^ext:/i.test(String(reason || ''))) {
+      const finishGuide = preSleepEnabled
+        ? '若决定不打扰，先按上面的观察要求完成收尾。'
+        : (fastTagEnabled
+          ? '若要自然汇报或提醒主人，请直接单轮输出 <cat-reply seq="快照readThroughSeq">回复内容</cat-reply>（多气泡用 || 分隔）；若判断此刻不宜打扰，直接输出 <cat-silent seq="快照readThroughSeq"/>（或调用 qq_mark_read 后仅输出「。」）安静收尾。'
+          : '若要汇报请用 qq_send_message 发送给主人；若不宜打扰则仅输出单个句号「。」安静收尾。');
+      resultPrompt = `${effBase}【唤醒 · 扩展定时事件】${key}\n原因：${reason}\n上方已注入本次扩展定时事件的上下文。请结合你当前的人设与近期对话氛围自然地向主人转达或汇报；若判断此刻不宜打扰，保持安静收尾即可。\n${finishGuide}`;
     } else if (directText) {
       resultPrompt = `${effBase}【${useDiet ? '续聊唤醒' : '唤醒'}】${key}（${reason}）${triggeredLine}\n按角色决定是否参与。发言用 <cat-reply seq="${directSeq}">回复</cat-reply>（多条用 ||，仅回复旧消息加 reply="messageId"${stickerGate.allowed ? '，配表情可加 sticker="表情ID"' : ''}），不回应则用 <cat-silent seq="${directSeq}"/>。需要实际操作时按授权调用工具。`;
     } else if (useDiet && !preSleepEnabled && fastTagEnabled) {
@@ -1248,6 +1255,19 @@ export function createWakePromptAndScheduler(deps) {
       return;
     }
     st.pendingExtExtraPrompt = null;
+    const pendingScheduled = st.pendingExtScheduledPrompt;
+    let scheduledPromptText = '';
+    if (
+      /^ext:/i.test(String(reason || ''))
+      && pendingScheduled
+      && typeof pendingScheduled.text === 'string'
+      && (Date.now() - Number(pendingScheduled.at || 0)) < 120_000
+    ) {
+      scheduledPromptText = pendingScheduled.text.trim();
+      st.pendingExtScheduledPrompt = null;
+    }
+    const mergedPromptParts = [];
+    if (scheduledPromptText) mergedPromptParts.push(scheduledPromptText);
     if (extensionManager) {
       const recentUserText = (Array.isArray(st.unread) ? st.unread : [])
         .filter((m) => m && !m.isSelf)
@@ -1269,14 +1289,16 @@ export function createWakePromptAndScheduler(deps) {
         return;
       }
       if (Array.isArray(wakeHook?.extraPrompts) && wakeHook.extraPrompts.length > 0) {
-        const mergedExtra = wakeHook.extraPrompts
-          .map((item) => String(item?.text || '').trim())
-          .filter(Boolean)
-          .join('\n\n')
-          .slice(0, 1200);
-        if (mergedExtra) {
-          st.pendingExtExtraPrompt = { text: mergedExtra, at: Date.now() };
+        for (const item of wakeHook.extraPrompts) {
+          const t = String(item?.text || '').trim();
+          if (t && !mergedPromptParts.includes(t)) mergedPromptParts.push(t);
         }
+      }
+    }
+    if (mergedPromptParts.length > 0) {
+      const mergedExtra = mergedPromptParts.join('\n\n').slice(0, 1200);
+      if (mergedExtra) {
+        st.pendingExtExtraPrompt = { text: mergedExtra, at: Date.now() };
       }
     }
     if (isConversationBusyV2(key, st)) {

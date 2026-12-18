@@ -15,6 +15,72 @@ export const EXT_ID_RE = /^[a-z][a-z0-9-]{1,39}$/;
 export const SKIP_DIR_NAMES = new Set(['node_modules', '.git', '.hakimi-cache', '.trash']);
 export const SNAPSHOT_DIR_NAME = '.hakimi-cache';
 export const MARKET_SOURCE_FILE = '.hakimi-source.json';
+export const MAX_HOOK_EXTRA_PROMPT_CHARS = 500;
+export const MAX_TOTAL_HOOK_EXTRA_PROMPT_CHARS = 1200;
+export const MAX_TICK_DELIVERIES_PER_EXT = 3;
+export const MAX_TICK_WAKES_PER_EXT = 2;
+export const MAX_TOTAL_TICK_DELIVERIES = 6;
+export const MAX_TOTAL_TICK_WAKES = 4;
+export const MAX_TICK_DELIVERY_TEXT_CHARS = 2000;
+
+export function sanitizeHookExtraPrompt(raw) {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim();
+  if (!cleaned) return '';
+  return cleaned.slice(0, MAX_HOOK_EXTRA_PROMPT_CHARS);
+}
+
+function isOwnerPrivateTickTarget(rawTarget) {
+  return rawTarget === undefined || rawTarget === null || rawTarget === '' || rawTarget === 'owner_private';
+}
+
+export function sanitizeTickDeliveries(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const out = [];
+  for (const item of rawList) {
+    if (out.length >= MAX_TICK_DELIVERIES_PER_EXT) break;
+    if (!isPlainObject(item)) continue;
+    if (!isOwnerPrivateTickTarget(item.target)) continue;
+    const rawText = typeof item.text === 'string' ? item.text : '';
+    const text = rawText.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim().slice(0, MAX_TICK_DELIVERY_TEXT_CHARS);
+    let imagePath = '';
+    if (typeof item.imagePath === 'string') {
+      const candidate = item.imagePath.trim();
+      if (candidate && candidate.length <= 500 && !/[\r\n\0]/.test(candidate) && /\.(png|jpe?g|webp|gif)$/i.test(candidate)) {
+        imagePath = candidate;
+      }
+    }
+    if (!text && !imagePath) continue;
+    out.push({
+      target: 'owner_private',
+      text,
+      ...(imagePath ? { imagePath } : {}),
+    });
+  }
+  return out;
+}
+
+export function sanitizeTickWakes(extensionId, rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const cleanExtId = String(extensionId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40) || 'ext';
+  const prefixRe = new RegExp(`^(?:ext:)?(?:${cleanExtId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:)?`, 'i');
+  const out = [];
+  for (const item of rawList) {
+    if (out.length >= MAX_TICK_WAKES_PER_EXT) break;
+    if (!isPlainObject(item)) continue;
+    if (!isOwnerPrivateTickTarget(item.target)) continue;
+    const cleanedReason = String(item.reason || 'tick').trim().replace(/[^a-zA-Z0-9:_-]/g, '').slice(0, 48);
+    const strippedTag = cleanedReason.replace(prefixRe, '').replace(/^:+|:+$/g, '');
+    const tag = strippedTag || 'tick';
+    const extraPrompt = sanitizeHookExtraPrompt(item.extraPrompt);
+    out.push({
+      target: 'owner_private',
+      reason: `ext:${cleanExtId}:${tag}`,
+      ...(extraPrompt ? { extraPrompt } : {}),
+    });
+  }
+  return out;
+}
 
 export function isPlainObject(v) {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -295,7 +361,7 @@ export function normalizeExtensionDef(rawMod, fileName, manifest = null) {
 
   const hooks = {};
   const rawHooks = def.hooks && typeof def.hooks === 'object' ? def.hooks : def;
-  for (const hookName of ['onMessage', 'onBeforeWake', 'onAfterReply']) {
+  for (const hookName of ['onMessage', 'onBeforeWake', 'onAfterReply', 'onTick']) {
     if (typeof rawHooks?.[hookName] === 'function') {
       hooks[hookName] = rawHooks[hookName];
     }

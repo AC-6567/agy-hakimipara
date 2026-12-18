@@ -20,12 +20,20 @@ import { EXAMPLE_EXTENSION_SOURCE, buildExtensionScaffoldFiles } from './extensi
 import {
   EXT_ID_RE,
   MARKET_SOURCE_FILE,
+  MAX_TICK_DELIVERIES_PER_EXT,
+  MAX_TICK_WAKES_PER_EXT,
+  MAX_TOTAL_HOOK_EXTRA_PROMPT_CHARS,
+  MAX_TOTAL_TICK_DELIVERIES,
+  MAX_TOTAL_TICK_WAKES,
   coerceSettingValue,
   createDirPollFallbackWatcher,
   isPlainObject,
   reloadExtensionsInProcess,
   reloadExtensionsSandboxed,
+  sanitizeHookExtraPrompt,
   sanitizeSetupGuide,
+  sanitizeTickDeliveries,
+  sanitizeTickWakes,
   snapshotExtensionDirEntries,
   withTimeout,
 } from './extensions/loader-helpers.js';
@@ -33,16 +41,8 @@ import {
 export { MARKET_SOURCE_FILE };
 
 const HOOK_TIMEOUT_MS = 3000;
+const TICK_TIMEOUT_MS = 8000;
 const ACTION_TIMEOUT_MS = 10_000;
-const MAX_HOOK_EXTRA_PROMPT_CHARS = 500;
-const MAX_TOTAL_HOOK_EXTRA_PROMPT_CHARS = 1200;
-
-function sanitizeHookExtraPrompt(raw) {
-  if (typeof raw !== 'string') return '';
-  const cleaned = raw.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim();
-  if (!cleaned) return '';
-  return cleaned.slice(0, MAX_HOOK_EXTRA_PROMPT_CHARS);
-}
 
 /**
  * 创建热插拔扩展管理器（默认运行于无密钥子进程沙箱）。
@@ -1116,7 +1116,15 @@ export function createExtensionManager({
     let skip = false;
     const replies = [];
     const extraPrompts = [];
+    const deliveries = [];
+    const wakes = [];
     let extraPromptChars = 0;
+    const hookTimeoutMs = hookName === 'onTick' ? TICK_TIMEOUT_MS : HOOK_TIMEOUT_MS;
+    const formatHookReturn = () => {
+      if (hookName === 'onBeforeWake') return { blocked, skip, replies, extraPrompts };
+      if (hookName === 'onTick') return { blocked, skip, replies, deliveries, wakes };
+      return { blocked, skip, replies };
+    };
     const collectExtraPrompt = (extensionId, rawExtra) => {
       if (hookName !== 'onBeforeWake' || extraPromptChars >= MAX_TOTAL_HOOK_EXTRA_PROMPT_CHARS) return;
       const text = sanitizeHookExtraPrompt(rawExtra);
@@ -1128,8 +1136,25 @@ export function createExtensionManager({
       extraPrompts.push({ extensionId, text: clipped });
       extraPromptChars += clipped.length;
     };
+    const collectTickOutputs = (extensionId, out) => {
+      if (hookName !== 'onTick' || !out || typeof out !== 'object') return;
+      if (deliveries.length < MAX_TOTAL_TICK_DELIVERIES) {
+        const items = sanitizeTickDeliveries(out.deliveries).slice(0, MAX_TICK_DELIVERIES_PER_EXT);
+        for (const item of items) {
+          if (deliveries.length >= MAX_TOTAL_TICK_DELIVERIES) break;
+          deliveries.push({ extensionId, ...item });
+        }
+      }
+      if (wakes.length < MAX_TOTAL_TICK_WAKES) {
+        const items = sanitizeTickWakes(extensionId, out.wakes).slice(0, MAX_TICK_WAKES_PER_EXT);
+        for (const item of items) {
+          if (wakes.length >= MAX_TOTAL_TICK_WAKES) break;
+          wakes.push({ extensionId, ...item });
+        }
+      }
+    };
     if (!hasActiveHook(hookName)) {
-      return hookName === 'onBeforeWake' ? { blocked, skip, replies, extraPrompts } : { blocked, skip, replies };
+      return formatHookReturn();
     }
 
     if (useSandbox) {
@@ -1138,7 +1163,7 @@ export function createExtensionManager({
           ctx,
           configs: getMatchingConfigs('hooks', hookName),
           disabledIds: [...disabledIds],
-          timeoutMs: HOOK_TIMEOUT_MS,
+          timeoutMs: hookTimeoutMs,
         });
         for (const pid of res?.hits || []) {
           const rec = registry.get(pid);
@@ -1161,12 +1186,13 @@ export function createExtensionManager({
               replies.push({ extensionId: item.pluginId, reply: out.reply.trim() });
             }
             collectExtraPrompt(item.pluginId, out.extraPrompt);
+            collectTickOutputs(item.pluginId, out);
           }
         }
       } catch (err) {
         log(`[extensions] 沙箱钩子 ${hookName} 调用异常: ${err?.message ?? err}`);
       }
-      return hookName === 'onBeforeWake' ? { blocked, skip, replies, extraPrompts } : { blocked, skip, replies };
+      return formatHookReturn();
     }
 
     for (const rec of registry.values()) {
@@ -1177,7 +1203,7 @@ export function createExtensionManager({
         const cfg = getConfig(rec.id, { maskSecrets: false });
         const res = await withTimeout(
           fn({ ...ctx, config: cfg, getConfig: () => getConfig(rec.id, { maskSecrets: false }) }),
-          HOOK_TIMEOUT_MS,
+          hookTimeoutMs,
           `ext:${rec.id}:${hookName}`,
         );
         rec.hitCount = (rec.hitCount || 0) + 1;
@@ -1188,6 +1214,7 @@ export function createExtensionManager({
             replies.push({ extensionId: rec.id, reply: res.reply.trim() });
           }
           collectExtraPrompt(rec.id, res.extraPrompt);
+          collectTickOutputs(rec.id, res);
         }
       } catch (err) {
         rec.errorCount = (rec.errorCount || 0) + 1;
@@ -1195,7 +1222,7 @@ export function createExtensionManager({
         log(`[extensions] 钩子 ${hookName} 执行异常 (${rec.id}): ${rec.lastError}`);
       }
     }
-    return hookName === 'onBeforeWake' ? { blocked, skip, replies, extraPrompts } : { blocked, skip, replies };
+    return formatHookReturn();
   }
 
   function getStats() {

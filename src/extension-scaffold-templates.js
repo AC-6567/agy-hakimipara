@@ -29,6 +29,7 @@ export default {
     // onMessage: async ({ sessionKey, text, config }) => ({ block: false }),
     // onBeforeWake: async ({ sessionKey, reason, config }) => ({ skip: false }),
     // onAfterReply: async ({ sessionKey, text, config }) => {},
+    // onTick: async ({ nowMs, minuteKey, ownerQQ, config }) => ({ deliveries: [], wakes: [] }),
     // onConfigChange: async ({ config }) => {},
   },
 };

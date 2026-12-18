@@ -71,6 +71,7 @@ import { createReminderStore } from './reminders.js';
 import { createBridgeRouter } from './routes/index.js';
 import { attachOneBotEventDispatch } from './events/onebot-dispatch.js';
 import { createExtensionManager } from './extensions-loader.js';
+import { startBridgeExtensionScheduler } from './extensions/scheduler.js';
 import { createExtensionMarket } from './extension-market.js';
 import { createSemanticAuxClient, maskSemanticAuxConfig, normalizeSemanticAuxConfig } from './semantic-backend.js';
 import {
@@ -1718,26 +1719,23 @@ async function main() {
   if (isAgyBackend && cfg.remoteTask?.enabled === true && cfg.remoteTask?.bootPrewarm !== false) {
     setTimeout(() => { remoteTaskRunner.prewarmStandby().catch(() => {}); }, 1500).unref?.();
   }
+  const extensionScheduler = startBridgeExtensionScheduler({ extensionManager, rootDir: ROOT, stateDir: STATE_DIR, getCfg: () => cfg, getCurrentMode: () => currentMode, getSocialV2: () => socialV2, getSocialV2State, getBot: () => bot, isSessionAllowedInCurrentMode, hasKnownTokenFragment, escapeCqText, sendToQQ: (...a) => sendToQQ(...a), scheduleWakeV2: (...a) => scheduleWakeV2(...a), appendActivity, log });
+  globalThis.__qqCatStopExtensionScheduler = () => extensionScheduler.stop();
+
   startDshWatch();
   startOnebotWatch();
   scheduleBiliWatch();
   scheduleReminderWatch();
 
   if (cfg.onebotLauncher?.enabled && cfg.onebotLauncher?.executablePath) {
-    onebotLauncher.start({ manual: false }).catch((err) => {
-      log(`[onebot-launcher] 自动拉起协议端失败: ${err?.message ?? err}`);
-    });
+    onebotLauncher.start({ manual: false }).catch((err) => log(`[onebot-launcher] 自动拉起协议端失败: ${err?.message ?? err}`));
   }
 
   if (cfg.wechat?.enabled && cfg.wechat?.autoStart) {
-    wechatLauncher.start({ manual: false }).catch((err) => {
-      log(`[wechat] 自动拉起微信本地桥失败: ${err?.message ?? err}`);
-    });
+    wechatLauncher.start({ manual: false }).catch((err) => log(`[wechat] 自动拉起微信本地桥失败: ${err?.message ?? err}`));
   }
   if (cfg.wechat?.whaleWebhook?.enabled && cfg.wechat?.whaleWebhook?.managedLauncher?.autoStart) {
-    whaleWechatAdapter.launcher.start({ manual: false, consolePort: cfg.consolePort }).catch((err) => {
-      log(`[whale-launcher] 自动托管拉起微信 4.x 外部桥失败: ${err?.message ?? err}`);
-    });
+    whaleWechatAdapter.launcher.start({ manual: false, consolePort: cfg.consolePort }).catch((err) => log(`[whale-launcher] 自动托管拉起微信 4.x 外部桥失败: ${err?.message ?? err}`));
   }
 
   if (cfg.onebot?.mode !== 'ws-reverse') {
@@ -1759,7 +1757,7 @@ const bridgeOwnerState = createBridgeRuntimeOwnerState(process.env, { codeRoot: 
 globalThis.__qqCatBridgeOwnerState = bridgeOwnerState;
 const { gracefulStopAllSubsystems, exitBridgeGracefully } = createGracefulShutdownController({
   getStopHooks: () => [
-    globalThis.__qqCatStopSidecarOwnerWatchdog, globalThis.__qqCatStopReminders, globalThis.__qqCatStopAgySchedule,
+    globalThis.__qqCatStopSidecarOwnerWatchdog, globalThis.__qqCatStopReminders, globalThis.__qqCatStopExtensionScheduler, globalThis.__qqCatStopAgySchedule,
     globalThis.__qqCatStopDouyin, globalThis.__qqCatStopNcm, globalThis.__qqCatStopOnebotLauncher,
     globalThis.__qqCatStopWechatLauncher, globalThis.__qqCatStopWechatBot, globalThis.__qqCatStopWhaleWechat,
     globalThis.__qqCatStopDesktopPet, globalThis.__qqCatStopExtensions,

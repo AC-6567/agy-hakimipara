@@ -249,7 +249,7 @@ export function startPluginHostWorker() {
         }
       }
     } else {
-      for (const hk of ['onMessage', 'onBeforeWake', 'onAfterReply']) {
+      for (const hk of ['onMessage', 'onBeforeWake', 'onAfterReply', 'onTick']) {
         if (typeof def[hk] === 'function') hooks[hk] = def[hk];
       }
     }

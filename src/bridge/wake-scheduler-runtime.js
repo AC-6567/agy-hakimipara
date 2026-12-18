@@ -63,6 +63,7 @@ const WAKE_PRIORITY_TABLE = Object.freeze({
   ownerEventAlarm: 28,
   ncmSoloOpen: 27,
   ncm_solo_open: 27,
+  ext: 26,
   ownerMorningAlarm: 25,
   ncmTrackChange: 22,
   ncm_track_change: 22,
@@ -73,7 +74,7 @@ export { WAKE_PRIORITY_TABLE as WAKE_PRIORITY };
 const TIMER_WAKE_REASONS = new Set([
   'timeout', 'replyCheck', 'proactiveCheck', 'ownerEventAlarm', 'ownerMorningAlarm',
   'ncmSoloOpen', 'ncm_solo_open', 'ncmTrackChange', 'ncm_track_change',
-  'ncmInviteAuto', 'ncm_invite_auto', 'bootstrap', 'admin',
+  'ncmInviteAuto', 'ncm_invite_auto', 'bootstrap', 'admin', 'ext',
 ]);
 
 export function wakePriorityV2(reason) {
