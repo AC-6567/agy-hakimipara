@@ -84,6 +84,24 @@
       </div>
       <div class="meta u-mt-6" id="obContactsMsg" role="status"></div>
 
+      <details class="settings-group u-mt-10" data-contact-cache-panel="qq">
+        <summary class="u-summary-title">管理QQ本地联系人缓存</summary>
+        <div class="settings-content">
+          <p class="meta">只处理插件发现的联系人和群聊，不删好友、不退群，也不改聊天记录、身份绑定或白名单。清理后暂停控制台拉取所选范围的名单，可随时恢复。</p>
+          <div class="row u-row-wrap-mt">
+            <select aria-label="QQ联系人缓存范围" data-contact-cache-scope>
+              <option value="all">好友与群聊</option>
+              <option value="contacts">仅好友</option>
+              <option value="groups">仅群聊</option>
+            </select>
+            <button type="button" class="small is-subtle-danger" data-contact-cache-action="clear">清理并暂停同步</button>
+            <button type="button" class="small" data-contact-cache-action="resume">恢复同步</button>
+          </div>
+          <p class="meta" data-contact-cache-status role="status"></p>
+        </div>
+      </details>
+
+
       <div id="obQuotaGuardBanner" class="quota-guard-banner u-mt-10">
         <div class="u-flex-1-min240">
           <strong id="obQuotaGuardTitle"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8 19.5 6v5.7c0 4.9-3.2 8.7-7.5 10.1-4.3-1.4-7.5-5.2-7.5-10.1V6L12 2.8Z"/></svg>群聊额度保护贴士：热闹大群建议开启「大群省流档」</strong>
