@@ -72,7 +72,6 @@ import { createBridgeRouter } from './routes/index.js';
 import { attachOneBotEventDispatch } from './events/onebot-dispatch.js';
 import { createExtensionManager } from './extensions-loader.js';
 import { startBridgeExtensionScheduler } from './extensions/scheduler.js';
-import { startBridgeTransportLaunchers } from './bridge/start-transport-launchers.js';
 import { createExtensionMarket } from './extension-market.js';
 import { createSemanticAuxClient, maskSemanticAuxConfig, normalizeSemanticAuxConfig } from './semantic-backend.js';
 import {
@@ -101,6 +100,7 @@ import {
   unquoteJsonString, sanitizeRoleName, normalizeOwnerQQ, ignoredSender, normalizeWechatConfig,
   boundedTimerDelay, sleep, convKey, withTimeout, segmentsToText,
   createBootstrapFsAndLockManager,
+  startBridgeTransportLaunchers,
 } from './bridge/bootstrap-fs-and-lock.js';
 import {
   SEND_TIMEOUT_MS, DSH_CONTROL_TIMEOUT_MS, BOUND_SESSION_ID_RE, APPROVE_WORDS, REJECT_WORDS,

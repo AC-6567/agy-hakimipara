@@ -1,4 +1,4 @@
-import { startBridgeTransportLaunchers } from '../src/bridge/start-transport-launchers.js';
+import { startBridgeTransportLaunchers } from '../src/bridge/bootstrap-fs-and-lock.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
