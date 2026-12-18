@@ -115,3 +115,105 @@ test('WeChat status does no contact work; paged contact lookup resolves owner on
   assert.equal(legacy.discoveredChats.length, 5001);
   assert.equal(diskOwnerLoads, 0, 'not even legacy status rereads the map per contact');
 });
+
+test('contact cache clear is scoped, durable, agent-denied, and cannot be undone by pending pulls', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'contact-cleanup-'));
+  t.after(() => fs.rmSync(root, { force: true, recursive: true }));
+  const contactsPath = path.join(root, 'contacts-cache.json');
+  const mapPath = path.join(root, 'wechat-id-map.json');
+  const initialMap = JSON.stringify({ entries: {
+    'p:sample': { id: 11, name: '微信好友' },
+    'g:sample': { id: 33, name: '微信群', is_group: true },
+  } });
+  fs.writeFileSync(mapPath, initialMap);
+  const qwFriend = { user_id: '11', nickname: 'QQ 好友', platform: 'qq' };
+  const qwGroup = { group_id: '22', group_name: 'QQ群', platform: 'qq' };
+  const wxFriend = { user_id: '11', nickname: '微信好友', platform: 'wechat' };
+  const wxGroup = { group_id: '33', group_name: '微信群', platform: 'wechat' };
+  fs.writeFileSync(contactsPath, JSON.stringify({
+    friends: [qwFriend, wxFriend], groups: [qwGroup, wxGroup], dismissedFriendUids: ['qq:11'],
+  }));
+  const { createContactsAndSessionRunner } = await import('../src/bridge/contacts-and-session-runner.js');
+  const writes = [];
+  const readJsonSafe = (file, fallback) => {
+    try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
+  };
+  const cfg = { allow: { private: ['wechat:private:11'] }, onebot: {} };
+  const connectedBot = (friend, group) => ({
+    isConnected: true,
+    friendPulls: 0,
+    groupPulls: 0,
+    getFriendList() { this.friendPulls++; return Promise.resolve([friend]); },
+    getGroupList() { this.groupPulls++; return Promise.resolve([group]); },
+  });
+  const makeRuntime = () => {
+    const bot = connectedBot(qwFriend, qwGroup);
+    const wechatBot = connectedBot(wxFriend, wxGroup);
+    const mem = {
+      at: 0, hydrated: false, friends: [], groups: [],
+      friendMap: new Map(), friendPlatformMap: new Map(), groupMap: new Map(), groupPlatformMap: new Map(),
+      dismissedFriendUids: new Set(),
+    };
+    const qqEntityIds = { friends: new Set(), groups: new Set() };
+    const wechatEntityIds = { friends: new Set(), groups: new Set() };
+    const controls = createContactsAndSessionRunner({
+      CONTACTS_CACHE_FILE: contactsPath, WECHAT_ID_MAP_FILE: mapPath, memContactsCache: mem,
+      getCfg: () => cfg, getBot: () => bot, getWechatBot: () => wechatBot,
+      qqEntityIds, wechatEntityIds, sessionTransportMap: new Map(), readJsonSafe,
+      atomicWriteJson(file, data) { writes.push(file); fs.writeFileSync(file, JSON.stringify(data)); },
+    });
+    const handler = createConsoleAdminTransportsAndRolesRoutes({
+      ROOT: root, STATE_DIR: root, cfg, bot, wechatBot, qqEntityIds, wechatEntityIds,
+      ...controls, memContactsCache: mem, applyContactsSnapshot: controls.applyContactsSnapshotImpl,
+      resolveOwnerWechatUid: entries => String(entries['p:sample'].id),
+    });
+    const call = async (method, endpoint, body, headers = {}) => {
+      let reply;
+      const handled = await handler({ method, headers }, null, new URL(endpoint, 'http://localhost'), {
+        readBody: async () => body,
+        sendJson: (payload, status = 200) => { reply = { status, ...payload }; },
+      });
+      assert.equal(handled, true);
+      return reply;
+    };
+    return { ...controls, bot, wechatBot, call, mem };
+  };
+  const runtime = makeRuntime();
+  const body = { platform: 'qq', scope: 'contacts' };
+  for (const headers of [{ 'x-agent-token': 'test' }, { 'x-agent-token': '' }, { 'x-agent-call': '1' }]) {
+    assert.equal((await runtime.call('POST', '/api/contacts/cache/clear', body, headers)).status, 403);
+    assert.equal((await runtime.call('GET', '/api/contacts/cache', null, headers)).status, 403);
+  }
+  assert.equal((await runtime.call('POST', '/api/contacts/cache/clear', { ...body, scope: '*' })).status, 400);
+  assert.equal(writes.length, 0);
+
+  let resolvePending;
+  runtime.bot.getFriendList = () => new Promise(resolve => { resolvePending = resolve; });
+  const pending = runtime.call('GET', '/api/onebot/contacts');
+  assert.equal(typeof resolvePending, 'function');
+  const cleared = await runtime.call('POST', '/api/contacts/cache/clear', body);
+  assert.equal(cleared.cleared, 1);
+  assert.equal(cleared.paused.qq.contacts, true);
+  resolvePending([qwFriend]);
+  assert.equal((await pending).status, 409);
+  assert.deepEqual(runtime.mem.friends.map(f => f.platform), ['wechat']);
+  assert.deepEqual(runtime.mem.groups.map(g => g.platform), ['qq', 'wechat']);
+  assert.deepEqual([...runtime.mem.dismissedFriendUids], ['qq:11']);
+  assert.equal(runtime.resolveSessionPlatform('private:11').status, 'ambiguous');
+
+  const restarted = makeRuntime();
+  assert.equal((await restarted.call('GET', '/api/contacts/cache')).paused.qq.contacts, true);
+  assert.equal(restarted.resolveSessionPlatform('private:11').status, 'ambiguous');
+  assert.deepEqual((await restarted.call('GET', '/api/onebot/contacts')).friends.map(f => f.platform), ['wechat']);
+  await restarted.getMemContactsCached(true);
+  assert.equal(restarted.bot.friendPulls, 0);
+  assert.ok(restarted.bot.groupPulls > 0);
+  const wxCleared = await restarted.call('POST', '/api/contacts/cache/clear', { platform: 'wechat', scope: 'all' });
+  assert.equal(wxCleared.cleared, 2);
+  assert.deepEqual((await restarted.call('GET', '/api/wechat/discovered-chats')).discoveredChats, []);
+  assert.equal(fs.readFileSync(mapPath, 'utf8'), initialMap, 'identity map is never mutated');
+  assert.ok(writes.every(file => file === contactsPath));
+  const resumed = await restarted.call('POST', '/api/contacts/cache/resume', { platform: 'wechat', scope: 'groups' });
+  assert.deepEqual(resumed.paused.wechat, { contacts: true, groups: false });
+  assert.deepEqual((await restarted.call('GET', '/api/wechat/discovered-chats')).discoveredChats.map(row => row.id), ['33']);
+});

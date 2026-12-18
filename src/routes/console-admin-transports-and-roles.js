@@ -360,11 +360,44 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
       return true;
     }
 
+    const contactsCacheControls = () => ctx.getContactsCacheControls?.() || {
+      epoch: 0,
+      paused: { qq: { contacts: false, groups: false }, wechat: { contacts: false, groups: false } },
+    };
+    if (
+      (req.method === 'GET' && url.pathname === '/api/contacts/cache')
+      || (req.method === 'POST' && ['/api/contacts/cache/clear', '/api/contacts/cache/resume'].includes(url.pathname))
+    ) {
+      if (req.headers['x-agent-token'] !== undefined || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      if (req.method === 'GET') {
+        sendJson({ ok: true, paused: contactsCacheControls().paused });
+        return true;
+      }
+      const { platform, scope } = (await readBody()) || {};
+      if (!['qq', 'wechat'].includes(platform) || !['contacts', 'groups', 'all'].includes(scope)) {
+        sendJson({ ok: false, error: '请选择有效的平台与清理范围' }, 400);
+        return true;
+      }
+      try {
+        const result = ctx.setContactsCachePaused(platform, scope, url.pathname.endsWith('/clear'));
+        sendJson({ ok: true, platform, scope, ...result });
+      } catch (error) {
+        log?.('控制台：无法保存联系人列表清理状态');
+        sendJson({ ok: false, error: '无法保存联系人列表清理状态' }, 500);
+      }
+      return true;
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/onebot/contacts') {
+      const { paused, epoch } = contactsCacheControls();
       const qqAvailable = Boolean(bot.isConnected || cfg.onebot?.httpUrl);
       const wxAvailable = Boolean(ctx.wechatBot?.isConnected);
       const whaleAvailable = Boolean(
         ctx.whaleWechatAdapter
+        && (!paused.wechat.contacts || !paused.wechat.groups)
         && (ctx.whaleWechatAdapter.isOnline?.() || ctx.whaleWechatAdapter.hasMappedContacts?.()),
       );
       if (!qqAvailable && !wxAvailable && !whaleAvailable) {
@@ -374,11 +407,15 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
       let groups = [];
       let friends = [];
       const [gRes, fRes, wxGRes, wxFRes] = await Promise.allSettled([
-        qqAvailable ? bot.getGroupList({ timeoutMs: 5000 }) : Promise.resolve(null),
-        qqAvailable ? bot.getFriendList({ timeoutMs: 5000 }) : Promise.resolve(null),
-        wxAvailable ? ctx.wechatBot.getGroupList({ timeoutMs: 5000 }) : Promise.resolve(null),
-        wxAvailable ? ctx.wechatBot.getFriendList({ timeoutMs: 5000 }) : Promise.resolve(null),
+        qqAvailable && !paused.qq.groups ? bot.getGroupList({ timeoutMs: 5000 }) : Promise.resolve(null),
+        qqAvailable && !paused.qq.contacts ? bot.getFriendList({ timeoutMs: 5000 }) : Promise.resolve(null),
+        wxAvailable && !paused.wechat.groups ? ctx.wechatBot.getGroupList({ timeoutMs: 5000 }) : Promise.resolve(null),
+        wxAvailable && !paused.wechat.contacts ? ctx.wechatBot.getFriendList({ timeoutMs: 5000 }) : Promise.resolve(null),
       ]);
+      if (epoch !== contactsCacheControls().epoch) {
+        sendJson({ ok: false, error: '联系人列表状态已变化，请重新拉取' }, 409);
+        return true;
+      }
       const seenGroupKeys = new Set();
       if (gRes.status === 'fulfilled' && Array.isArray(gRes.value)) {
         for (const g of gRes.value) {
@@ -417,7 +454,7 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
         }
       }
       if (whaleAvailable) {
-        for (const g of (ctx.whaleWechatAdapter.listGroups?.() || [])) {
+        for (const g of (paused.wechat.groups ? [] : (ctx.whaleWechatAdapter.listGroups?.() || []))) {
           const gid = String(g.group_id ?? '').trim();
           if (!gid) continue;
           ctx.wechatEntityIds?.groups?.add(gid);
@@ -479,7 +516,7 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
         }
       }
       if (whaleAvailable) {
-        for (const f of (ctx.whaleWechatAdapter.listFriends?.() || [])) {
+        for (const f of (paused.wechat.contacts ? [] : (ctx.whaleWechatAdapter.listFriends?.() || []))) {
           const uid = String(f.user_id ?? '').trim();
           if (!uid) continue;
           ctx.wechatEntityIds?.friends?.add(uid);
@@ -500,7 +537,9 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
         }
       }
       const anyFulfilled = whaleAvailable || [gRes, fRes, wxGRes, wxFRes].some((r) => r.status === 'fulfilled' && r.value !== null);
-      if (!anyFulfilled) {
+      const noEnabledLiveScopes = (!qqAvailable || (paused.qq.contacts && paused.qq.groups))
+        && (!wxAvailable || (paused.wechat.contacts && paused.wechat.groups));
+      if (!anyFulfilled && !noEnabledLiveScopes) {
         sendJson({
           ok: false,
           connected: Boolean(bot.isConnected || ctx.wechatBot?.isConnected || ctx.whaleWechatAdapter?.isOnline?.()),
@@ -634,8 +673,12 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
     const readWechatDiscoveredChats = async ({ query = '', page = 1, paged = false } = {}) => {
       const mapFile = path.join(String(ctx.STATE_DIR || path.join(ROOT, 'state')), 'wechat-id-map.json');
       const pageSize = 50;
+      if (Object.values(contactsCacheControls().paused.wechat).every(Boolean)) {
+        return { discoveredChats: [], total: 0, page: 1, pageSize };
+      }
       try {
         const raw = JSON.parse(await fs.promises.readFile(mapFile, 'utf8'));
+        const paused = contactsCacheControls().paused.wechat;
         const entries = raw?.entries && typeof raw.entries === 'object' ? raw.entries : {};
         const out = [];
         const seen = new Set();
@@ -646,6 +689,7 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
           const name = String(item.name || item.key || '').trim();
           if (!name || WX_SYSTEM_CHAT_NAMES.has(name)) continue;
           const isGroup = item.is_group === true || String(scopedKey).startsWith('g:');
+          if (paused[isGroup ? 'groups' : 'contacts']) continue;
           const sessionKey = String(item.sessionKey || (isGroup ? `wechat:group:${id}` : `wechat:private:${id}`));
           if (seen.has(sessionKey)) continue;
           seen.add(sessionKey);
