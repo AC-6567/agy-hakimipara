@@ -20,6 +20,48 @@ import { pathToFileURL } from 'node:url';
 export const PROCESS_BOOT_ID = `${process.pid}-${Date.now().toString(36)}`;
 export const PROCESS_BOOT_AT = Date.now();
 export const SIDECAR_GUARDIAN_FILE = 'sidecar-guardian.json';
+export const SELF_UPDATE_LOCK_FILE = '.self-update.lock';
+export const NPM_INSTALL_LOCK_FILE = '.npm-install.lock';
+
+/**
+ * 检测插件代码目录是否存在存活中的在线热更新锁（过期或死亡 PID 不视作存活）。
+ */
+export function isLiveSelfUpdateLock(codeRoot, nowMs = Date.now(), staleMs = 5 * 60_000) {
+  if (!codeRoot) return false;
+  const lockPath = path.join(codeRoot, SELF_UPDATE_LOCK_FILE);
+  if (!fs.existsSync(lockPath)) return false;
+  try {
+    const raw = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    const startedAt = Number(raw?.startedAt || 0);
+    const pid = Number(raw?.pid || 0);
+    if (startedAt > 0 && nowMs - startedAt >= staleMs) return false;
+    if (Number.isInteger(pid) && pid > 0) {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (err) {
+        return err?.code === 'EPERM';
+      }
+    }
+    const st = fs.statSync(lockPath);
+    return nowMs - st.mtimeMs < staleMs;
+  } catch {
+    try {
+      const st = fs.statSync(lockPath);
+      return nowMs - st.mtimeMs < staleMs;
+    } catch {
+      return false;
+    }
+  }
+}
+
+/**
+ * 检测插件代码目录当前是否正处于热更新写入或依赖安装阶段，避免守护/MCP 进程在此期间误重启或热加载半更新代码。
+ */
+export function isCodeDirMutating(codeRoot, nowMs = Date.now()) {
+  return Boolean(codeRoot)
+    && (isLiveSelfUpdateLock(codeRoot, nowMs) || fs.existsSync(path.join(codeRoot, NPM_INSTALL_LOCK_FILE)));
+}
 
 const VALID_OWNER_KINDS = new Set([
   'sidecar',

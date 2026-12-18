@@ -23,12 +23,15 @@ import {
   clearSidecarGuardianStamp,
   computeBridgeCodeFingerprint,
   evaluateSidecarBootBridgeAction,
+  isLiveSelfUpdateLock,
   isVerifiedBridgeLockPid,
   probeBridgeVersionInfo,
   readLiveSidecarGuardian,
   recycleRunningBridge,
   writeSidecarGuardianStamp,
 } from '../../src/bridge-lifecycle.js';
+
+export { isLiveSelfUpdateLock };
 
 function readBridgePort() {
   try {
@@ -50,35 +53,6 @@ function readConsoleToken() {
     return fs.readFileSync(path.join(curDir, 'state', 'console-token'), 'utf8').trim();
   } catch {
     return '';
-  }
-}
-
-export function isLiveSelfUpdateLock(codeRoot, nowMs = Date.now(), staleMs = 5 * 60_000) {
-  if (!codeRoot) return false;
-  const lockPath = path.join(codeRoot, '.self-update.lock');
-  if (!fs.existsSync(lockPath)) return false;
-  try {
-    const raw = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-    const startedAt = Number(raw?.startedAt || 0);
-    const pid = Number(raw?.pid || 0);
-    if (startedAt > 0 && nowMs - startedAt >= staleMs) return false;
-    if (Number.isInteger(pid) && pid > 0) {
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch (err) {
-        return err?.code === 'EPERM';
-      }
-    }
-    const st = fs.statSync(lockPath);
-    return nowMs - st.mtimeMs < staleMs;
-  } catch {
-    try {
-      const st = fs.statSync(lockPath);
-      return nowMs - st.mtimeMs < staleMs;
-    } catch {
-      return false;
-    }
   }
 }
 

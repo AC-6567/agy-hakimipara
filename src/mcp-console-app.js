@@ -31,6 +31,7 @@ import {
   claimBridgeOwner,
   computeBridgeCodeFingerprint,
   evaluateMcpBootBridgeAction,
+  isCodeDirMutating,
   isVerifiedBridgeLockPid,
   probeBridgeVersionInfo,
   readLiveSidecarGuardian,
@@ -145,7 +146,7 @@ let hotDelegatedSha = '';
 let hotDelegatedPromise = null;
 
 async function loadHotDiskSelfModule() {
-  if (IS_HOT_IMPORT) return null;
+  if (IS_HOT_IMPORT || isCodeDirMutating(CODE_ROOT)) return null;
   const cur = readConsoleDiskFingerprint(CODE_ROOT);
   if (!cur.version || !cur.selfSha || cur.selfSha === BOOT_DISK_FINGERPRINT.selfSha) {
     return null;
@@ -180,6 +181,7 @@ export function createConsoleDriftWatchdog({
   readFingerprint = () => readConsoleDiskFingerprint(CODE_ROOT),
   getActiveCount = () => activeRpcCount,
   getLastActivityAt = () => lastRpcActivityAt,
+  isUpdateInProgress = () => isCodeDirMutating(CODE_ROOT),
   nowFn = () => Date.now(),
   idleGraceMs = 12_000,
   minSettleTicks = 2,
@@ -191,6 +193,11 @@ export function createConsoleDriftWatchdog({
   return {
     async check() {
       if (recycled) return { action: 'already_recycled', driftKey: stableKey };
+      if (isUpdateInProgress()) {
+        stableKey = '';
+        stableTicks = 0;
+        return { action: 'deferred_updating' };
+      }
       const cur = readFingerprint() || {};
       if (!cur.version || !cur.selfSha) {
         return { action: 'incomplete_disk' };
@@ -317,6 +324,7 @@ export async function ensureBridgeRunning({ reloadOnOwnerChange = false } = {}) 
   }
 
   if (spawnInFlight) return spawnInFlight;
+  if (isCodeDirMutating(CODE_ROOT)) return port;
 
   spawnInFlight = (async () => {
     try {
@@ -341,10 +349,12 @@ export async function ensureBridgeRunning({ reloadOnOwnerChange = false } = {}) 
         const tok = readConsoleToken();
         const diskFp = computeBridgeCodeFingerprint(CODE_ROOT);
         const verInfo = await probeBridgeVersionInfo({ port, consoleToken: tok, timeoutMs: 1400 });
+        if (isCodeDirMutating(CODE_ROOT)) return port;
         guardian = readLiveSidecarGuardian(stateDir);
         if (shouldReconcileOwner) {
           if (!verInfo || verInfo.ok !== true) {
             if (isVerifiedBridgeLockPid(curDir).verified) {
+              if (isCodeDirMutating(CODE_ROOT)) return port;
               await recycleRunningBridge({ port, dataDir: curDir, consoleToken: tok, isPortOpenFn: (p) => isPortOpen(p) });
               hasClaimedCurrentBridge = false;
             }
@@ -362,11 +372,13 @@ export async function ensureBridgeRunning({ reloadOnOwnerChange = false } = {}) 
                 if (!(await isPortOpen(port))) break;
               }
             } else if (decision.action === 'recycle') {
+              if (isCodeDirMutating(CODE_ROOT)) return port;
               await recycleRunningBridge({ port, dataDir: curDir, consoleToken: tok, isPortOpenFn: (p) => isPortOpen(p) });
               hasClaimedCurrentBridge = false;
             }
           }
         } else if (verInfo?.ok && verInfo.codeFingerprint && diskFp && verInfo.codeFingerprint !== diskFp) {
+          if (isCodeDirMutating(CODE_ROOT)) return port;
           await recycleRunningBridge({ port, dataDir: curDir, consoleToken: tok, isPortOpenFn: (p) => isPortOpen(p) });
           hasClaimedCurrentBridge = false;
         }
@@ -388,6 +400,7 @@ export async function ensureBridgeRunning({ reloadOnOwnerChange = false } = {}) 
         }
       }
 
+      if (isCodeDirMutating(CODE_ROOT)) return port;
       if (IS_MAIN_CONSOLE_MCP) initialMcpBootReconciled = true;
       guardian = readLiveSidecarGuardian(stateDir);
       if (guardian.alive) {
@@ -410,6 +423,7 @@ export async function ensureBridgeRunning({ reloadOnOwnerChange = false } = {}) 
         }
       }
 
+      if (isCodeDirMutating(CODE_ROOT)) return port;
       const bridgeScript = path.join(CODE_ROOT, 'src', 'bridge.js');
       const nodeRuntime = resolveNodeRuntimeExecutable();
       const claimAsMcpOwner = Boolean((IS_MAIN_CONSOLE_MCP || reloadOnOwnerChange) && !isConsoleDiskDrifted());

@@ -6,8 +6,11 @@ import path from 'node:path';
 import {
   SELF_UPDATE_LOCK_FILE,
   acquireSelfUpdateLock,
+  performOnlineUpdate,
   releaseSelfUpdateLock,
 } from '../src/self-updater.js';
+import { createConsoleDriftWatchdog } from '../src/mcp-console-app.js';
+import { isCodeDirMutating } from '../src/bridge-lifecycle.js';
 import { isLiveSelfUpdateLock } from '../sidecars/cat_studio/main.mjs';
 
 test('Issue #85: ITEMS_TO_SYNC writes package.json and plugin.json after code directories', () => {
@@ -119,4 +122,108 @@ test('Issue #85: fresh sidecar defers bridge restart while update lock is live',
   assert.equal(await ensureBackendAlive(), 3120);
   assert.equal(probes, 2);
   assert.equal(restarts, 1);
+});
+
+function seedMinimalUpdateDir(dir, version = '4.1.12') {
+  fs.mkdirSync(path.join(dir, 'node_modules', '@modelcontextprotocol', 'sdk'), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'package.json'),
+    JSON.stringify({ name: 'agy-hakimipara', version, dependencies: { zod: '^4.6.7' } }),
+    'utf8',
+  );
+  fs.writeFileSync(path.join(dir, 'plugin.json'), JSON.stringify({ name: 'agy-hakimipara', version }), 'utf8');
+  for (const rel of [
+    ['src', 'bridge.js'],
+    ['src', 'codex-imagegen.js'],
+    ['src', 'mcp-onebot-safe.js'],
+    ['src', 'mcp-console-app.js'],
+    ['sidecars', 'cat_studio', 'main.mjs'],
+    ['public', 'console.html'],
+  ]) {
+    const p = path.join(dir, ...rel);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, `// ${version}\n`, 'utf8');
+  }
+}
+
+test('Issue #85: performOnlineUpdate acquires and always releases .self-update.lock on success and rollback', async (t) => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-issue85-e2e-'));
+  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+
+  const dstDir = path.join(tmpRoot, 'installed');
+  const stageSrc = path.join(tmpRoot, 'upstream');
+  seedMinimalUpdateDir(dstDir, '4.1.11');
+  seedMinimalUpdateDir(stageSrc, '4.1.12');
+
+  let lockSeenDuringSync = false;
+  let liveSeenDuringSync = false;
+  const res = await performOnlineUpdate({
+    codeRoot: dstDir,
+    targetPluginDir: dstDir,
+    sourceTarballDir: stageSrc,
+    _beforeFinalizeTestHook: async ({ dstDir: target }) => {
+      lockSeenDuringSync = fs.existsSync(path.join(target, SELF_UPDATE_LOCK_FILE));
+      liveSeenDuringSync = isLiveSelfUpdateLock(target);
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(lockSeenDuringSync, true);
+  assert.equal(liveSeenDuringSync, true);
+  assert.equal(fs.existsSync(path.join(dstDir, SELF_UPDATE_LOCK_FILE)), false);
+  assert.equal(isLiveSelfUpdateLock(dstDir), false);
+  assert.equal(isCodeDirMutating(dstDir), false);
+
+  const stageNext = path.join(tmpRoot, 'upstream-fail');
+  seedMinimalUpdateDir(stageNext, '4.1.13');
+  let lockSeenBeforeRollback = false;
+  await assert.rejects(
+    () => performOnlineUpdate({
+      codeRoot: dstDir,
+      targetPluginDir: dstDir,
+      sourceTarballDir: stageNext,
+      _beforeFinalizeTestHook: async ({ dstDir: target }) => {
+        lockSeenBeforeRollback = isLiveSelfUpdateLock(target);
+        throw new Error('simulated failure before finalize');
+      },
+    }),
+    /simulated failure before finalize/,
+  );
+  assert.equal(lockSeenBeforeRollback, true);
+  assert.equal(fs.existsSync(path.join(dstDir, SELF_UPDATE_LOCK_FILE)), false);
+  assert.equal(isLiveSelfUpdateLock(dstDir), false);
+});
+
+test('Issue #85: createConsoleDriftWatchdog defers during active update and recycles after lock clears', async () => {
+  let updating = true;
+  let recycledCount = 0;
+  const wd = createConsoleDriftWatchdog({
+    bootFingerprint: { version: '4.1.11', selfSha: 'oldsha' },
+    readFingerprint: () => ({ version: '4.1.12', selfSha: 'newsha' }),
+    getActiveCount: () => 0,
+    getLastActivityAt: () => 0,
+    isUpdateInProgress: () => updating,
+    nowFn: () => 60_000,
+    idleGraceMs: 12_000,
+    minSettleTicks: 2,
+    onRecycle: async () => { recycledCount += 1; },
+  });
+
+  assert.deepEqual(await wd.check(), { action: 'deferred_updating' });
+  assert.deepEqual(await wd.check(), { action: 'deferred_updating' });
+  assert.equal(recycledCount, 0);
+
+  updating = false;
+  const s1 = await wd.check();
+  assert.equal(s1.action, 'settling');
+  assert.equal(s1.ticks, 1);
+  const s2 = await wd.check();
+  assert.equal(s2.action, 'recycled');
+  assert.equal(recycledCount, 1);
+});
+
+test('Issue #85: mcp-console-app guards hot-load and bridge lifecycle checks with isCodeDirMutating', () => {
+  const src = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-console-app.js'), 'utf8');
+  assert.match(src, /async function loadHotDiskSelfModule\(\)\s*\{\s*if \(IS_HOT_IMPORT \|\| isCodeDirMutating\(CODE_ROOT\)\) return null;/);
+  const guardHits = src.match(/if \(isCodeDirMutating\(CODE_ROOT\)\) return port;/g) || [];
+  assert.ok(guardHits.length >= 6, `expected >= 6 ensureBridgeRunning mutation guards, got ${guardHits.length}`);
 });
