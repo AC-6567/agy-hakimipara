@@ -902,6 +902,26 @@ await test('Bridge E2E boot: isolated QQ_CAT_DATA_DIR + Reverse WS + Console Onb
         headers: { 'x-sidecar-token': proxyHandler.effectiveSidecarToken },
       });
       assert.equal(authApi.status, 200, 'cat_studio proxy must allow valid X-Sidecar-Token');
+
+      const endpoint = `http://127.0.0.1:${pPort}/api/contacts/cache`;
+      assert.equal((await fetch(endpoint)).status, 401, 'cache settings must require console auth');
+      const consoleHeaders = { 'x-sidecar-token': proxyHandler.effectiveSidecarToken };
+      const cacheConfig = await (await fetch(endpoint, { headers: consoleHeaders })).json();
+      assert.deepEqual(cacheConfig.paused.qq, { contacts: false, groups: false });
+      const cacheMutation = {
+        method: 'POST',
+        headers: { ...consoleHeaders, 'content-type': 'application/json' },
+        body: JSON.stringify({ platform: 'qq', scope: 'contacts' }),
+      };
+      const clear = await fetch(endpoint + '/clear', cacheMutation);
+      assert.equal(clear.status, 200);
+      assert.equal((await clear.json()).cleared, 1);
+      assert.equal((await fetch(endpoint + '/resume', cacheMutation)).status, 200);
+      const agentMutation = await fetch(`http://127.0.0.1:${bridgePort}/api/contacts/cache/clear`, {
+        ...cacheMutation,
+        headers: { 'x-console-token': consoleToken, 'x-agent-call': '1', 'content-type': 'application/json' },
+      });
+      assert.equal(agentMutation.status, 403);
     } finally {
       proxySrv.close();
     }

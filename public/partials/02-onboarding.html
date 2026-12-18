@@ -287,6 +287,24 @@
             </div>
           </div>
 
+          <details class="settings-group u-mt-10" data-contact-cache-panel="wechat">
+            <summary class="u-summary-title">管理微信本地联系人缓存</summary>
+            <div class="settings-content">
+              <p class="meta">只处理插件发现的联系人和群聊，不删好友、不退群，也不改聊天记录、身份绑定或白名单。清理后暂停控制台拉取所选范围的名单，可随时恢复。</p>
+              <div class="row u-row-wrap-mt">
+                <select aria-label="微信联系人缓存范围" data-contact-cache-scope>
+                  <option value="all">好友与群聊</option>
+                  <option value="contacts">仅好友</option>
+                  <option value="groups">仅群聊</option>
+                </select>
+                <button type="button" class="small is-subtle-danger" data-contact-cache-action="clear">清理并暂停同步</button>
+                <button type="button" class="small" data-contact-cache-action="resume">恢复同步</button>
+              </div>
+              <p class="meta" data-contact-cache-status role="status"></p>
+            </div>
+          </details>
+
+
           <div id="wxDualDiscoveredBox" class="wx-discovered-box u-mt-10" hidden>
             <div class="wx-discovered-head">
               <strong>已识别的微信会话与快速授权</strong>

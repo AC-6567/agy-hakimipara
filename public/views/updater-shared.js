@@ -1124,7 +1124,85 @@ function revertWhitelistDraft() {
   showConsoleToast('↩ 已恢复未保存的白名单与管理员修改');
 }
 
+// Prevent a contact-list response already in flight from resurrecting cleared entries.
+const contactCacheViewEpoch = { qq: 0, wechat: 0 };
+
+function invalidateContactCacheView(platform, scope) {
+  contactCacheViewEpoch[platform]++;
+  const drop = (map) => {
+    for (const [key, entry] of map) {
+      const entryPlatform = entry?.platform || (String(key).startsWith('wechat:') ? 'wechat' : 'qq');
+      if (entryPlatform === platform) map.delete(key);
+    }
+  };
+  if (scope !== 'contacts') drop(obLoadedGroupsMeta);
+  if (scope !== 'groups') drop(obLoadedFriendsMeta);
+  if (typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
+  if (typeof renderUnifiedSessionsTable === 'function') renderUnifiedSessionsTable();
+}
+
+const contactCachePanelVersion = new WeakMap();
+function renderContactCacheState(panel, paused) {
+  const platform = panel.dataset.contactCachePanel;
+  const state = paused?.[platform];
+  const el = panel.querySelector('[data-contact-cache-state]');
+  if (el && state) {
+    el.textContent = `好友同步：${state.contacts ? '已暂停' : '开启'}；群聊同步：${state.groups ? '已暂停' : '开启'}。`;
+  }
+}
+
+document.querySelectorAll('[data-contact-cache-panel]').forEach(panel => {
+  panel.addEventListener('toggle', async () => {
+    if (!panel.open) return;
+    const version = contactCachePanelVersion.get(panel) || 0;
+    try {
+      const result = await api('/api/contacts/cache');
+      if (result?.ok && version === (contactCachePanelVersion.get(panel) || 0)) renderContactCacheState(panel, result.paused);
+    } catch {}
+  });
+});
+
+async function handleContactCacheAction(button) {
+  const panel = button.closest('[data-contact-cache-panel]');
+  const platform = panel?.dataset.contactCachePanel;
+  const scopeEl = panel?.querySelector('[data-contact-cache-scope]');
+  const status = panel?.querySelector('[data-contact-cache-status]');
+  const scope = scopeEl?.value;
+  const action = button.dataset.contactCacheAction;
+  if (!['qq', 'wechat'].includes(platform) || !['all', 'contacts', 'groups'].includes(scope) || !['clear', 'resume'].includes(action) || panel.getAttribute('aria-busy') === 'true') return;
+  const label = platform === 'qq' ? 'QQ' : '微信';
+  const range = { all: '好友和群聊', contacts: '好友', groups: '群聊' }[scope];
+  const controls = panel.querySelectorAll('button, select');
+  panel.setAttribute('aria-busy', 'true');
+  for (const control of controls) control.disabled = true;
+  try {
+    if (action === 'clear' && !await uiConfirm(`清理插件本地的 ${label}${range}缓存，并暂停同步？不会修改好友关系、群成员身份、聊天记录、身份绑定或白名单。`)) return;
+    const result = await api(`/api/contacts/cache/${action}`, 'POST', { platform, scope });
+    if (!result?.ok) throw new Error(result?.error || '操作未完成');
+    contactCachePanelVersion.set(panel, (contactCachePanelVersion.get(panel) || 0) + 1);
+    renderContactCacheState(panel, result.paused);
+    if (action === 'clear') invalidateContactCacheView(platform, scope);
+    if (platform === 'wechat' && typeof loadWechatDiscoveredChats === 'function') {
+      // The paged endpoint only reads local data; don't request a full sync.
+      void loadWechatDiscoveredChats({ page: 1 });
+    }
+    if (status) status.textContent = action === 'clear'
+      ? `已清理 ${label}${range}缓存并暂停同步。`
+      : `已恢复 ${label}${range}同步，可手动重新拉取名单。`;
+  } catch (error) {
+    if (status) status.textContent = `操作失败：${error?.message || '请重试'}`;
+  } finally {
+    panel.removeAttribute('aria-busy');
+    for (const control of controls) control.disabled = false;
+  }
+}
+
+document.querySelectorAll('[data-contact-cache-action]').forEach(button => {
+  button.addEventListener('click', () => void handleContactCacheAction(button));
+});
+
 async function fetchContactsQuietly({ manual = false } = {}) {
+  const requestEpoch = { ...contactCacheViewEpoch };
   const btn = document.getElementById('obLoadContactsBtn');
   const msg = document.getElementById('obContactsMsg');
   if (manual && btn) btn.disabled = true;
@@ -1147,6 +1225,7 @@ async function fetchContactsQuietly({ manual = false } = {}) {
       const gid = String(g.group_id || '').trim();
       if (!gid) continue;
       const plat = g.platform === 'wechat' ? 'wechat' : 'qq';
+      if (requestEpoch[plat] !== contactCacheViewEpoch[plat]) continue;
       const metaKey = g.contactKey || `${plat}:${gid}`;
       obLoadedGroupsMeta.set(metaKey, g);
       if (g.group_name) {
@@ -1158,6 +1237,7 @@ async function fetchContactsQuietly({ manual = false } = {}) {
       const uid = String(f.user_id || '').trim();
       if (!uid) continue;
       const plat = f.platform === 'wechat' ? 'wechat' : 'qq';
+      if (requestEpoch[plat] !== contactCacheViewEpoch[plat]) continue;
       if (plat === 'qq' && r.self && String(r.self.user_id) === uid) continue;
       if (plat === 'wechat' && r.wechatSelf && String(r.wechatSelf.user_id) === uid) continue;
       const metaKey = f.contactKey || `${plat}:${uid}`;
