@@ -929,7 +929,7 @@ export function createWakePromptAndScheduler(deps) {
     const isReadOnlyFastTurn = Boolean(fastTagEnabled && turnRoPolicy.enforceTextReadOnly && !preSleepEnabled);
     const effectiveTokenLine = isReadOnlyFastTurn
       ? (isCliProcessIdentityBound()
-        ? `【目标会话】${key}（本轮为免写工具极速直出回合，请直接单轮输出 <cat-reply> / <cat-silent/> / <lookup/>）\n\n`
+        ? `【目标会话】${key}（本轮为免写工具极速直出回合，收尾请直接单轮输出 <cat-reply> / <cat-silent/> / <lookup/>。必要时可使用本轮可用的只读媒体工具，本会话身份已由 CLI 绑定，传 key 并省略 token）\n\n`
         : `【目标会话】${key}（本轮已锁定发消息写工具，请单轮直出标签响应；仅调用只读辅助工具时传 token="${st.agentToken}"）\n\n`)
       : tokenLine;
     const effectiveAffectionGuideLine = (isReadOnlyFastTurn && affectionGuideLine)

@@ -91,7 +91,7 @@ async function fixture(t) {
       assert.ok(!JSON.stringify(result).includes(token));
       return result;
     };
-    return { tools, call };
+    return { tools, call, listed: list.tools };
   }
   return { connect, requests, state, ctx, likes };
 }
@@ -190,4 +190,25 @@ test('private binding cannot be reused for a group or an unscoped admin tool', a
   assert.equal(requests.at(-1).body.key, 'qq:private:123456');
   assert.ok((await call('qq_mark_read', mark)).isError);
   assert.equal(requests.length, 1);
+});
+
+
+test('media tools describe the existing CLI binding only for a bound session', async t => {
+  const { connect, requests } = await fixture(t);
+  for (const [self, binding, bound] of [[key, token, true], [key, '', false], ['', token, false]]) {
+    const { listed, call } = await connect('group_scoped', self, binding);
+    for (const suffix of ['images', 'video', 'audio']) {
+      const name = 'qq_get_message_' + suffix;
+      const tool = listed.find(item => item.name === name);
+      assert.ok(tool, name);
+      assert.ok(!(tool.inputSchema.required || []).includes('token'), name);
+      assert.equal(/可省略/.test(tool.inputSchema.properties.token.description), bound);
+      assert.equal(/CLI 绑定/.test(tool.description), bound);
+    }
+    if (bound) {
+      const result = await call('qq_get_message_images', { key, messageId: 7 });
+      assert.notEqual(result.isError, true);
+      assert.equal(requests.at(-1).path, '/api/images/message');
+    }
+  }
 });

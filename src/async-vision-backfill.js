@@ -2,7 +2,7 @@
  * 异步视觉记忆占位与后台慢队列回填引擎 (src/async-vision-backfill.js)
  *
  * 设计目标（对标异步视觉记忆流水线）：
- * 1. 主轮零阻塞 (`shouldDeferVisionToBackground`)：当群聊因随机插话/关键词/回复检查等非直接问图原因唤醒时，
+ * 1. 主轮零阻塞 (`shouldDeferVisionToBackground`)：当群聊因随机插话/回复检查等非直接问图原因唤醒时，
  *    主唤醒链路不卡住等待下载大图，直接秒出回复；
  * 2. 潜水期/非点名群图片自动入队 (`buildVisionBackfillPayload`)：群友甩出大图或截图时，先在消息流与 L0 落轻量占位，
  *    同时投递持久化 `runtime.db` `slow` 通道任务 (`vision_backfill`)；
@@ -16,7 +16,8 @@ const DIRECT_IMAGE_QUESTION_RE = /看(?:看|一下|下)?(?:这|那|上面)?(?:�
 // Classify the rendered message once for both prewarming and dispatch. Media
 // markers come from the segment parser and are not requests to inspect an image.
 export function classifyWakeVision({ isGroup = false, wakeReason = '', unreadMessages = [] } = {}) {
-  const direct = /^(?:atMention|nameMention|quote|bootstrap|fact_check(?:_auto)?|direct)\b/i.test(String(wakeReason).trim());
+  const reason = String(wakeReason).trim();
+  const direct = /^(?:(?:atMention|nameMention|quote|poke|bootstrap|fact_check(?:_auto)?|direct)\b|keyword:)/i.test(reason);
   const recent = (Array.isArray(unreadMessages) ? unreadMessages : []).slice(-6).filter(m => m && !m.isSelf);
   const last = recent.at(-1);
   const plain = m => String(m?.plain || m?.text || '').trim();
@@ -25,10 +26,19 @@ export function classifyWakeVision({ isGroup = false, wakeReason = '', unreadMes
     return DIRECT_IMAGE_QUESTION_RE.test(text);
   });
   // A bare image or an @ followed only by an image still needs visual context.
-  const soleImage = last?.hasMedia && /^(?:@\S+\s*)?\[图片\d*\]$/u.test(plain(last))
-    && (!last.media?.length || last.media.some(m => m?.kind === 'image'));
-  const explicit = Boolean(explicitText || soleImage);
-  return { explicit, defer: isGroup && !(direct && explicit) };
+  const hasImage = m => m?.media?.some(item => (item?.kind || item?.type) === 'image')
+    || Boolean(m?.hasMedia && !m.media?.length);
+  const soleImage = hasImage(last) && /^(?:@\S+\s*)?\[图片\d*\]$/u.test(plain(last));
+  // Poke notices are appended as their own row; only look one row back inside
+  // the chosen snapshot, rather than scanning previous turns for an image.
+  const pokeAfterImage = /^poke(?:[:@]|$)/i.test(reason)
+    && /\[拍一拍\]/u.test(plain(last)) && hasImage(recent.at(-2));
+  const explicit = Boolean(explicitText || soleImage || pokeAfterImage);
+  // Active mode often classifies a direct image question as anyMessage. Keep
+  // that trigger's other behavior unchanged, and never prefetch unrelated bare images.
+  const activeImageQuestion = /^anyMessage(?:[:@]|$)/i.test(reason) && explicitText
+    && recent.some(hasImage);
+  return { explicit, defer: isGroup && !(activeImageQuestion || (direct && explicit)) };
 }
 
 export function shouldDeferVisionToBackground(options) {

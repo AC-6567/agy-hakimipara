@@ -853,9 +853,15 @@ export const registeredTools = new Map();
       : SELF_KEY;
     const canUseBinding = Boolean(sessionTokenRequired && boundTargetKey && BOUND_AGENT_TOKEN_ENV
       && (name !== 'qq_send_burst' || SELF_KEY.startsWith('group:')));
+    // These optional media tools already inherit the bound identity in agentApi.
+    // Advertise that existing behavior without changing validation or authorization.
+    const boundMediaDescription = Boolean(boundTargetKey && BOUND_AGENT_TOKEN_ENV
+      && ['qq_get_message_images', 'qq_get_message_video', 'qq_get_message_audio'].includes(name));
     const schema = canUseBinding
       ? { ...declared, token: declared.token.optional().describe('可省略，使用当前会话绑定的令牌') }
-      : declared;
+      : boundMediaDescription
+        ? { ...declared, token: declared.token.describe('可省略，使用当前会话绑定的令牌') }
+        : declared;
     const handler = rest[rest.length - 1];
     const isClientLsSlim = scopePolicy.profile === 'client_ls_slim';
     const aliases = TOOL_ARGUMENT_ALIASES[name] || {};
@@ -930,9 +936,12 @@ export const registeredTools = new Map();
     };
     // 旧 tool(rawShape) 的默认策略是 strip；改用公开注册接口保留 strict，未知键明确失败。
     registeredTools.set(name, guarded);
-    const effectiveDesc = (isClientLsSlim && CLIENT_LS_SLIM_TOOL_DESCRIPTIONS[name])
+    const baseDesc = (isClientLsSlim && CLIENT_LS_SLIM_TOOL_DESCRIPTIONS[name])
       ? CLIENT_LS_SLIM_TOOL_DESCRIPTIONS[name]
       : rest[0];
+    const effectiveDesc = boundMediaDescription
+      ? String(baseDesc).replace('二代模式下必须携带会话令牌。', '') + ' 当前会话身份已由 CLI 绑定，无需填写 token。'
+      : baseDesc;
     const effectiveInputSchema = isClientLsSlim
       ? z.object(shape).passthrough()
       : z.object(shape).strict();
