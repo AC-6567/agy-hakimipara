@@ -228,7 +228,7 @@ export function resolveNodeRuntimeExecutable({
 
 // Windows 上的共享冲突通常是短暂的。只重试这些错误，不吞掉不同版本的守卫文件。
 const RUNTIME_REPLACE_RETRY_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
-const RUNTIME_REPLACE_RETRY_DELAYS_MS = [20, 50, 100];
+const RUNTIME_REPLACE_RETRY_DELAYS_MS = [20, 50, 100, 200];
 
 function syncRuntimeFileIfChanged(target, content) {
   const expected = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
@@ -248,6 +248,11 @@ function syncRuntimeFileIfChanged(target, content) {
       return;
     } catch (err) {
       if (!RUNTIME_REPLACE_RETRY_CODES.has(err?.code) || retry >= RUNTIME_REPLACE_RETRY_DELAYS_MS.length) {
+        if (RUNTIME_REPLACE_RETRY_CODES.has(err?.code)) {
+          try {
+            if (fs.readFileSync(target).equals(expected)) return;
+          } catch {}
+        }
         if (err?.code === 'ENOSPC' && fs.existsSync(target)) return;
         throw err;
       }
@@ -257,6 +262,50 @@ function syncRuntimeFileIfChanged(target, content) {
       }
     }
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RUNTIME_REPLACE_RETRY_DELAYS_MS[retry]);
+  }
+}
+
+function writeRuntimeFileIfMissing(target, content, { mode = 0o600, ignoreEnospc = false } = {}) {
+  const expected = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+  if (fs.existsSync(target)) return;
+  for (let retry = 0; ; retry += 1) {
+    let stagedFile;
+    try {
+      if (fs.existsSync(target)) return;
+      stagedFile = `${target}.${process.pid}.${randomUUID()}.tmp`;
+      fs.writeFileSync(stagedFile, expected, { flag: 'wx', mode });
+      try {
+        fs.linkSync(stagedFile, target);
+        return;
+      } catch (linkErr) {
+        if (linkErr?.code === 'EEXIST') return;
+        if (linkErr?.code === 'EXDEV' || linkErr?.code === 'ENOTSUP' || linkErr?.code === 'ENOSYS') {
+          try {
+            fs.writeFileSync(target, expected, { flag: 'wx', mode });
+          } catch (wxErr) {
+            if (wxErr?.code === 'EEXIST') return;
+            throw wxErr;
+          }
+          return;
+        }
+        throw linkErr;
+      }
+    } catch (err) {
+      if (err?.code === 'EEXIST') return;
+      if (err?.code === 'ENOSPC' && (ignoreEnospc || fs.existsSync(target))) return;
+      if (RUNTIME_REPLACE_RETRY_CODES.has(err?.code)) {
+        if (fs.existsSync(target)) return;
+        if (retry < RUNTIME_REPLACE_RETRY_DELAYS_MS.length) {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RUNTIME_REPLACE_RETRY_DELAYS_MS[retry]);
+          continue;
+        }
+      }
+      throw err;
+    } finally {
+      if (stagedFile) {
+        try { fs.unlinkSync(stagedFile); } catch { /* 清理失败不覆盖原错误 */ }
+      }
+    }
   }
 }
 
@@ -278,7 +327,7 @@ export function ensureRuntimeInitialized(dataDir = resolveDataDir(), runtimeOpts
     if (!raw.consolePort || raw.consolePort === 3100) {
       raw.consolePort = 3120;
     }
-    fs.writeFileSync(cfgPath, `${JSON.stringify(raw, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    writeRuntimeFileIfMissing(cfgPath, `${JSON.stringify(raw, null, 2)}\n`, { mode: 0o600 });
   }
 
   // 2. 初始化默认角色卡（仅在目标不存在时复制，保留用户自定义修改）
@@ -290,7 +339,7 @@ export function ensureRuntimeInitialized(dataDir = resolveDataDir(), runtimeOpts
       if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
       const dstFile = path.join(dstRolesDir, entry.name);
       if (!fs.existsSync(dstFile)) {
-        fs.copyFileSync(path.join(srcRolesDir, entry.name), dstFile);
+        writeRuntimeFileIfMissing(dstFile, fs.readFileSync(path.join(srcRolesDir, entry.name)), { mode: 0o644 });
       }
     }
   }
@@ -304,12 +353,12 @@ export function ensureRuntimeInitialized(dataDir = resolveDataDir(), runtimeOpts
         ? '星空猫娘'
         : (fs.existsSync(path.join(dstRolesDir, '小猫.md')) ? '小猫' : ''));
     if (defaultRole) {
-      fs.writeFileSync(roleStatePath, `${JSON.stringify({ role: defaultRole, mode: 'active' }, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+      writeRuntimeFileIfMissing(roleStatePath, `${JSON.stringify({ role: defaultRole, mode: 'active' }, null, 2)}\n`, { mode: 0o600 });
     }
   }
   const modeStatePath = path.join(dataDir, 'state', 'mode.json');
   if (!fs.existsSync(modeStatePath)) {
-    fs.writeFileSync(modeStatePath, `${JSON.stringify({ mode: 'reserved2' }, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    writeRuntimeFileIfMissing(modeStatePath, `${JSON.stringify({ mode: 'reserved2' }, null, 2)}\n`, { mode: 0o600 });
   }
 
   // 2b. 初始化默认内置形象图 assets/cat-avatar.png（仅在数据目录缺失时同步一份，保留用户自定义替换）
@@ -317,12 +366,8 @@ export function ensureRuntimeInitialized(dataDir = resolveDataDir(), runtimeOpts
   const dstAssetsDir = path.join(dataDir, 'assets');
   const dstAvatar = path.join(dstAssetsDir, 'cat-avatar.png');
   if (path.resolve(dataDir) !== path.resolve(CODE_ROOT) && fs.existsSync(srcAvatar) && !fs.existsSync(dstAvatar)) {
-    try {
-      fs.mkdirSync(dstAssetsDir, { recursive: true });
-      fs.copyFileSync(srcAvatar, dstAvatar);
-    } catch (err) {
-      if (err?.code !== 'ENOSPC') throw err;
-    }
+    fs.mkdirSync(dstAssetsDir, { recursive: true });
+    writeRuntimeFileIfMissing(dstAvatar, fs.readFileSync(srcAvatar), { mode: 0o644, ignoreEnospc: true });
   }
 
   // 3. 初始化/同步隔离沙箱工作区 cat-workspace（同步系统协议 AGENTS.md，绝不触碰 roles/ 用户角色卡）
@@ -342,7 +387,7 @@ export function ensureRuntimeInitialized(dataDir = resolveDataDir(), runtimeOpts
         const nextText = fs.readFileSync(srcAgentsMd, 'utf8');
         const curText = fs.existsSync(dstAgentsMd) ? fs.readFileSync(dstAgentsMd, 'utf8') : null;
         if (curText === null || (nextText !== curText && isLegacyStockAgentsPrompt(curText))) {
-          fs.writeFileSync(dstAgentsMd, nextText, 'utf8');
+          syncRuntimeFileIfChanged(dstAgentsMd, nextText);
         }
       }
     } catch (err) {

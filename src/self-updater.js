@@ -1777,6 +1777,7 @@ export async function performOnlineUpdate({
   const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimipara-online-update-'));
   let stagingDir = path.join(tmpBase, 'staging-mock');
   let keepRollbackMaterial = false;
+  let selfUpdateLockPath = '';
 
   try {
     let method = 'local-mock';
@@ -1878,7 +1879,7 @@ export async function performOnlineUpdate({
     const dstMods = path.join(dstDir, 'node_modules');
     const backupMods = path.join(dstDir, `.node_modules.rollback-${process.pid}-${Date.now()}`);
     let movedOldModsToBackup = false;
-    const selfUpdateLockPath = acquireSelfUpdateLock(dstDir, {
+    selfUpdateLockPath = acquireSelfUpdateLock(dstDir, {
       version: remoteInfo?.version || '',
       commitSha: remoteInfo?.commitSha || '',
     });
@@ -2121,7 +2122,7 @@ export async function performOnlineUpdate({
       skippedProtected: [...tracker.skippedProtected],
     };
   } finally {
-    if (typeof selfUpdateLockPath === 'string' && selfUpdateLockPath) {
+    if (selfUpdateLockPath) {
       releaseSelfUpdateLock(dstDir);
     }
     if (!keepRollbackMaterial) {
