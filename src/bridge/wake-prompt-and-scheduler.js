@@ -178,7 +178,7 @@ export function createWakePromptAndScheduler(deps) {
     ? isOwnerChatSessionKey
     : isOwnerQqSessionKey;
 
-  function appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, messageId, media = [], userId = null, forwardIds = [], receivedAt = 0) {
+  function appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, messageId, media = [], userId = null, forwardIds = [], receivedAt = 0, habitEvidence = false) {
     sender = sanitizeDisplayName(sender) || String(userId ?? '未知');
     const st = getSocialV2State(key);
     const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
@@ -305,6 +305,7 @@ export function createWakePromptAndScheduler(deps) {
         text: plainContent || textContent,
         isSelf: false,
         isDirectToBot: Boolean(quoteTargetIsSelf),
+        habitEvidence,
         ts: msg.time,
       });
     }

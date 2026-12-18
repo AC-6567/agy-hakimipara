@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+import { getAffectionBeijingDate } from '../src/affection-system.js';
 import { createSqliteMemoryEngine, MEMORY_SCHEMA_VERSION } from '../src/memory-sqlite.js';
 import {
   matchCompletedPromises,
@@ -384,27 +385,71 @@ test('5. 双权重解耦 (intrinsic_weight) + FSRS <lookup/> 解冻回弹 + epis
       importance: 4,
       nowMs: t0,
     });
-    // 同时放三条 >7d 的同主题零散 episodic 近期动态（都聊到「夜跑」）
-    const ep1 = mem.addFact({ scope: 'group:50001', kind: 'episodic', ownerUid: '9001', content: '周一晚上十点去江边夜跑打卡了五公里', importance: 3, nowMs: t0 + 1 * DAY });
-    const ep2 = mem.addFact({ scope: 'group:50001', kind: 'episodic', ownerUid: '9001', content: '周三晚饭后又去江边夜跑吹风很舒服', importance: 3, nowMs: t0 + 3 * DAY });
-    const ep3 = mem.addFact({ scope: 'group:50001', kind: 'episodic', ownerUid: '9001', content: '周五换了新跑鞋继续坚持江边夜跑锻炼', importance: 3, nowMs: t0 + 5 * DAY });
-
-    // 第 25 天第 1 次 Sleep：★4 -> ★3，3 条夜跑 episodic 自动归纳为 1 条 habit！
-    const s1 = mem.runSleepConsolidation({ nowMs: t0 + 25 * DAY });
-    assert.equal(s1.habitsRolledUp, 1, '3 条同主题陈旧 episodic 应自动归纳为 1 条长期 habit');
-    assert.ok(s1.decayedFacts >= 1);
-
-    const habitHits = mem.recall({ scope: 'group:50001', query: '阿杰平时有什么夜跑习惯', nowMs: t0 + 25 * DAY });
-    const habitRow = habitHits.find((f) => f.kind === 'habit');
-    assert.ok(habitRow, '应召回新归纳出的长期习惯事实');
-    assert.match(habitRow.content, /长期习惯/);
-
-    // 确认 3 条源 episodic 已软归档并记录 rolled_into = habitRow.id（保留溯源不丢失）
-    const det = mem.getGroupDetail('group:50001');
-    for (const eid of [ep1.id, ep2.id, ep3.id]) {
-      const archEp = det.archivedFacts.find((f) => f.id === eid);
-      assert.ok(archEp, `源 episodic #${eid} 应软归档保留`);
+    // Three verified, date-bound user observations, not algorithmic hit counts.
+    const group = 'group:50001';
+    const uid = '9001';
+    const tracked = [
+      '周一晚上十点去江边夜跑打卡了五公里',
+      '周三晚饭后又去江边夜跑吹风很舒服',
+      '周五换了新跑鞋继续坚持江边夜跑锻炼',
+    ];
+    const seedEpisode = (scope, userId, content, ts, source = {}) => {
+      if (!source.skipRaw) {
+        mem.recordEvent({ scope, userId: source.rawUser || userId, nickname: '示例', text: content,
+          ts, habitEvidence: source.evidence !== false, isSelf: source.isSelf === true });
+      }
+      return mem.addFact({ scope, kind: 'episodic', ownerUid: userId, content, quote: content,
+        eventDate: getAffectionBeijingDate(ts), importance: 3, nowMs: ts });
+    };
+    const days = [1, 3, 5];
+    const eps = tracked.map((line, i) => seedEpisode(group, uid, line, t0 + days[i] * DAY));
+    // Untrusted legacy rows, bot/quoted rows, same day, and mismatched owners
+    // (including same numeric ids on another platform) are not pooled.
+    for (const [scope, actor, options] of [
+      ['group:50002', uid, { evidence: false }],
+      ['group:50003', uid, { isSelf: true }],
+      ['group:50004', uid, { singleDay: true }],
+      ['wechat:group:50001', uid, { rawUser: '9002' }],
+      ['private:9001', uid, { skipRaw: true }],
+    ]) {
+      tracked.forEach((line, i) => seedEpisode(scope, actor, line, t0 + (options.singleDay ? DAY + i : days[i] * DAY), options));
     }
+    const correctionScope = 'group:50005';
+    tracked.forEach((line, i) => seedEpisode(correctionScope, uid, line, t0 + days[i] * DAY));
+    mem.recordEvent({ scope: correctionScope, userId: uid, text: '别再这么叫我', ts: t0 + 8 * DAY, habitEvidence: true });
+
+    const s1 = mem.runSleepConsolidation({ nowMs: t0 + 25 * DAY });
+    assert.equal(s1.habitsRolledUp, 1, 'only verified distinct days within the exact same owner/scope count');
+    assert.ok(s1.decayedFacts >= 1);
+    const det = mem.getGroupDetail(group);
+    const habitRow = det.facts.find((f) => f.kind === 'habit');
+    assert.ok(habitRow, 'eligible candidate is visible for manual review');
+    assert.equal(habitRow.no_inject, 1);
+    assert.match(habitRow.content, /候选习惯.*3 个不同日期/);
+    assert.equal(habitRow.quote, '', 'candidate does not duplicate source chat excerpts');
+    for (const scope of [group, 'private:9001', 'wechat:private:9001', 'wechat:group:50001']) {
+      const recalled = mem.recall({ scope, query: '江边夜跑习惯', ownerUid: uid,
+        includeDm: true, includeNoInject: true, nowMs: t0 + 25 * DAY });
+      assert.ok(!recalled.some((f) => f.id === habitRow.id), 'review-only candidate does not enter tool recall');
+    }
+    for (const ep of eps) {
+      assert.equal(det.facts.find((f) => f.id === ep.id)?.rolled_into, habitRow.id, 'source stays live and links to candidate');
+    }
+    assert.ok(mem.recall({ scope: group, query: '江边夜跑五公里', nowMs: t0 + 25 * DAY }).some((f) => f.id === eps[0].id), 'original episode remains ordinarily retrievable');
+    assert.equal(mem.archiveFact(habitRow.id, t0 + 26 * DAY), true);
+    const newEvidence = [
+      '星期日我在江边参加夜跑训练还有朋友同行',
+      '下雨天我还是沿江边慢慢夜跑跑了十二公里',
+      '今晚我在江边夜跑遇见以前队友',
+    ];
+    newEvidence.forEach((line, i) => seedEpisode(group, uid, line, t0 + (10 + i) * DAY));
+    mem.runSleepConsolidation({ nowMs: t0 + 27 * DAY });
+    assert.ok(!mem.getGroupDetail(group).facts.some((f) => f.fact_key === habitRow.fact_key), 'archived exact-theme candidate is not recreated');
+    assert.equal(mem.restoreFact(habitRow.id, t0 + 28 * DAY), true);
+    mem.recordEvent({ scope: 'wechat:group:50001', userId: uid, text: '别再这么叫我', ts: t0 + 29 * DAY, habitEvidence: true });
+    assert.ok(mem.getGroupDetail(group).facts.some((f) => f.id === habitRow.id), 'cross-platform correction cannot alter the candidate');
+    mem.recordEvent({ scope: group, userId: uid, text: '别再这么叫我', ts: t0 + 29 * DAY + 1, habitEvidence: true });
+    assert.ok(mem.getGroupDetail(group).archivedFacts.some((f) => f.id === habitRow.id), 'explicit same-session correction archives immediately');
 
     // 第 50 天第 2 次 Sleep (importance 3 -> 2)，第 85 天第 3 次 Sleep（已超 30d 且当前 importance=2，但 intrinsic_weight=4 免于删除！）
     mem.runSleepConsolidation({ nowMs: t0 + 50 * DAY });

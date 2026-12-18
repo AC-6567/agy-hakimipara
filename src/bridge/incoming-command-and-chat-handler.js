@@ -1214,7 +1214,15 @@ export function createIncomingCommandAndChatHandler({
         ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
         : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || '私聊');
       const allForwardIds = [...new Set([...extractForwardIds(event.message ?? []), ...quotedForwardIds])];
-      const incoming = appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, allForwardIds, receivedAt);
+      // Only actual incoming text segments qualify; quoted, forwarded, media and
+      // synthetic/system messages remain usable as chat history, not habit proof.
+      const habitEvidence = event.user_id != null
+        && event.self_id != null && String(event.user_id) !== String(event.self_id)
+        && Array.isArray(event.message) && event.message.length > 0
+        && event.message.every((seg) => seg?.type === 'text' && typeof seg.data?.text === 'string')
+        && !mediaList.length && !allForwardIds.length
+        && event.message.map((seg) => seg.data.text).join('').trim() === String(plainContent || '').trim();
+      const incoming = appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, allForwardIds, receivedAt, habitEvidence);
       // QQ 的 @ 段与正文不一定有空格。仅给实时、明确点名后的纯文字保留断句提示；
       // 展示、权限、发给模型的原文及落盘快照均不改变。
       if (incoming && ticket.liveOneBot && kind === 'group' && incomingChannel === 'qq'
