@@ -456,6 +456,10 @@ async function loadV2Config(options = {}) {
     document.getElementById('v2LongGapMax').value = s.longGapMaxMs ?? 10000;
     document.getElementById('v2MaxSendMin').value = s.maxSendPerMinute ?? 20;
     document.getElementById('v2MaxSendHour').value = s.maxSendPerHour ?? 150;
+    document.getElementById('v2ImageMin').value = s.maxImagesPerMinute ?? 2;
+    document.getElementById('v2ImageHour').value = s.maxImagesPerHour ?? 10;
+    document.getElementById('v2OwnerImageMin').value = s.ownerMaxImagesPerMinute ?? '';
+    document.getElementById('v2OwnerImageHour').value = s.ownerMaxImagesPerHour ?? '';
     document.getElementById('v2MaxMsgChars').value = s.maxMessageChars ?? 500;
     document.getElementById('v2MaxGapMs').value = s.maxGapMs ?? 10000;
     document.getElementById('v2GapBaseMs').value = s.gapBaseMs ?? 350;
@@ -588,6 +592,19 @@ async function loadV2Config(options = {}) {
 async function saveV2Config(options = {}) {
   const preserveActivePreset = options?.preserveActivePreset === true;
   const silentAutoSave = options?.silentAutoSave === true;
+  const imageLimits = {};
+  for (const [id, key] of [
+    ['v2ImageMin', 'maxImagesPerMinute'], ['v2ImageHour', 'maxImagesPerHour'],
+    ['v2OwnerImageMin', 'ownerMaxImagesPerMinute'], ['v2OwnerImageHour', 'ownerMaxImagesPerHour'],
+  ]) {
+    const input = document.getElementById(id);
+    if (!input) continue;
+    if (input.validity && !input.validity.valid) {
+      if (!silentAutoSave) input.reportValidity();
+      return false;
+    }
+    imageLimits[key] = input.value === '' ? null : Number(input.value);
+  }
   const tools = {};
   document.querySelectorAll('[data-v2-tool]').forEach(el => { tools[el.dataset.v2Tool] = el.checked; });
   const remEl = document.getElementById('v2RemindersEnabled');
@@ -656,6 +673,7 @@ async function saveV2Config(options = {}) {
       longGapMaxMs: Math.round(Number(document.getElementById('v2LongGapMax').value) || 10000),
       maxSendPerMinute: Math.round(Number(document.getElementById('v2MaxSendMin').value) || 0),
       maxSendPerHour: Math.round(Number(document.getElementById('v2MaxSendHour').value) || 0),
+      ...imageLimits,
       maxMessageChars: Math.round(Number(document.getElementById('v2MaxMsgChars').value) || 500),
       maxGapMs: Math.round(Number(document.getElementById('v2MaxGapMs').value) || 10000),
       gapBaseMs: Number.isFinite(Number(document.getElementById('v2GapBaseMs').value)) && document.getElementById('v2GapBaseMs').value !== '' ? Math.max(0, Math.round(Number(document.getElementById('v2GapBaseMs').value))) : 350,
