@@ -1,3 +1,4 @@
+import { startBridgeTransportLaunchers } from '../src/bridge/start-transport-launchers.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -116,4 +117,32 @@ test('scheduler validates a fresh recipient at queued dispatch and bounds attemp
   const previous = invoked;
   assert.equal(await scheduler.runTick(), 0);
   assert.equal(invoked, previous);
+});
+
+
+test('transport bootstrap preserves launcher gates and reverse websocket behavior', async () => {
+  const calls = [];
+  const logs = [];
+  const launcher = (name) => ({ start: async opts => { calls.push([name, opts]); } });
+  const args = {
+    bot: { connect: async () => { calls.push(['connect']); throw new Error('mock error'); } },
+    onebotLauncher: launcher('qq'),
+    wechatLauncher: launcher('wechat'),
+    whaleWechatAdapter: { launcher: launcher('whale') },
+    log: msg => logs.push(msg),
+  };
+  startBridgeTransportLaunchers({ ...args, cfg: { onebot: { mode: 'ws-reverse' } } });
+  assert.deepEqual(calls, []);
+  assert.match(logs[0], /反向 WebSocket/);
+  startBridgeTransportLaunchers({
+    ...args, cfg: {
+      consolePort: 3120,
+      onebot: { mode: 'ws' },
+      onebotLauncher: { enabled: true, executablePath: 'fake-path' },
+      wechat: { enabled: true, autoStart: true, whaleWebhook: { enabled: true, managedLauncher: { autoStart: true } } },
+    },
+  });
+  await Promise.resolve();
+  assert.deepEqual(calls, [['qq', { manual: false }], ['wechat', { manual: false }], ['whale', { manual: false, consolePort: 3120 }], ['connect']]);
+  assert.match(logs.at(-1), /mock error/);
 });
