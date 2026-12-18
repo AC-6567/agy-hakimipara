@@ -42,6 +42,15 @@ export function classifyWakeVision({ isGroup = false, wakeReason = '', unreadMes
   return { explicit, defer: isGroup && !(activeImageQuestion || (direct && explicit)) };
 }
 
+// Keep enqueue and wake planning in sync: a disabled worker cannot replace foreground caching.
+export function canBackfillVision(cfg) {
+  const aux = cfg.semanticAux;
+  return cfg.socialV2?.fastPath?.asyncVisionBackfill !== false
+    && Boolean(aux?.enabled)
+    && String(aux.backend || '').trim().toLowerCase() === 'openai-compatible'
+    && Boolean(String(aux.openaiBaseUrl || '').trim());
+}
+
 export function shouldDeferVisionToBackground(options) {
   return classifyWakeVision(options).defer;
 }

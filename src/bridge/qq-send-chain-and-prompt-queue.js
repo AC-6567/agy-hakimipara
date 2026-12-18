@@ -21,7 +21,7 @@ import {
   isGroupSessionKey,
   isPrivateSessionKey,
 } from '../platform-key.js';
-import { classifyWakeVision } from '../async-vision-backfill.js';
+import { canBackfillVision, classifyWakeVision } from '../async-vision-backfill.js';
 import { SENSITIVE_RE } from '../sensitive.js';
 import { looksLikeUnfinished } from '../v2-wait.js';
 import { sanitizeUntrustedText } from '../qq-model-view.js';
@@ -621,7 +621,8 @@ export function createSendChainAndPromptQueue(deps) {
       : Number(fast?.preCacheTimeoutMs) || 250;
     const cap = Number(fast?.wakePrepareTimeoutMs) || Math.max(recall, image);
     const ownerInterop = wakeAccess(key);
-    return { start: Date.now(), deferVision: !isActiveExternalBackend() && fast?.asyncVisionBackfill !== false && defer, access: accessKey(ownerInterop), ownerInterop, recallQuery, skipRemoteEmbed,
+    const deferVision = defer && !isActiveExternalBackend() && canBackfillVision(cfg);
+    return { start: Date.now(), deferVision, access: accessKey(ownerInterop), ownerInterop, recallQuery, skipRemoteEmbed,
       recall: Math.max(1, Math.min(cap, recall)), image: Math.max(1, Math.min(cap, image)) };
   }
 

@@ -1721,3 +1721,29 @@ test('active anyMessage preserves nameMention/keyword priority and skips vision_
   assert.equal(enqueued.length, 1);
   assert.equal(enqueued[0].taskType, 'vision_backfill');
 });
+
+test('group images defer only when async vision has a configured provider', async () => {
+  const provider = { enabled: true, backend: 'openai-compatible', openaiBaseUrl: 'https://example.invalid/v1' };
+  const agy = { enabled: true, backend: 'antigravity' };
+  for (const [reason, text, aux, asyncVisionBackfill, expected] of [
+    ['anyMessage', '[图片]', agy, true, true],
+    ['keyword:攻略', '攻略 [图片]', agy, true, true],
+    ['anyMessage', '[图片]', { ...provider, enabled: false }, true, true],
+    ['anyMessage', '[图片]', { ...provider, openaiBaseUrl: ' ' }, true, true],
+    ['anyMessage', '[图片]', provider, true, false],
+    ['anyMessage', '[图片]', provider, false, true],
+    ['nameMention', '猫猫 [图片]', provider, true, true],
+  ]) {
+    const env = buildEndToEndPromptPipeline({ preCacheDelayMs: 1 });
+    env.cfg.semanticAux = aux;
+    env.cfg.socialV2.fastPath.asyncVisionBackfill = asyncVisionBackfill;
+    env.snapRuntime.acknowledgeMessagesV2(env.st, 5);
+    env.pushIncoming(6, '群友', text, { hasMedia: true, media: [{ kind: 'image', file: 'shot.png' }] });
+    await env.queueRuntime.deliverPromptNow(env.key, '', { wakeReason: reason });
+    const prompt = env.dispatchedPrompts.at(-1);
+    const snapshot = extractSnapshotFromPrompt(prompt);
+    assert.equal(env.budgets.images.length, Number(expected), reason);
+    assert.equal(snapshot.preCachedImages?.[0]?.messageId, expected ? '106' : undefined);
+    assert.equal(prompt.includes('若需看图，请对快照中对应消息调用'), !expected);
+  }
+});

@@ -30,7 +30,7 @@ import {
   isPrivateSessionKey,
 } from '../platform-key.js';
 import { resolveTurnComposerOwnerContext, resolveTurnReadOnlyPolicy, sniffWakePromptIntents } from '../v2-hybrid-speedup.js';
-import { pickBackfillableImages } from '../async-vision-backfill.js';
+import { canBackfillVision, pickBackfillableImages } from '../async-vision-backfill.js';
 import { looksLikeUnfinished } from '../v2-wait.js';
 import {
   DEFAULT_MESSAGE_MERGE_WAIT_MS,
@@ -270,12 +270,7 @@ export function createWakePromptAndScheduler(deps) {
       const participantHit = Array.isArray(t.participants) && t.participants.some((p) => p && lowerPlain.includes(String(p)));
       if (topicHit || participantHit) t.lastMentionAt = Date.now();
     }
-    const hasExternalVisionAux = Boolean(
-      cfg.semanticAux?.enabled
-      && String(cfg.semanticAux?.backend || '').trim().toLowerCase() === 'openai-compatible'
-      && String(cfg.semanticAux?.openaiBaseUrl || '').trim(),
-    );
-    const bfImages = (cfg.socialV2?.fastPath?.asyncVisionBackfill !== false && hasExternalVisionAux && isGroupSessionKey(key))
+    const bfImages = (canBackfillVision(cfg) && isGroupSessionKey(key))
       ? pickBackfillableImages(safeMedia)
       : [];
     if (bfImages.length > 0 && runtimeDb) {
