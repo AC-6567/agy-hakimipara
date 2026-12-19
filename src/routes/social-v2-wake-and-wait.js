@@ -1,3 +1,4 @@
+import { imageLimitDefaults, validImageLimit } from '../image-send-limits.js';
 import {
   MAX_CUSTOM_PRESETS,
   VALID_SOCIAL_V2_PRESETS,
@@ -280,6 +281,14 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
             merged.send[k] = Number.isFinite(n) ? n : current.send?.[k] ?? 0;
             // 次数/毫秒/字符数统一非负取整；概率字段单独 clamp。
             if (k !== 'longGapProbability') merged.send[k] = Math.max(0, Math.round(merged.send[k]));
+          }
+        }
+        for (const [key, fallback] of Object.entries(imageLimitDefaults)) {
+          if (!Object.hasOwn(body.send, key)) continue;
+          const value = body.send[key];
+          if (!validImageLimit(value) && !(fallback === null && value === null)) {
+            sendJson({ ok: false, error: key + ' 必须为非负整数，主人私聊可留空继承' }, 400);
+            return true;
           }
         }
         if (merged.send.longGapProbability !== undefined) merged.send.longGapProbability = Math.min(1, Math.max(0, Number(merged.send.longGapProbability) || 0));

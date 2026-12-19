@@ -1,3 +1,4 @@
+import { ImageRateLimitError } from '../image-send-limits.js';
 import { createWaitAndInspectRoutes } from './social-v2-wait-and-inspect.js';
 /**
  * 二代社交贴图/语音/长等待/工具日志/记忆/转发/媒体拉取与统一发送 HTTP 路由模块 (src/routes/social-v2-media.js)
@@ -205,7 +206,7 @@ export function createSocialV2MediaRoutes(ctx) {
       if (!genReserve.allowed) { sendJson({ ok: false, error: genReserve.reason }, 403); return true; }
       const qqSendStarted = true;
       try {
-        const result = await ctx.sendGeneratedImageV2(key, imagePath, {
+        const result = await ctx.sendGeneratedImageV2(canonicalKey, imagePath, {
           replyToMessageId: body.replyToMessageId,
           atUserId: body.atUserId
         });
@@ -214,7 +215,11 @@ export function createSocialV2MediaRoutes(ctx) {
         sendJson({ ok: true, key, messageId: result.messageId });
       } catch (error) {
         if (genReserve.committed && shouldRollbackImageQuota(error, { qqSendStarted })) {
-          ctx.botPermissions.releaseImageQuota?.({ groupId: String(id), sessionKey: key, reservation: genReserve.reservation });
+          ctx.botPermissions.releaseImageQuota?.({ groupId: String(id), sessionKey: canonicalKey, reservation: genReserve.reservation });
+        }
+        if (error instanceof ImageRateLimitError) {
+          sendJson({ ok: false, error: error.message, retryAfterSeconds: error.retryAfterSeconds }, 429);
+          return true;
         }
         sendJson({ ok: false, error: `发送生成图片失败：${error?.message ?? error}` }, 500);
       }
@@ -262,7 +267,7 @@ export function createSocialV2MediaRoutes(ctx) {
           const resolved = await ctx.resolveReplyTargetV2(st, kind, id, String(body.replyToMessageId).trim());
           if (!resolved) {
             if (webReserve.committed) {
-              ctx.botPermissions.releaseImageQuota?.({ groupId: String(id), sessionKey: key, reservation: webReserve.reservation });
+              ctx.botPermissions.releaseImageQuota?.({ groupId: String(id), sessionKey: canonicalKey, reservation: webReserve.reservation });
             }
             sendJson({ ok: false, error: `找不到要引用的消息 ${body.replyToMessageId}` }, 400);
             return true;
@@ -270,7 +275,7 @@ export function createSocialV2MediaRoutes(ctx) {
           actualReplyToMessageId = resolved.messageId;
         }
         qqSendStarted = true;
-        const result = await ctx.sendWebImageV2(key, {
+        const result = await ctx.sendWebImageV2(canonicalKey, {
           imageUrl,
           fallbackUrl,
           replyToMessageId: actualReplyToMessageId,
@@ -340,7 +345,11 @@ export function createSocialV2MediaRoutes(ctx) {
         });
       } catch (error) {
         if (webReserve.committed && shouldRollbackImageQuota(error, { qqSendStarted })) {
-          ctx.botPermissions.releaseImageQuota?.({ groupId: String(id), sessionKey: key, reservation: webReserve.reservation });
+          ctx.botPermissions.releaseImageQuota?.({ groupId: String(id), sessionKey: canonicalKey, reservation: webReserve.reservation });
+        }
+        if (error instanceof ImageRateLimitError) {
+          sendJson({ ok: false, error: error.message, retryAfterSeconds: error.retryAfterSeconds }, 429);
+          return true;
         }
         sendJson({ ok: false, error: `发送网络图片失败：${error?.message ?? error}` }, 400);
       }
@@ -527,7 +536,7 @@ export function createSocialV2MediaRoutes(ctx) {
         outFile = genRes.outputPath;
 
         qqSendStarted = true;
-        const sendRes = await ctx.sendGeneratedImageV2(key, outFile, {
+        const sendRes = await ctx.sendGeneratedImageV2(canonicalKey, outFile, {
           replyToMessageId: body.replyToMessageId,
           atUserId: body.atUserId,
         });
@@ -544,7 +553,11 @@ export function createSocialV2MediaRoutes(ctx) {
         });
       } catch (error) {
         if (codexReserve.committed && shouldRollbackImageQuota(error, { qqSendStarted })) {
-          ctx.botPermissions.releaseImageQuota?.({ groupId: String(id), sessionKey: key, reservation: codexReserve.reservation });
+          ctx.botPermissions.releaseImageQuota?.({ groupId: String(id), sessionKey: canonicalKey, reservation: codexReserve.reservation });
+        }
+        if (error instanceof ImageRateLimitError) {
+          sendJson({ ok: false, error: error.message, retryAfterSeconds: error.retryAfterSeconds }, 429);
+          return true;
         }
         ctx.log(`[codex-imagegen] 失败 ${key}:`, error?.message ?? error);
         sendJson({ ok: false, error: `Codex 生图发送失败：${error?.message ?? error}` }, 500, { safeError: true });

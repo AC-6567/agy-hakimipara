@@ -5,6 +5,18 @@ function fmtCtxTokens(n) {
   return String(v);
 }
 
+function getSessionContextMeter(session, fallbackGuard) {
+  const guard = session.effectiveContextGuard || fallbackGuard;
+  const enabled = guard.enabled !== false;
+  const tok = Number(session.context?.lastPromptTokens) || 0;
+  const maxTok = Number(guard.maxContextTokens) || 80000;
+  const maxTurns = Number(guard.maxTurnsPerConv) || 25;
+  const pct = enabled ? Math.min(100, Math.round((tok / maxTok) * 100)) : 0;
+  const overTok = enabled && tok >= maxTok;
+  const warnTok = enabled && !overTok && tok >= maxTok * 0.75;
+  return { enabled, tok, maxTok, maxTurns, pct, overTok, warnTok };
+}
+
 let sessionListCache = [];
 let sessionWakeMapCache = new Map();
 let sessionRoleOverridesCache = {};
@@ -891,16 +903,13 @@ function renderUnifiedSessionsTableCore() {
     let ctxCell = '';
     if (s) {
       const ctx = s.context || {};
-      const tok = Number(ctx.lastPromptTokens) || 0;
-      const maxTok = Number(cg.maxContextTokens) || 80000;
-      const pct = maxTok > 0 ? Math.min(100, Math.round((tok / maxTok) * 100)) : 0;
-      const overTok = maxTok > 0 && tok >= maxTok;
-      const warnTok = !overTok && maxTok > 0 && tok >= maxTok * 0.75;
+      const { enabled, tok, maxTok, maxTurns, pct, overTok, warnTok } = getSessionContextMeter(s, cg);
       const meterCls = overTok ? ' over' : (warnTok ? ' warn' : '');
       const offNote = !x.whitelisted ? ' <span class="pill" style="font-size:11px;opacity:.8">白名单已关</span>' : '';
       const overBadge = overTok ? ' <span class="pill r" style="font-size:11px;padding:1px 6px">超限</span>' : '';
-      const tokLine = `<span>${esc(fmtCtxTokens(tok))} / ${esc(fmtCtxTokens(maxTok))}${overBadge}</span>`
-        + `<span class="meta" style="margin-left:6px">第 ${Number(ctx.convTurns) || 0}/${Number(cg.maxTurnsPerConv) || 25} 轮`
+      const limitLabel = enabled ? ` / ${esc(fmtCtxTokens(maxTok))}${overBadge}` : ' · 护栏未启用';
+      const tokLine = `<span>${esc(fmtCtxTokens(tok))}${limitLabel}</span>`
+        + `<span class="meta" style="margin-left:6px">第 ${Number(ctx.convTurns) || 0}${enabled ? `/${maxTurns}` : ''} 轮`
         + (ctx.rotationCount ? ` · 换新 ${Number(ctx.rotationCount)} 次` : '') + '</span>' + offNote;
       ctxCell = `<div>${tokLine}</div><div class="sess-meter"><div class="sess-meter-fill${meterCls}" style="width:${pct}%"></div></div>`;
     } else if (x.whitelisted) {
@@ -995,6 +1004,7 @@ async function refreshSessions() {
     if (metricEl) metricEl.textContent = sessionListCache.length;
     maybeSwitchSessionsFilterForEmptySetup();
     renderUnifiedSessionsTable();
+    if (activeSessionDrawerKey) renderDrawerContextInfo(activeSessionDrawerKey);
     if (typeof syncReminderKeyPicker === 'function') syncReminderKeyPicker();
     if (typeof refreshReminders === 'function') void refreshReminders();
   } catch {}
@@ -1100,14 +1110,11 @@ function renderDrawerContextInfo(key) {
 
   const ctx = item.context || {};
   const cg = lastContextGuardCache || { maxContextTokens: 80000, maxTurnsPerConv: 25 };
-  const tok = Number(ctx.lastPromptTokens) || 0;
-  const maxTok = Number(cg.maxContextTokens) || 80000;
-  const pct = maxTok > 0 ? Math.min(100, Math.round((tok / maxTok) * 100)) : 0;
-  const overTok = maxTok > 0 && tok >= maxTok;
-  const warnTok = !overTok && maxTok > 0 && tok >= maxTok * 0.75;
+  const { enabled, tok, maxTok, maxTurns, pct, overTok, warnTok } = getSessionContextMeter(item, cg);
 
   if (detailEl) {
-    detailEl.textContent = `当前 ${fmtCtxTokens(tok)} / 上限 ${fmtCtxTokens(maxTok)}（${pct}%） · 第 ${Number(ctx.convTurns) || 0}/${Number(cg.maxTurnsPerConv) || 25} 轮 · 累计换新 ${Number(ctx.rotationCount) || 0} 次`;
+    const limitLabel = enabled ? ` / 上限 ${fmtCtxTokens(maxTok)}（${pct}%）` : ' · 护栏未启用';
+    detailEl.textContent = `当前 ${fmtCtxTokens(tok)}${limitLabel} · 第 ${Number(ctx.convTurns) || 0}${enabled ? `/${maxTurns}` : ''} 轮 · 累计换新 ${Number(ctx.rotationCount) || 0} 次`;
   }
   if (meterEl) {
     meterEl.style.width = `${pct}%`;

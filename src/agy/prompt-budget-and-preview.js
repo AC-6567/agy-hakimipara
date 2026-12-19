@@ -176,7 +176,7 @@ export function normalizeContextGuardConfig(raw = {}) {
 export function resolveEffectiveContextGuard(cg, sessionId) {
   const norm = normalizeContextGuardConfig(cg || {});
   const sid = String(sessionId || '').trim();
-  const isPrivate = /^(?:(?:qq|wechat):)?private:/i.test(sid);
+  const isPrivate = /^(?:(?:qq|wechat):)?private:/i.test(sid) || /^bili-dm:\d{1,20}$/i.test(sid);
   if (norm.qqGroupsOnly && !/^(?:qq:)?group:\d+$/.test(sid)) {
     return { ...norm, enabled: false, compressMode: 'zero_token', isPrivateOverride: false };
   }

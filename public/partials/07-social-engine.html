@@ -365,6 +365,7 @@
                 <label class="setting-row u-pointer" title="为私聊设置更高上下文阈值，达标后先压缩前情摘要再开新窗防断片。">
                   <div class="setting-row-info">
                     <span class="setting-row-title"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>单人私聊长会话独立压缩</span>
+                    <span class="setting-row-desc">仅覆盖私聊的 Token、轮数及摘要设置；空闲换新仍使用全局时长和 Token 门槛。</span>
                   </div>
                   <div class="setting-row-ctrl"><input type="checkbox" id="cgPrivateEnabled"></div>
                 </label>
@@ -950,6 +951,15 @@
             <div class="row">
               <label class="u-flex-1">每分钟最多发送</label><input class="u-w-80" type="number" id="v2MaxSendMin" min="0">
               <label class="u-flex-1">每小时最多发送</label><input class="u-w-80" type="number" id="v2MaxSendHour" min="0">
+            </div>
+            <div class="meta u-mb-8">生图与网图按会话共用额度。0 表示该时段不限，主人私聊留空则沿用通用值。每轮发图权限仍生效。</div>
+            <div class="row">
+              <label class="u-flex-1" for="v2ImageMin">通用（张/分钟）</label><input class="u-w-80" type="number" id="v2ImageMin" min="0" required>
+              <label class="u-flex-1" for="v2ImageHour">通用（张/小时）</label><input class="u-w-80" type="number" id="v2ImageHour" min="0" required>
+            </div>
+            <div class="row">
+              <label class="u-flex-1" for="v2OwnerImageMin">主人私聊（张/分钟）</label><input class="u-w-80" type="number" id="v2OwnerImageMin" min="0" placeholder="继承">
+              <label class="u-flex-1" for="v2OwnerImageHour">主人私聊（张/小时）</label><input class="u-w-80" type="number" id="v2OwnerImageHour" min="0" placeholder="继承">
             </div>
             <div class="row">
               <label class="u-flex-1">单条最大字符</label><input class="u-w-80" type="number" id="v2MaxMsgChars" min="1">

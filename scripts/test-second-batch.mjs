@@ -1849,6 +1849,21 @@ test('modular routes & bridge helpers: no missing node builtin imports and POST 
     assert.equal(okHandled, true);
     assert.equal(sent?.ok, true);
     assert.equal(cfgObj.socialV2.repeatChain.enabled, false);
+    const saveLimits = async send => {
+      let result;
+      await handle({ method: 'POST', headers: {} }, {}, new URL('http://localhost/api/socialV2/config'), {
+        readBody: async () => ({ send }),
+        sendJson: (body, status = 200) => { result = status; },
+      });
+      return result;
+    };
+    assert.equal(await saveLimits({ maxImagesPerMinute: 3, ownerMaxImagesPerHour: 0 }), 200);
+    assert.equal(cfgObj.socialV2.send.ownerMaxImagesPerHour, 0);
+    assert.equal(await saveLimits({ maxImagesPerMinute: -1 }), 400);
+    assert.equal(await saveLimits({ ownerMaxImagesPerHour: null }), 200);
+    const savedSend = JSON.parse(fs.readFileSync(path.join(tmpRoot, 'config.json'), 'utf8')).socialV2.send;
+    assert.equal(savedSend.maxImagesPerMinute, 3);
+    assert.equal(savedSend.ownerMaxImagesPerHour, null);
     assert.ok(fs.existsSync(path.join(tmpRoot, 'config.json')));
 
     // 验证 /api/socialV2/wake-config 走 ctx.pickWakeTriggersV2 且 /api/socialV2/initial-prompt 走 ctx.initialPrompts（无 ReferenceError）
@@ -12005,4 +12020,72 @@ test('v3.2 live-translate: 夹杂大量中文群聊引用与草稿的英文思�
   // 4. 确认 bridge.js 已向路由上下文显式注入 fetchImpl: proxyAwareFetch
   const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.match(bridgeSrc, /fetchImpl:\s*proxyAwareFetch/);
+});
+
+test('#116: image limits use both sliding windows, owner inheritance and explicit zero', async () => {
+  const { checkImageRateLimit, ImageRateLimitError } = await import('../src/image-send-limits.js');
+  const now = 4_000_000;
+  const check = (ages, send, owner) => checkImageRateLimit(ages.map(ms => now - ms), send, owner, now);
+  assert.throws(() => check([59_001, 0]), e => e instanceof ImageRateLimitError && e.retryAfterSeconds === 1);
+  check([60_000, 0]);
+  check([3_600_000, 0], { maxImagesPerHour: 2 });
+  assert.throws(() => check(Array(10).fill(1000)), { retryAfterSeconds: 3599 });
+  assert.throws(() => check([50_000, 30_000, 5_000], { maxImagesPerMinute: 1 }), { retryAfterSeconds: 55 });
+  const send = { maxImagesPerMinute: 1, maxImagesPerHour: 2, ownerMaxImagesPerMinute: 0 };
+  assert.throws(() => check([1000], send, false), ImageRateLimitError);
+  check([1000], send, true);
+  assert.throws(() => check([1000, 0], send, true), { retryAfterSeconds: 3599 });
+  check([1000, 0], { ...send, ownerMaxImagesPerHour: 0 }, true);
+  check(Array(12).fill(0), { maxImagesPerMinute: 0, maxImagesPerHour: 0 });
+});
+
+test('#116: queued images share quota with web images, return 429 and release unsent reservations', async t => {
+  const { createMediaAndVoiceActions } = await import('../src/bridge/v2-media-and-voice-actions.js');
+  const { canonicalPlatformSessionKey } = await import('../src/platform-key.js');
+  const { createSocialV2MediaRoutes } = await import('../src/routes/social-v2-media.js');
+  const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'image-limits-'));
+  t.after(() => fs.rmSync(ROOT, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(ROOT, 'cat-workspace'));
+  const imagePath = path.join(ROOT, 'cat-workspace', 'a.png');
+  fs.writeFileSync(imagePath, Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'));
+  const cfg = { socialV2: { send: { maxImagesPerMinute: 1, ownerMaxImagesPerMinute: 0 } } };
+  let calls = 0, releases = 0, chain = Promise.resolve();
+  const actions = createMediaAndVoiceActions({
+    cfg, ROOT, MAX_MEDIA_BYTES: 1024, canonicalV2Key: canonicalPlatformSessionKey,
+    captureSendGuard: () => () => {}, isOwnerChatSessionKey: k => k === 'qq:private:42',
+    sendChainFor: () => chain, rememberSendChain: (_, p) => { chain = p; }, randInt: () => 0,
+    getBotForKey: () => ({ call: async () => ({ message_id: ++calls }) }),
+  });
+  const handler = createSocialV2MediaRoutes({
+    resolveSessionPlatform: key => ({ ok: true, platform: 'qq', key: 'qq:' + key }),
+    cfg, currentMode: 'reserved2', ...actions, agentTokenOk: () => true, v2SessionAllowed: () => true,
+    v2ToolEnabled: () => true, modeAllowed: () => true, shouldBlockSilentReply: () => false,
+    getSocialV2State: () => ({}), appendActivity: () => {}, log: () => {},
+    botPermissions: { evaluate: () => ({ allowed: true }), releaseImageQuota: () => { releases++; } },
+  });
+  const invoke = async (route, key, file = imagePath) => {
+    let result;
+    await handler({ method: 'POST', headers: { 'x-agent-token': 'test' } }, {},
+      new URL('http://localhost/api/socialV2/' + route), {
+        readBody: async () => ({ key, imagePath: file, imageUrl: 'https://example.invalid/a.png' }),
+        sendJson: (body, status = 200, opts) => { result = { body, status, opts }; },
+      });
+    return result;
+  };
+  const gen = key => invoke('send-generated-image', key);
+  const [first, next] = await Promise.all([gen('group:101'), gen('qq:group:101')]);
+  assert.equal(first.status, 200);
+  const web = await invoke('send-web-image', 'group:101');
+  for (const res of [next, web]) {
+    assert.equal(res.status, 429);
+    assert.match(res.body.error, /每分钟最多 1 张/);
+    assert.ok(res.body.retryAfterSeconds > 0 && res.body.retryAfterSeconds <= 60);
+  }
+  assert.equal(calls, 1);
+  assert.equal(releases, 2);
+  for (const key of ['private:42', 'private:42', 'private:43']) assert.equal((await gen(key)).status, 200);
+  assert.equal((await gen('private:43')).status, 429);
+  const invalid = await invoke('send-generated-image', 'private:42', 'invalid');
+  assert.equal(invalid.status, 500);
+  assert.ok(!invalid.opts?.safeError);
 });
