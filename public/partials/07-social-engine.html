@@ -964,6 +964,12 @@
             <div class="row">
               <label class="u-flex-1">单条最大字符</label><input class="u-w-80" type="number" id="v2MaxMsgChars" min="1">
             </div>
+            <details><summary>主人私聊文字额度</summary><p class="meta">仅 QQ、微信主人私聊生效。留空继承全局，分钟与小时额度填 0 表示不限。</p>
+              <label class="row">每分钟条数<input class="u-w-80" type="number" data-owner-send="maxSendPerMinute" min="0" placeholder="继承"></label>
+              <label class="row">每小时条数<input class="u-w-80" type="number" data-owner-send="maxSendPerHour" min="0" placeholder="继承"></label>
+              <label class="row">单次连发条数<input class="u-w-80" type="number" data-owner-send="burstMaxMessages" min="1" placeholder="继承"></label>
+              <label class="row">单条字符数<input class="u-w-80" type="number" data-owner-send="maxMessageChars" min="1" placeholder="继承"></label>
+            </details>
             <div class="row">
               <label class="u-flex-1">最大条间隔（毫秒，防止过长）</label><input class="u-w-90" type="number" id="v2MaxGapMs" min="100">
               <label class="u-flex-1">按字数基础间隔（毫秒）</label><input class="u-w-80" type="number" id="v2GapBaseMs" min="0">

@@ -1,3 +1,4 @@
+import { sessionSendConfig } from '../send-limits.js';
 import { checkImageRateLimit } from '../image-send-limits.js';
 import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
@@ -1080,7 +1081,7 @@ export function createMediaAndVoiceActions(deps) {
     }
 
     const assertSendAllowed = captureSendGuard(key, { ai: true, explicitAllow: true });
-    const sendCfg = cfg.socialV2?.send ?? {};
+    const sendCfg = sessionSendConfig(cfg, key, isOwnerChatSessionKey);
     const now = Date.now();
     const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
     const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;

@@ -455,7 +455,7 @@ export function createBilibiliRoutes(ctx) {
             }
           }
           const stickerId = String(body?.stickerId ?? '').trim();
-          const stickerPath = stickerId ? resolveBiliStickerFilePath(stickerId) : '';
+          const stickerPath = stickerId ? await resolveBiliStickerFilePath(stickerId) : '';
           if (stickerId && !stickerPath) {
             sendJson({ ok: false, error: `未找到表情包 ID: ${stickerId}` }, 400, { safeError: true });
             return true;
@@ -527,7 +527,7 @@ export function createBilibiliRoutes(ctx) {
             }
           }
           const stickerId = String(body?.stickerId ?? '').trim();
-          const stickerPath = stickerId ? resolveBiliStickerFilePath(stickerId) : '';
+          const stickerPath = stickerId ? await resolveBiliStickerFilePath(stickerId) : '';
           if (stickerId && !stickerPath) {
             sendJson({ ok: false, error: `未找到表情包 ID: ${stickerId}` }, 400, { safeError: true });
             return true;

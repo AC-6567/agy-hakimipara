@@ -1,3 +1,4 @@
+import { sessionSendConfig } from '../send-limits.js';
 import { buildProviderMemoryBlock } from '../owner-context.js';
 /**
  * 二代社交长等待、已读检查、工具日志、反馈、消息详情、合并转发、旧记忆兼容、黑话、媒体拉取与日程视图子路由
@@ -117,12 +118,9 @@ export function createWaitAndInspectRoutes(ctx) {
       const maxMs = Math.max(minMs, Number(waitCfg.maxMs) || 600000);
       const requestedTimeoutMs = Math.min(maxMs, Math.max(minMs, Math.round(Number(body.timeoutMs) || defaultMs)));
       // Google Antigravity 客户端对单次 MCP 工具调用设有 180s (3m0s) 硬超时：
-      // 在 client-ls 模式下将实际阻塞时长钳制在 150s (2.5m) 安全窗口内提前返回，避免触发 context deadline exceeded。
-      const isClientLsMode = ctx.isAgyBackend && ctx.api.getLiveStatus?.()?.backend === 'client-ls';
-      const CLIENT_MCP_SAFE_WAIT_MS = 150_000;
-      const timeoutMs = (!replyWait && isClientLsMode && requestedTimeoutMs > CLIENT_MCP_SAFE_WAIT_MS)
-        ? CLIENT_MCP_SAFE_WAIT_MS
-        : requestedTimeoutMs;
+      // 两个 Antigravity 后端都要为 MCP 返回留出余量。
+      const backend = ctx.isAgyBackend && ctx.api.getLiveStatus?.()?.backend;
+      const timeoutMs = replyWait ? requestedTimeoutMs : limitMcpWait(backend, requestedTimeoutMs);
       const st = ctx.getSocialV2State(key);
       // 同一会话只允许一个长轮询等待，避免并发挂起耗尽 HTTP handler。
       // 租约按**归一后的** key 记账：`group:0123` 与 `group:123` 是同一个会话，
@@ -232,9 +230,7 @@ export function createWaitAndInspectRoutes(ctx) {
         return true;
       }
       const rawPreSleepWaitMs = Math.max(0, Number(ctx.cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
-      const preSleepWaitMs = isClientLsMode
-        ? Math.min(rawPreSleepWaitMs, CLIENT_MCP_SAFE_WAIT_MS)
-        : rawPreSleepWaitMs;
+      const preSleepWaitMs = limitMcpWait(backend, rawPreSleepWaitMs);
       const preSleepCountsAsObservation = !replyWait && requestedTimeoutMs >= preSleepWaitMs;
       const quiet = (replyWait || (arrived && quietMs > 0)) && (Date.now() - lastNewAt >= quietMs);
       const preSleepAttempt = !replyWait && requestedTimeoutMs >= preSleepWaitMs;
@@ -1424,7 +1420,7 @@ export function createWaitAndInspectRoutes(ctx) {
         quotedInfo = resolved.info;
         actualReplyToMessageId = resolved.messageId;
       }
-      const sendCfg = ctx.cfg.socialV2?.send ?? {};
+      const sendCfg = sessionSendConfig(ctx.cfg, key, ctx.isOwnerChatSessionKey);
       const maxChars = Math.max(1, Number(sendCfg.maxMessageChars) || 500);
       if (message.length > maxChars) { sendJson({ ok: false, error: `单条消息不能超过 ${maxChars} 字` }, 400); return true; }
       const msgGuard = evaluateReplyGuard(message, {
@@ -1556,3 +1552,7 @@ export function createWaitAndInspectRoutes(ctx) {
   };
 }
 
+
+export function limitMcpWait(backend, ms) {
+  return ['client-ls', 'agy-cli'].includes(backend) ? Math.min(ms, 150_000) : ms;
+}

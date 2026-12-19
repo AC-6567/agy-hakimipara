@@ -1,3 +1,4 @@
+import { sessionSendConfig } from '../send-limits.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -22,6 +23,7 @@ export class VoiceRateLimitError extends Error {
 }
 
 export function createVoiceAndMusicRuntime({
+  isOwnerChatSessionKey,
   ROOT,
   getCfg,
   getState,
@@ -286,7 +288,7 @@ export function createVoiceAndMusicRuntime({
     if (!parsedKey) throw new Error(`无效会话 key: ${key}`);
     const { kind, id, platform: chatPlat } = parsedKey;
     const st = getSocialV2State(key);
-    const sendCfg = cfg.socialV2?.send ?? {};
+    const sendCfg = sessionSendConfig(cfg, key, isOwnerChatSessionKey);
     const now = Date.now();
     const neededSlots = comment ? 2 : 1;
     const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;

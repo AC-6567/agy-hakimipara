@@ -1,3 +1,4 @@
+import { sessionSendConfig } from '../send-limits.js';
 import {
   MAX_CUSTOM_PRESETS,
   VALID_SOCIAL_V2_PRESETS,
@@ -493,7 +494,7 @@ export function createSocialV2CoreRoutes(ctx) {
         sendJson({ ok: false, error: 'key 和 messages 不能为空' }, 400);
         return true;
       }
-      const sendCfgBurst = ctx.cfg.socialV2?.send ?? {};
+      const sendCfgBurst = sessionSendConfig(ctx.cfg, key, ctx.isOwnerChatSessionKey);
       if (sendCfgBurst.burstEnabled === false && messages.length > 1) {
         sendJson({ ok: false, error: '已禁用多条发送，请合并为一条消息' }, 403);
         return true;
@@ -536,7 +537,7 @@ export function createSocialV2CoreRoutes(ctx) {
         rawMessages: messages,
         optKaomoji,
         st: stBurst,
-        socialV2Cfg: ctx.cfg.socialV2 ?? {},
+        socialV2Cfg: { ...ctx.cfg.socialV2, send: sendCfgBurst },
         hasKnownTokenFragment: ctx.hasKnownTokenFragment,
         onRawSleepTag: () => ctx.onOwnerRawSleepTagV2?.(key),
         onRoleDiaryTags: (tags) => ctx.sqliteMemory?.applyRoleBondTagsForSession?.(key, tags),
@@ -554,7 +555,7 @@ export function createSocialV2CoreRoutes(ctx) {
       if (prepBurst.emptyReason === 'kaomoji_disabled') { sendJson({ ok: true, key, sent: 0, failed: 0, skippedByKaomojiDisabled: true }); return true; }
       if (prepBurst.emptyReason === 'kaomoji_probability') { sendJson({ ok: true, key, sent: 0, failed: 0, kaomojiSkippedByProbability: true }); return true; }
       messages = prepBurst.messages;
-      const sendCfgB = ctx.cfg.socialV2?.send ?? {};
+      const sendCfgB = sessionSendConfig(ctx.cfg, key, ctx.isOwnerChatSessionKey);
       const nowB = Date.now();
       try {
         const maxPerMinB = Number(sendCfgB.maxSendPerMinute) || 0;
@@ -629,7 +630,7 @@ export function createSocialV2CoreRoutes(ctx) {
       const gapMs = Number(body.gapMs);
       const gaps = Array.isArray(body.gaps) ? body.gaps.map(Number) : [];
       if (!key || !messages.length) { sendJson({ ok: false, error: 'key 和 messages 不能为空' }, 400); return true; }
-      const sendCfg = ctx.cfg.socialV2?.send ?? {};
+      const sendCfg = sessionSendConfig(ctx.cfg, key, ctx.isOwnerChatSessionKey);
       if (sendCfg.burstEnabled === false && messages.length > 1) { sendJson({ ok: false, error: '已禁用多条发送，请合并为一条消息' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return true; }
       if (req.headers['x-agent-token']) {
@@ -670,7 +671,7 @@ export function createSocialV2CoreRoutes(ctx) {
         rawMessages: messages,
         optKaomoji,
         st,
-        socialV2Cfg: ctx.cfg.socialV2 ?? {},
+        socialV2Cfg: { ...ctx.cfg.socialV2, send: sendCfg },
         hasKnownTokenFragment: ctx.hasKnownTokenFragment,
         onRawSleepTag: () => ctx.onOwnerRawSleepTagV2?.(key),
         onRoleDiaryTags: (tags) => ctx.sqliteMemory?.applyRoleBondTagsForSession?.(key, tags),

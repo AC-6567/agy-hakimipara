@@ -460,6 +460,7 @@ async function loadV2Config(options = {}) {
     document.getElementById('v2ImageHour').value = s.maxImagesPerHour ?? 10;
     document.getElementById('v2OwnerImageMin').value = s.ownerMaxImagesPerMinute ?? '';
     document.getElementById('v2OwnerImageHour').value = s.ownerMaxImagesPerHour ?? '';
+    for (const field of document.querySelectorAll('[data-owner-send]')) field.value = s.ownerPrivateOverride?.[field.dataset.ownerSend] ?? '';
     document.getElementById('v2MaxMsgChars').value = s.maxMessageChars ?? 500;
     document.getElementById('v2MaxGapMs').value = s.maxGapMs ?? 10000;
     document.getElementById('v2GapBaseMs').value = s.gapBaseMs ?? 350;
@@ -674,6 +675,7 @@ async function saveV2Config(options = {}) {
       maxSendPerMinute: Math.round(Number(document.getElementById('v2MaxSendMin').value) || 0),
       maxSendPerHour: Math.round(Number(document.getElementById('v2MaxSendHour').value) || 0),
       ...imageLimits,
+      ownerPrivateOverride: Object.fromEntries([...document.querySelectorAll('[data-owner-send]')].filter(el => el.value !== '').map(el => [el.dataset.ownerSend, Number(el.value)])),
       maxMessageChars: Math.round(Number(document.getElementById('v2MaxMsgChars').value) || 500),
       maxGapMs: Math.round(Number(document.getElementById('v2MaxGapMs').value) || 10000),
       gapBaseMs: Number.isFinite(Number(document.getElementById('v2GapBaseMs').value)) && document.getElementById('v2GapBaseMs').value !== '' ? Math.max(0, Math.round(Number(document.getElementById('v2GapBaseMs').value))) : 350,

@@ -1,3 +1,5 @@
+import { safeFetchBuffer } from '../safe-fetch.js';
+import { sniffImage } from '../media-normalize.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { normalizeBiliConfig } from '../bili-client.js';
@@ -11,6 +13,7 @@ export function createBiliPollRuntime({
   getCfg,
   biliRuntime,
   biliClient,
+  fetchSticker = safeFetchBuffer,
   getStickerEntries,
   mergeLocalStickersIntoLibrary,
   getVisibleStickerEntries,
@@ -42,7 +45,7 @@ export function createBiliPollRuntime({
     return [...new Set([c.ownerMid, ...c.allowMids].filter(Boolean))];
   }
 
-  function resolveBiliStickerFilePath(stickerId) {
+  async function resolveBiliStickerFilePath(stickerId) {
     const id = String(stickerId || '').trim();
     if (!id) return '';
     const stickerEntries = getStickerEntries();
@@ -68,6 +71,17 @@ export function createBiliPollRuntime({
             return cand;
           }
         } catch {}
+      }
+    } else if (url) {
+      try {
+        const { buffer } = await fetchSticker(url, 8 * 1024 * 1024, {
+          allowPorts: [80, 443],
+          allowHostname: host => /(?:^|\.)(?:qq\.com|qpic\.cn|qlogo\.cn|gtimg\.cn)$/i.test(host),
+        });
+        const info = sniffImage(buffer);
+        if (info?.width > 0 && info.height > 0 && info.width * info.height <= 16_000_000) return buffer;
+      } catch {
+        // Signed CDN URLs must never appear in logs or API errors.
       }
     }
     return '';

@@ -8,6 +8,7 @@
  * 4. 私信发送强制校验白名单 UID（主人 UID + allowMids），公开评论默认关闭且受每日配额硬限制。
  */
 
+import { sniffImage } from './media-normalize.js';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -1661,15 +1662,16 @@ export function createBiliClient({
   }
 
   async function uploadImage(filePath) {
-    const abs = path.resolve(String(filePath || '').trim());
-    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+    const remote = Buffer.isBuffer(filePath);
+    const abs = remote ? '' : path.resolve(String(filePath || '').trim());
+    if (!remote && (!fs.existsSync(abs) || !fs.statSync(abs).isFile())) {
       throw new Error(`图片文件不存在：${abs}`);
     }
-    const ext = path.extname(abs).toLowerCase();
+    const ext = remote ? '.' + sniffImage(filePath)?.format : path.extname(abs).toLowerCase();
     if (!IMAGE_MIME_MAP[ext]) {
       throw new Error('仅支持上传 PNG / JPG / GIF / WEBP 图片');
     }
-    const buf = fs.readFileSync(abs);
+    const buf = remote ? filePath : fs.readFileSync(abs);
     if (!buf.length || buf.length > 15 * 1024 * 1024) {
       throw new Error('图片文件为空或超过 15MB 限制');
     }
@@ -1687,7 +1689,7 @@ export function createBiliClient({
     const headers = await buildHeaders(cred, 'https://t.bilibili.com/');
     const fd = new FormData();
     fd.append('csrf', cred.bili_jct);
-    fd.append('file_up', new Blob([buf], { type: IMAGE_MIME_MAP[ext] }), path.basename(abs));
+    fd.append('file_up', new Blob([buf], { type: IMAGE_MIME_MAP[ext] }), remote ? 'sticker' + ext : path.basename(abs));
     fd.append('category', 'daily');
     fd.append('biz', 'new_dyn');
 
@@ -1740,7 +1742,7 @@ export function createBiliClient({
     }
 
     const msgText = String(text || '').trim();
-    const imgPath = String(imagePath || '').trim();
+    const imgPath = Buffer.isBuffer(imagePath) ? imagePath : String(imagePath || '').trim();
     if (!msgText && !imgPath) {
       throw new Error('私信文字与图片不能同时为空');
     }
@@ -1887,7 +1889,7 @@ export function createBiliClient({
     if (resolvedRoot) params.root = resolvedRoot;
     if (resolvedParent) params.parent = resolvedParent;
 
-    const imgPath = String(imagePath || '').trim();
+    const imgPath = Buffer.isBuffer(imagePath) ? imagePath : String(imagePath || '').trim();
     if (imgPath) {
       const pic = await uploadImage(imgPath);
       params.pictures = JSON.stringify([
