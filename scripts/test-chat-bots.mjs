@@ -134,3 +134,71 @@ test('assembled console exposes both standard tabs with disabled initial control
     assert.ok(!panel.includes('data-dev-only'));
   }
 });
+
+test('bot thought events stay with the same session and turn', async () => {
+  const { watchBotTurn } = await import('../src/chat-bots.js');
+  const row = { thinking: '' };
+  let receive;
+  const close = watchBotTurn({ subscribeLive(fn) { receive = fn; return () => { receive = null; }; } }, 'a', row);
+  receive({ type: 'turn_start', sessionId: 'a', turnId: 'one', model: 'test' });
+  for (const [sessionId, turnId, delta] of [['a','one','A'], ['b','one','B'], ['a','two','C'], ['a','one','D']])
+    receive({ type: 'thinking_delta', sessionId, turnId, delta });
+  assert.deepEqual(row, { thinking: 'AD', model: 'test' });
+  close();
+  assert.equal(receive, null);
+});
+
+test('async previews match their own bubbles, do not gate replies, and reset on stop', async () => {
+  let receive;
+  const predictions = [], sent = [];
+  const bots = createChatBots({
+    connect: { telegram: async (_, signal, fn) => { receive = fn; } },
+    predict: ({ recentMessages }) => {
+      const p = Promise.withResolvers();
+      predictions.push({ ...p, recentMessages });
+      return p.promise;
+    },
+    reply: async ({ row }) => {
+      row.thinking = 'test ' + token;
+      return { ok: true, replyText: 'reply' };
+    },
+  });
+  bots.apply('telegram', settings('telegram', { ...tg, preview: true }));
+  for (const id of [1, 2]) receive({ text: 'msg' + id, user: '3', bot: 9, chat: id, id }, text => sent.push(text));
+  await tick();
+  assert.deepEqual(sent, ['reply', 'reply']);
+  assert.deepEqual(predictions[1].recentMessages, []);
+  predictions[1].resolve({ speak: false, confidence: 0.8, reason: 'second' });
+  predictions[0].resolve({ speak: true, confidence: 0.9, reason: 'first' });
+  await tick();
+  const rows = bots.history('telegram');
+  assert.match(rows[0].prediction, /90%.*first/);
+  assert.match(rows[1].prediction, /80%.*second/);
+  assert.ok(!JSON.stringify(rows).includes(token));
+  assert.deepEqual(bots.history('discord'), []);
+  bots.close();
+  assert.deepEqual(bots.history('telegram'), []);
+});
+
+test('console shows the matching preview on the left and reply trace on the right', async () => {
+  const vm = await import('node:vm');
+  const source = fs.readFileSync(new URL('../public/views/onboarding.js', import.meta.url), 'utf8');
+  const rows = [1, 2].map(n => ({ sessionKey: 'ext:bot~discord:1:dm:' + n, sender: 'user' + n,
+    time: 0, text: '<img>', prediction: 'preview' + n, answer: 'answer' + n, thinking: 'think' + n }));
+  const select = { replaceChildren() {}, add(o) { this.value ||= o.value; } };
+  const log = { items: [], set textContent(_) { this.items = []; }, append(d) { this.items.push(d); } };
+  const panel = { querySelector: k => k === 'select' ? select : log };
+  const document = { createTextNode: text => text, createElement: () => ({
+    style: {}, append(summary, detail) { Object.assign(this, { summary, detail }); },
+  }) };
+  const context = { panel, document, Option: function (_, value) { this.value = value; }, api: async () => ({ rows }) };
+  await vm.runInNewContext(source.slice(source.indexOf('async function renderBotHistory')) + '\nrenderBotHistory(panel,"")', context);
+  assert.equal(log.items.length, 2);
+  assert.match(log.items[0].detail, /preview2/);
+  assert.match(log.items[1].detail, /think2/);
+  assert.match(log.items[1].style.cssText, /margin-left:auto/);
+  select.value = rows[0].sessionKey;
+  select.onchange();
+  assert.match(log.items[0].detail, /preview1/);
+  assert.match(log.items[1].summary.textContent, /answer1/);
+});

@@ -21,7 +21,7 @@ export function settings(platform, input, previous = {}) {
   const proxy = platform === 'telegram' ? String(input.proxy || '').trim() : '';
   if (proxy && !/^http:\/\/[\w.-]+:\d{1,5}$/.test(proxy)) throw Error('请输入 HTTP 代理地址，例如 http://127.0.0.1:7890');
   if (proxy && !(Number(proxy.split(':').pop()) > 0 && Number(proxy.split(':').pop()) <= 65535)) throw Error('代理端口无效');
-  return { enabled, token, users, groups, guilds, dm, proxy, mention: input.mention !== false };
+  return { enabled, token, users, groups, guilds, dm, proxy, mention: input.mention !== false, preview: input.preview === true };
 }
 
 async function telegramApi(config) {
@@ -107,7 +107,20 @@ async function discord(config, signal, receive, status) {
   } finally { await client.destroy(); }
 }
 
-export function createChatBots({ reply, connect = { telegram, discord } }) {
+export function watchBotTurn(api, sessionId, row) {
+  let turn;
+  return api.subscribeLive?.(event => {
+    if (event.sessionId !== sessionId) return;
+    if (event.type === 'turn_start' || event.type === 'init') turn ??= event.turnId;
+    if (!turn || event.turnId !== turn) return;
+    if (event.model) row.model = event.model;
+    if (event.type === 'thinking_delta') {
+      row.thinking = (row.thinking + String(event.delta || '')).slice(0, 12000);
+    }
+  });
+}
+
+export function createChatBots({ reply, predict, redact = s => s, connect = { telegram, discord } }) {
   const running = new Map();
   function stop(key) {
     running.get(key)?.controller.abort();
@@ -118,7 +131,7 @@ export function createChatBots({ reply, connect = { telegram, discord } }) {
     if (!config.enabled) return;
     const controller = new AbortController();
     const { signal } = controller;
-    const state = { controller, status: '连接中', error: '' };
+    const state = { controller, status: '连接中', error: '', rows: [], token: config.token };
     running.set(key, state);
     const status = s => { state.status = s; };
     const seen = new Set(), cursor = {};
@@ -138,20 +151,40 @@ export function createChatBots({ reply, connect = { telegram, discord } }) {
       if (requests.length >= 20 || pending >= 8) { state.error = '消息过多，已限流'; return; }
       requests.push(Date.now());
       pending++;
+      const sessionKey = 'ext:bot~' + channelId + (m.thread ? ':' + m.thread : '');
+      const clean = value => redact(value.replaceAll(config.token, '[已隐藏]'));
+      const row = { sessionKey, time: Date.now(), sender: clean(m.name || String(m.user)),
+        text: clean(m.text.slice(0, 8000)), thinking: '', model: '', answer: '', status: '等待回复',
+        prediction: config.preview ? '预判中…' : '未开启小模型预判' };
+      const recentMessages = state.rows.filter(r => r.sessionKey === sessionKey).slice(-5)
+        .flatMap(r => [{ sender: r.sender, plain: r.text }, ...(r.answer ? [{ isSelf: true, plain: clean(r.answer) }] : [])]);
+      state.rows.push(row);
+      if (state.rows.length > 100) state.rows.shift();
+      if (config.preview) {
+        Promise.resolve().then(() => predict({ key: sessionKey, text: row.text, recentMessages }))
+          .then(p => {
+            row.prediction = p ? [p.speak ? '建议回复' : '建议静默', '置信度 ' + Math.round(p.confidence * 100) + '%', p.reason].join(' · ')
+              : '请先在小模型中枢启用语义辅助';
+          }).catch(() => { row.prediction = '预判失败，未影响正常回复'; });
+      }
       void (async () => {
         const result = await reply({ channelId, threadId: m.thread, isGroup: m.group,
-          sessionKey: 'ext:bot~' + channelId + (m.thread ? ':' + m.thread : ''),
-          senderId: String(m.user), senderName: m.name, text: m.text.slice(0, 8000) },
+          sessionKey, row, senderId: String(m.user), senderName: m.name, text: m.text.slice(0, 8000) },
           { token: config.token, injectSharedMemoryPublic: false });
-        if (!result.ok) { state.error = 'AI 未就绪或回复被拦截'; return; }
+        if (!result.ok) { row.status = state.error = 'AI 未就绪或回复被拦截'; return; }
+        row.status = '未发言';
         if (!result.replyText || result.silent || result.replyText.includes(config.token)) return;
         const chars = Array.from(result.replyText);
         for (let i = 0; i < chars.length && !signal.aborted; i += 1000) {
           const part = chars.slice(i, i + 1000).join('');
-          if (part.trim()) await send(part);
+          if (part.trim()) {
+            await send(part);
+            row.answer += part;
+            row.status = '已发送';
+          }
         }
         state.error = '';
-      })().catch(() => { state.error = '回复失败，请检查发送权限'; }).finally(() => { pending--; });
+      })().catch(() => { row.status = state.error = '回复失败，请检查发送权限'; }).finally(() => { pending--; });
     }
     void (async () => {
       let backoff = 3000;
@@ -168,7 +201,13 @@ export function createChatBots({ reply, connect = { telegram, discord } }) {
       }
     })();
   }
-  return { apply, close: () => platforms.forEach(stop), status(key) {
+  function history(key) {
+    const state = running.get(key);
+    if (!state) return [];
+    return state.rows.map(row => Object.fromEntries(Object.entries(row).map(([k, v]) =>
+      [k, typeof v === 'string' ? redact(v.replaceAll(state.token, '[已隐藏]')) : v])));
+  }
+  return { apply, history, close: () => platforms.forEach(stop), status(key) {
     const s = running.get(key);
     return s ? [s.status, s.error].filter(Boolean).join(' · ') : '未启用';
   } };

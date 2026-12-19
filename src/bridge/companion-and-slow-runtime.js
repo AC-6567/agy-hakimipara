@@ -1,4 +1,4 @@
-import { createChatBots } from '../chat-bots.js';
+import { createChatBots, watchBotTurn } from '../chat-bots.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createGenericChannelAdapter, normalizeGenericChannelConfig } from '../generic-adapter.js';
@@ -87,6 +87,7 @@ export function createCompanionAndSlowRuntime({
     const chainEntry = prevChain.then(() => nextChain);
     genericChannelLocks.set(sessionId, chainEntry);
     await prevChain;
+    let unsubscribe;
 
     try {
       learnerSessions.add(sessionId);
@@ -135,6 +136,7 @@ export function createCompanionAndSlowRuntime({
       let needStopTurn = true;
       let accepted;
       try {
+        if (payload.row) unsubscribe = watchBotTurn(api, sessionId, payload.row);
         accepted = await api.sessions.prompt({
           sessionId,
           mode: 'queue',
@@ -179,6 +181,7 @@ export function createCompanionAndSlowRuntime({
     } catch (err) {
       return { ok: false, status: 500, error: err?.message ?? String(err) };
     } finally {
+      unsubscribe?.();
       releaseLock();
       if (genericChannelLocks.get(sessionId) === chainEntry) {
         genericChannelLocks.delete(sessionId);
@@ -192,7 +195,11 @@ export function createCompanionAndSlowRuntime({
     log,
   });
 
-  genericAdapter.bots = createChatBots({ reply: handleGenericChannelMessage });
+  genericAdapter.bots = createChatBots({
+    reply: handleGenericChannelMessage,
+    predict: args => getCfg().semanticAux?.enabled ? getSemanticAux()?.judgeSilenceWithLlm(args) : null,
+    redact: text => SENSITIVE_RE.test(text) || hasKnownTokenFragment(text) ? '[敏感内容已隐藏]' : redactKnownTokensOnly(text),
+  });
 
   cfgInit.ncm = normalizeNcmConfig(cfgInit.ncm ?? DEFAULT_NCM_CONFIG);
   const ncmTogether = createNcmTogetherManager({

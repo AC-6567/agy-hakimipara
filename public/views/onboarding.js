@@ -3303,6 +3303,10 @@ async function loadChatBotSettings(key) {
   const refresh = root.querySelector('[data-refresh]');
   const result = root.querySelector('[data-result]');
   const status = root.querySelector('[data-status]');
+  if (!root.querySelector('[data-chat]')) {
+    fields.insertAdjacentHTML('afterbegin', '<label class="setting-row">小模型预判（仅观察，会将消息和上下文发给已配置的小模型）<input name="preview" type="checkbox"></label>');
+    root.insertAdjacentHTML('beforeend', '<div data-chat><h3>会话记录</h3><select aria-label="选择会话"></select><p class="meta">点击左侧看预判，右侧看回复思考 · 刷新状态可更新 · 保存或重启清空</p><div style="max-height:440px;overflow:auto"></div></div>');
+  }
   const inputs = [...fields.querySelectorAll('input')];
   async function run(action) {
     if (refresh.disabled) return;
@@ -3327,6 +3331,7 @@ async function loadChatBotSettings(key) {
         root.dataset.loaded = '1';
       }
       result.textContent = action === 'save' ? '已保存，可刷新查看连接状态' : '';
+      await renderBotHistory(root.querySelector('[data-chat]'), url);
     } catch (e) { result.textContent = e.message; }
     finally { refresh.disabled = false; fields.disabled = !root.dataset.loaded; }
   }
@@ -3334,4 +3339,39 @@ async function loadChatBotSettings(key) {
   root.querySelector('[data-test]').onclick = () => run('test');
   root.querySelector('[data-save]').onclick = () => run('save');
   await run('read');
+}
+
+async function renderBotHistory(panel, url) {
+  const select = panel.querySelector('select'), log = panel.querySelector('div');
+  const old = select.value;
+  log.textContent = '读取中…';
+  select.replaceChildren();
+  select.onchange = null;
+  const { rows } = await api(url + '/history');
+  const keys = [...new Set(rows.map(r => r.sessionKey).reverse())];
+  for (const k of keys) {
+    const r = rows.findLast(item => item.sessionKey === k);
+    select.add(new Option((k.includes(':dm:') ? r.sender : '群聊') + ' · ' + k.split(':').slice(4).join(' / '), k));
+  }
+  select.hidden = !keys.length;
+  if (keys.includes(old)) select.value = old;
+  select.onchange = () => {
+    log.textContent = keys.length ? '' : '还没有收到白名单消息';
+    function bubble(right, label, text, detail) {
+      const d = document.createElement('details');
+      d.style.cssText = 'width:fit-content;max-width:80%;padding:10px 14px;border-radius:16px;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0;background:' +
+        (right ? 'rgba(77,151,255,.16);margin-left:auto' : 'rgba(128,128,128,.12)');
+      const b = document.createElement('summary');
+      b.style.cursor = 'pointer';
+      b.textContent = label + '\n' + text;
+      d.append(b, document.createTextNode('\n' + detail));
+      log.append(d);
+    }
+    for (const r of rows.filter(item => item.sessionKey === select.value)) {
+      bubble(false, r.sender + ' · ' + new Date(r.time).toLocaleString(), r.text, '小模型预判 · ' + r.prediction);
+      bubble(true, '回复 · ' + r.status, r.answer, [r.model, r.thinking || '本轮暂无可用思考记录'].filter(Boolean).join('\n'));
+    }
+    log.scrollTop = log.scrollHeight;
+  };
+  select.onchange();
 }
