@@ -199,6 +199,7 @@ test('console shows the matching preview on the left and reply trace on the righ
   class Element {
     children = []; dataset = {}; style = {}; value = '';
     append(child) { this.children.push(child); }
+    before() {}
     replaceChildren() { this.children = []; }
     setAttribute(key, value) { this[key] = value; }
     querySelector(key) {
@@ -327,6 +328,7 @@ test('daily quota survives restart and incoming traffic cancels a pending proact
   receive(m,send);
   await tick();
   t.mock.timers.tick(3600000);
+  await tick();
   receive({...m,id:2,addressed:false},send);
   ready.resolve();
   await tick();
@@ -338,5 +340,102 @@ test('daily quota survives restart and incoming traffic cancels a pending proact
   t.mock.timers.tick(3600000);
   await tick();
   assert.equal(attempts,1);
+  bots.close();
+});
+
+test('opt-in restart restores redacted text only and changing access removes the archive', async t => {
+  const {botHistoryStore}=await import('../src/bot-history.js');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bot-history-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  let receive;
+  const bots=createChatBots({archive:botHistoryStore(dir,atomicWriteJson),
+    connect:{ telegram:async (_,s,fn)=>{receive=fn;} },
+    reply:async ({row})=>{row.thinking='internal-only';return {ok:true,replyText:'hello'};}});
+  const config=settings('telegram',{...tg,persist:true});
+  bots.apply('telegram',config);
+  receive({bot:9,chat:3,user:3,text:'secret ' + token,id:1},async()=>{});
+  await tick();
+  bots.close();
+  const raw=fs.readFileSync(path.join(dir,'telegram-chat-history.json'),'utf8');
+  assert.ok(!raw.includes('internal-only') && !raw.includes(token));
+  bots.apply('telegram',config);
+  assert.equal(bots.history('telegram')[0].answer,'hello');
+  bots.apply('telegram',{...config,users:['5']});
+  assert.equal(bots.history('telegram').length,0);
+  bots.apply('telegram',{...config,persist:false});
+  assert.equal(fs.readdirSync(dir).length,0);
+  bots.close();
+});
+
+test('voice is opt-in, queued before text and TTS failure falls back to text', async () => {
+  const event={voice:{duration:3,file_id:'abc'},chat:{id:3,type:'private'},from:{id:3},message_id:5};
+  const bot={id:9,username:'bot'};
+  assert.equal(telegramMessage(event,bot),undefined);
+  const m=telegramMessage(event,bot,false,true);
+  let receive, fail=false;
+  const sent=[];
+  const bots=createChatBots({connect:{telegram:async(_,s,fn)=>{receive=fn;}},
+    transcribe:async()=> '早上好',synthesize:async()=>{if(fail)throw Error();return {name:'voice.mp3'};},
+    reply:async({text})=>({ok:true,replyText:text})});
+  bots.apply('telegram',settings('telegram',{...tg,voice:true,speak:true}));
+  const send=(s,q,a)=>sent.push(a?.name||s);
+  m.loadVoice=async()=>Buffer.from('OggS');
+  receive(m,send);
+  receive({...m,id:6,loadVoice:null,text:'next'},send);
+  await tick();
+  assert.deepEqual(sent,['voice.mp3','next']);
+  fail=true;
+  receive({...m,id:7},send);
+  await tick();
+  assert.equal(sent.at(-1),'[语音] 早上好');
+  bots.close();
+});
+
+test('owner context applies to one bound DM only and stops on owner change', async()=>{
+  let receive,qq='123456';
+  const seen=[];
+  const bots=createChatBots({currentOwner:()=>qq,connect:{telegram:async(_,s,fn)=>{receive=fn;}},
+    reply:async m=>{seen.push(m);return {ok:true,silent:true};}});
+  const cfg={...tg,users:'3,4',ownerUser:'3',ownerQQ:qq};
+  assert.throws(()=>settings('telegram',{...cfg,ownerUser:'9'}));
+  bots.apply('telegram',settings('telegram',cfg));
+  const m={bot:9,chat:3,user:3,text:'hi',id:1};
+  receive(m);
+  receive({...m,user:4,chat:4});
+  receive({...m,chat:-1,group:true,addressed:true});
+  await tick();
+  assert.deepEqual(seen.map(m=>m.owner),[qq,'','']);
+  qq='987654';
+  receive({...m,id:2});
+  await tick();
+  assert.equal(seen.length,3);
+  bots.close();
+});
+
+test('stickers stay within a session, support manual and keyword sending, reject invalid files', async t=>{
+  const {botStickerShelf}=await import('../src/bot-stickers.js');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'stickers-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const stickers=botStickerShelf(dir,atomicWriteJson);
+  const data='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  let receive;
+  const sent=[];
+  const bots=createChatBots({stickers,connect:{telegram:async(_,s,fn)=>{receive=fn;}},
+    reply:async()=>({ok:true,replyText:'hello'})});
+  bots.apply('telegram',settings('telegram',tg));
+  const m={bot:9,chat:3,user:3,text:'hi',id:1};
+  const send=(s,q,a)=>sent.push(a?.method||s);
+  receive(m,send);
+  await tick();
+  const scope=bots.history('telegram')[0].sessionKey;
+  const manage=(action,id)=>bots.manageSticker('telegram',{scope,action,id,data,keyword:'hello'});
+  assert.throws(()=>stickers.add(scope,'bad',''));
+  const [{id}]=await manage('add');
+  assert.equal(stickers.match(scope+'x','hello'),null);
+  await manage('send',id);
+  receive({...m,id:2},send);
+  await tick();
+  assert.deepEqual(sent,['hello','sendPhoto','hello','sendPhoto']);
+  assert.deepEqual(await manage('remove',id),[]);
   bots.close();
 });

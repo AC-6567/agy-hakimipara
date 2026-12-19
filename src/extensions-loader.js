@@ -1096,8 +1096,9 @@ export function createExtensionManager({
     );
   }
 
-  function runHook(hookName, ctx = {}, { tickAllowlist = [], heartSnapshot = null } = {}) {
-    const selected = hookName === 'onTick' ? new Set(tickAllowlist) : null;
+  function runHook(hookName, ctx = {}, { tickAllowlist = [], heartSnapshot = null, heartOnly = false } = {}) {
+    const selected = hookName === 'onTick' ? new Set(tickAllowlist) :
+      hookName === 'onBeforeWake' && heartOnly ? new Set(['hakimi-heart']) : null;
     const dispatch = async () => {
       await servingBarrier;
       if (hookName === 'onMessage') enqueueObservations(ctx);

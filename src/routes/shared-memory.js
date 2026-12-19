@@ -251,6 +251,13 @@ export function createSharedMemoryAndGenericRoutes(ctx) {
         sendJson({ ok: false, error: '该通用桥接管理接口仅控制台管理员可用' }, 403);
         return true;
       }
+      const sticker = url.pathname.match(/^\/api\/generic\/admin\/(discord|telegram)\/stickers$/);
+      if (sticker && req.method === 'POST') {
+        const body = await readBody({ maxBytes:1500000 });
+        try { sendJson({ok:true, items:await genericAdapter.bots.manageSticker(sticker[1],body)}); }
+        catch (e) { sendJson({ok:false,error:e.message},400); }
+        return true;
+      }
       const avatar = url.pathname.match(/^\/api\/generic\/admin\/(discord|telegram)\/avatar\/(\d{1,20})$/);
       if (avatar && req.method === 'GET') {
         sendJson({ ok:true, image:await genericAdapter.bots.avatar(avatar[1], avatar[2]) });
@@ -287,7 +294,12 @@ export function createSharedMemoryAndGenericRoutes(ctx) {
         const body = req.method === 'POST' ? await readBody() : null;
         let config = settings(key, fs.existsSync(file) ? readConfigObject(file) : {});
         if (body) {
-          try { config = settings(key, botRoute[2] ? { ...body, enabled: false } : body, config); }
+          const next = { ...body, ownerQQ:cfg.ownerQQ };
+          if (config.ownerUser && body.ownerUser === config.ownerUser && config.ownerQQ !== String(cfg.ownerQQ)) {
+            sendJson({ ok:false, error:'QQ 主人已变化，请先清空绑定并保存，再重新绑定' }, 400);
+            return true;
+          }
+          try { config = settings(key, botRoute[2] ? { ...next, enabled: false } : next, config); }
           catch (e) { sendJson({ ok: false, error: e.message }, 400); return true; }
           if (botRoute[2]) {
             try { sendJson({ ok: true, username: await probe(key, config) }); }

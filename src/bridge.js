@@ -703,6 +703,7 @@ async function main() {
     drainSlowRuntimeQueue, autoHealWatchdog, douyinCdp, douyinWatch,
     qzoneClient, runAutonomousQzonePost, syncQzoneAutoScheduler, stopQzoneAutoScheduler,
   } = createCompanionAndSlowRuntime({
+    extensionManager,
     ROOT, CODE_ROOT, STATE_DIR,
     getCfg: () => cfg,
     getApi: () => api,

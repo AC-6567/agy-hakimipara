@@ -1,11 +1,10 @@
 import { sniffImage } from './media-normalize.js';
 import { proxyAwareFetch } from './system-proxy.js';
 
-export async function botImage(url, config, signal, avatar = false, request = proxyAwareFetch) {
+export async function botDownload(url, config, signal, limit, request = proxyAwareFetch) {
   const target = new URL(url);
   if (target.protocol !== 'https:' || !['cdn.discordapp.com', 'media.discordapp.net', 'api.telegram.org'].includes(target.host)
     || target.username || target.password) throw Error('图片来源无效');
-  const limit = avatar ? 128 * 1024 : 4 * 1024 * 1024;
   const response = await request(target.href, { signal, redirect:'error' },
     { proxyUrl:config.proxy, fallbackDirect:!config.proxy });
   if (!response.ok || Number(response.headers.get('content-length')) > limit) {
@@ -19,7 +18,11 @@ export async function botImage(url, config, signal, avatar = false, request = pr
     if (length > limit) throw Error('图片过大');
     chunks.push(chunk);
   }
-  const buffer = Buffer.concat(chunks);
+  return Buffer.concat(chunks);
+}
+
+export async function botImage(url, config, signal, avatar = false, request = proxyAwareFetch) {
+  const buffer = await botDownload(url, config, signal, avatar ? 128 * 1024 : 4 * 1024 * 1024, request);
   const info = sniffImage(buffer);
   if (!info || info.animated || info.width * info.height > 16000000 || !['jpeg','png','webp'].includes(info.format))
     throw Error('图片格式或尺寸不支持');

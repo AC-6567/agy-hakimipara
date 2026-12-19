@@ -3304,6 +3304,9 @@ async function loadChatBotSettings(key) {
   const result = root.querySelector('[data-result]');
   const status = root.querySelector('[data-status]');
   if (!root.querySelector('[data-chat]')) {
+    fields.insertAdjacentHTML('afterbegin', '<label class="setting-row">绑定 QQ 主人（该私聊可读取主人共享记忆并联动哈基米之心，仅填本人平台 ID）<input name="ownerUser" placeholder="默认不绑定"></label>');
+    fields.insertAdjacentHTML('afterbegin', '<label class="setting-row">语音识别（发送给 ASR）<input name="voice" type="checkbox"></label><label class="setting-row">语音来信优先用 TTS 回复<input name="speak" type="checkbox"></label>');
+    fields.insertAdjacentHTML('afterbegin', '<label class="setting-row">本地保存最近 100 轮文字及预判（不含思考，关闭并保存后删除）<input name="persist" type="checkbox"></label>');
     fields.insertAdjacentHTML('afterbegin', '<label class="setting-row">群聊回复时引用原消息<input name="quote" type="checkbox"></label>');
     fields.insertAdjacentHTML('afterbegin', '<label class="setting-row">图片识别（首张受支持的图片会发送给主模型）<input name="images" type="checkbox"></label>');
     fields.insertAdjacentHTML('afterbegin', '<label class="setting-row">小模型预判（仅观察，会将消息和上下文发给已配置的小模型）<input name="preview" type="checkbox"></label>');
@@ -3340,13 +3343,27 @@ async function loadChatBotSettings(key) {
   refresh.onclick = () => run('read');
   root.querySelector('[data-test]').onclick = () => run('test');
   root.querySelector('[data-save]').onclick = () => run('save');
+  clearInterval(root.historyTimer);
+  root.historyTimer = setInterval(async () => {
+    if (document.hidden || refresh.disabled || !root.dataset.loaded || !root.getClientRects().length) return;
+    const panel = root.querySelector('[data-chat]');
+    if (!panel.getClientRects().length || panel.querySelector('.bc-pop,details[open],:focus') || panel.querySelector('input')?.value) return;
+    const log = panel.querySelector('.bc-log');
+    if (log && log.scrollHeight - log.scrollTop - log.clientHeight > 20) return;
+    try { await renderBotHistory(panel, '/api/generic/admin/' + key, true); } catch {}
+  }, 5000);
   await run('read');
 }
 
-async function renderBotHistory(panel, url) {
+async function renderBotHistory(panel, url, auto = false) {
+  const request = panel.request = {};
   const endpoint = url + '/history';
   const data = await api(endpoint);
+  if (panel.request !== request || (auto && panel.querySelector('.bc-pop,details[open],:focus'))) return;
   if (!data?.ok) throw Error('会话读取失败');
+  const signature = JSON.stringify(data.rows);
+  if (auto && signature === panel.signature) return;
+  panel.signature = signature;
   const { rows, rates } = data;
   const sessions = new Map();
   for (const r of rows) {
@@ -3366,6 +3383,9 @@ async function renderBotHistory(panel, url) {
     return el;
   };
   const photos = new Map();
+  const shelf = make('button', q('article header'), '表情');
+  shelf.style.marginLeft = '0';
+  menu.before(shelf);
   function avatar(el, name, id) {
     const icon = make('i', el, Array.from(name)[0]);
     if (!id) return;
@@ -3406,7 +3426,8 @@ async function renderBotHistory(panel, url) {
     q('.bc-pop')?.remove();
     panel.dataset.current = k || '';
     renderList();
-    menu.hidden = !k;
+    shelf.hidden = menu.hidden = !k;
+    shelf.onclick = () => openShelf(k);
     log.replaceChildren();
     if (!k) return make('small', log, '收到白名单消息后，会话会出现在这里');
     q('article b').textContent = title(k);
@@ -3428,6 +3449,57 @@ async function renderBotHistory(panel, url) {
       bubble(true, r.proactive ? '主动发言' : '我', r.answer || r.status, [r.status, r.model, r.thinking || '本轮暂无可用思考记录'].filter(Boolean).join('\n'), r.bot);
     }
     log.scrollTop = log.scrollHeight;
+  }
+  function openShelf(scope) {
+    q('.bc-pop')?.remove();
+    const pop = make('div', q('article'), '', 'bc-pop');
+    const head = make('div', pop, '', 'bc-row');
+    make('b', head, '本会话收藏');
+    make('button', head, '关闭').onclick = () => pop.remove();
+    const file = make('input', pop);
+    file.type = 'file';
+    file.accept = 'image/png,image/jpeg,image/webp,image/gif';
+    file.style.width = '100%';
+    const keyword = make('input', pop);
+    keyword.placeholder = '回复包含此词时自动发，留空手动';
+    keyword.style.width = '100%';
+    const add = make('button', pop, '收藏图片 · 最大 1 MiB');
+    const msg = make('small', pop), items = make('div', pop);
+    async function run(action, id) {
+      if (add.disabled) return;
+      add.disabled = true;
+      try {
+        let data;
+        if (action === 'add') {
+          const f = file.files[0];
+          if (!f || f.size > 1048576) throw Error('请选择 1 MiB 内图片');
+          data = await new Promise((ok,fail) => {
+            const reader = new FileReader();
+            reader.onload = () => ok(reader.result.split(',')[1]);
+            reader.onerror = fail;
+            reader.readAsDataURL(f);
+          });
+        }
+        const r = await api(url+'/stickers','POST',{scope,action,id,data,keyword:keyword.value});
+        if (!r.ok) throw Error(r.error);
+        msg.textContent = action === 'send' ? '已发送' : '共 '+r.items.length+' 张';
+        items.replaceChildren();
+        for (const item of r.items) {
+          const row = make('div', items, '', 'bc-row');
+          const img = make('img', row);
+          img.width = img.height = 42;
+          img.style.objectFit = 'contain';
+          api(url+'/stickers','POST',{scope,action:'preview',id:item.id})
+            .then(p => { if (p.ok && row.isConnected) img.src = p.items; }).catch(() => {});
+          make('small', row, item.keyword || item.format+' '+item.id.slice(0,5));
+          make('button', row, '发送').onclick = () => run('send',item.id);
+          make('button', row, '移除').onclick = () => run('remove',item.id);
+        }
+      } catch(e) { msg.textContent = e.message; }
+      finally { add.disabled = false; }
+    }
+    add.onclick = () => run('add');
+    run('list');
   }
   function openRates(k) {
     if (q('.bc-pop')) return q('.bc-pop').remove();
