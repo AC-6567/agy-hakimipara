@@ -1,6 +1,6 @@
 # Discord 与 Telegram Bot 接入
 
-源码安装后先执行 `npm ci`，重启桥接服务。在控制台「群聊与权限」打开对应的 Bot 标签页。两个平台默认关闭，可以同时启用，无需开启通用 Webhook。
+源码安装后先执行 `npm ci`，重启桥接服务。在控制台「接入与频道」下打开「Telegram 接入」或「Discord 接入」。两个平台默认关闭，可以同时启用，无需开启通用 Webhook。
 
 ## Discord
 

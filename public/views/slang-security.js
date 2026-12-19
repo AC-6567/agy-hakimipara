@@ -1202,6 +1202,8 @@ document.getElementById('jrClearHandledBtn')?.addEventListener('click', async ()
 const consolePages = {
   onboarding: ['机器人接入', '三步接入 OneBot，在反重力里开始养猫。', '配置 OneBot v11 连接方式与推理引擎。'],
   wechat: ['微信接入', '微信与 QQ 并行在线，共享人格与记忆。', '独立配置并启停桌面微信并发通道、监听名单与跨端记忆互通。'],
+  telegram: ['Telegram 接入', '管理 Telegram Bot 和会话。', '设置白名单、语音和发言频率，查看最近会话。'],
+  discord: ['Discord 接入', '管理 Discord Bot 和会话。', '设置白名单、语音和发言频率，查看最近会话。'],
   bilibili: ['B站接入', '扫码连上哔哩哔哩，陪你一起看片聊天。', '扫码绑定 B 站账号，开启视频读取与私信评论。'],
   douyin: ['刷抖音', '在专用浏览器里自己刷抖音、看画面、写日报。', '打开专用浏览器自主浏览，并生成兴趣与日报。'],
   ncm: ['网易云接入', '独立小号扫码一起听歌，高潮试听按 Song ID 零重耗缓存。', '扫码绑定网易云小号，同步一起听房间、滚动歌词与听感卡片。'],
