@@ -131,6 +131,15 @@ export function createCompanionAndSlowRuntime({
       ].filter(Boolean).join('\n\n');
 
       const timeoutMs = payload.timeoutMs || gCfg.replyTimeoutMs || 120000;
+      const content = [{ type: 'text', text: fullPrompt }];
+      if (payload.loadImage) {
+        try { content.push(await payload.loadImage()); }
+        catch {
+          payload.row.text = payload.row.text.replace('[图片]', '[图片加载失败]');
+          if (!safeText.replace('[图片]', '').trim()) return { ok:true, silent:true };
+          content[0].text += '\n图片不可用，仅回复文字，不猜测图片内容。';
+        }
+      }
       learnerCollectors.delete(sessionId);
       const waitP = waitLearnerTurn(sessionId, timeoutMs);
       let needStopTurn = true;
@@ -140,7 +149,7 @@ export function createCompanionAndSlowRuntime({
         accepted = await api.sessions.prompt({
           sessionId,
           mode: 'queue',
-          content: [{ type: 'text', text: fullPrompt }],
+          content,
           promptPreview: `[外部通道] ${safeSender}：${safeText}`,
         });
       } catch (promptErr) {
@@ -195,7 +204,10 @@ export function createCompanionAndSlowRuntime({
     log,
   });
 
+  const botQuotaFile = path.join(STATE_DIR, 'chat-bot-quota.json');
   genericAdapter.bots = createChatBots({
+    loadQuota: () => fs.existsSync(botQuotaFile) ? JSON.parse(fs.readFileSync(botQuotaFile, 'utf8')) : {},
+    saveQuota: quota => atomicWriteJson(botQuotaFile, quota),
     reply: handleGenericChannelMessage,
     predict: args => getCfg().semanticAux?.enabled ? getSemanticAux()?.judgeSilenceWithLlm(args) : null,
     redact: text => SENSITIVE_RE.test(text) || hasKnownTokenFragment(text) ? '[敏感内容已隐藏]' : redactKnownTokensOnly(text),

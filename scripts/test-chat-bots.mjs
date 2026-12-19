@@ -102,10 +102,10 @@ test('Discord client forwards text only to the original channel', async t => {
   });
   const bots = createChatBots({ reply: async m => ({ ok: true, replyText: m.text }) });
   t.after(() => bots.close());
-  bots.apply('discord', settings('discord', dc));
+  bots.apply('discord', settings('discord', { ...dc, quote:true }));
   await tick();
   assert.match(bots.status('discord'), /cat/);
-  assert.deepEqual(await sent.promise, { content: 'hello' });
+  assert.deepEqual(await sent.promise, { content: 'hello', reply:{ messageReference:'77', failIfNotExists:false } });
 });
 
 test('Telegram leaves existing Webhooks alone and sends replies in the original topic', async t => {
@@ -128,8 +128,8 @@ test('Telegram leaves existing Webhooks alone and sends replies in the original 
   assert.match(bots.status('telegram'), /Webhook/);
   assert.equal(count, 0);
   webhook = false;
-  bots.apply('telegram', settings('telegram', tg));
-  assert.deepEqual(await sent.promise, [-1, 'hi', { message_thread_id: 22 }]);
+  bots.apply('telegram', settings('telegram', { ...tg, quote:true }));
+  assert.deepEqual(await sent.promise, [-1, 'hi', { message_thread_id: 22, reply_parameters:{ message_id:5, allow_sending_without_reply:true } }]);
 });
 
 test('assembled console exposes both standard tabs with disabled initial controls', async () => {
@@ -254,4 +254,89 @@ test('group and member overrides, directed bypass, idle follow-up and daily cap'
   message(5, 2);
   await tick();
   assert.equal(sent.length, 5);
+});
+
+test('bounded image loading validates host, byte size, format and avatar conversion', async () => {
+  const { botImage } = await import('../src/bot-images.js');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
+  const url = 'https://cdn.discordapp.com/attachments/example.png';
+  const load = (body, avatar=false, href=url) => botImage(href, {}, undefined, avatar, async () => new Response(body));
+  assert.equal((await load(png)).mediaType, 'image/png');
+  assert.match(await load(png, true), /^data:image\/png;base64,/);
+  await assert.rejects(load(png, false, 'https://example.org/photo'));
+  await assert.rejects(load('<svg></svg>'));
+  await assert.rejects(load(Buffer.alloc(131073), true));
+  await assert.rejects(load(Buffer.alloc(4194305)));
+});
+
+test('photo opt-in retains Telegram mentions, ignores oversized and unsupported Discord files', () => {
+  const m = { photo:[{file_id:'small'}, {file_id:'big',file_size:5000000}], caption:'@cat hi',
+    caption_entities:[{type:'mention',offset:0,length:4}], from:{id:3}, chat:{id:-1,type:'group'} };
+  const bot = { id:9, username:'cat' };
+  assert.equal(telegramMessage(m, bot), undefined);
+  assert.equal(telegramMessage(m, bot, true).photo, 'small');
+  assert.equal(telegramMessage(m, bot, true).addressed, true);
+  const d = { content:'', author:{id:'3'}, mentions:{}, attachments:[{ contentType:'image/jpeg', size:100 }] };
+  assert.equal(discordMessage(d, bot), undefined);
+  assert.equal(typeof discordMessage(d, bot, true).loadImage, 'function');
+  d.attachments[0].contentType = 'image/svg+xml';
+  assert.equal(discordMessage(d, bot, true), undefined);
+});
+
+test('only authorized users load media, avatar requests share a cache and stop clears it', async () => {
+  let receive, photos=0, images=0;
+  const bots = createChatBots({ connect:{ telegram:async (_, signal, fn) => {
+    receive=fn;
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once:true }));
+  } },
+    reply: async m => { await m.loadImage(); return {ok:true, silent:true}; } });
+  const config = settings('telegram', { ...tg, images:true });
+  bots.apply('telegram', config);
+  const message = { bot:9, id:1, text:'[图片]', chat:3, user:4,
+    avatar: async () => { photos++; return 'photo'; }, loadImage: async () => { images++; } };
+  receive(message);
+  assert.equal(await bots.avatar('telegram','4'), '');
+  receive({...message, user:3});
+  await tick();
+  await Promise.all([bots.avatar('telegram','3'),bots.avatar('telegram','3')]);
+  assert.equal(images, 1);
+  assert.equal(photos, 1);
+  bots.apply('telegram', { ...config, preview:true, quote:true, images:false });
+  assert.equal(bots.history('telegram').length, 1);
+  assert.equal(bots.history('telegram')[0].loadImage, undefined);
+  bots.close();
+  assert.equal(await bots.avatar('telegram','3'), '');
+});
+
+test('daily quota survives restart and incoming traffic cancels a pending proactive send', async t => {
+  t.mock.timers.enable({apis:['Date','setTimeout'], now:new Date(2026,1,5,10).getTime()});
+  const key='ext:bot~telegram:9:group:-1';
+  const config=settings('telegram',{...tg,rates:{[key]:{daily:1,passive:100}}});
+  let stored={}, receive, attempts=0;
+  const ready=Promise.withResolvers(), sent=[];
+  function start(){
+    const bots=createChatBots({ loadQuota:()=>structuredClone(stored), saveQuota:q=>{stored=structuredClone(q);},
+      connect:{telegram:async (_,signal,fn)=>{receive=fn;}},
+      reply:async m=>{ if(!m.proactive) return {ok:true,silent:true}; attempts++; await ready.promise; return {ok:true,replyText:'hello'}; } });
+    bots.apply('telegram',config);
+    return bots;
+  }
+  const m={bot:9,chat:-1,group:true,user:3,text:'hi',addressed:true,id:1};
+  const send=text=>sent.push(text);
+  let bots=start();
+  receive(m,send);
+  await tick();
+  t.mock.timers.tick(3600000);
+  receive({...m,id:2,addressed:false},send);
+  ready.resolve();
+  await tick();
+  assert.deepEqual(sent,[]);
+  bots.close();
+  bots=start();
+  receive({...m,id:3},send);
+  await tick();
+  t.mock.timers.tick(3600000);
+  await tick();
+  assert.equal(attempts,1);
+  bots.close();
 });

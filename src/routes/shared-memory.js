@@ -251,6 +251,11 @@ export function createSharedMemoryAndGenericRoutes(ctx) {
         sendJson({ ok: false, error: '该通用桥接管理接口仅控制台管理员可用' }, 403);
         return true;
       }
+      const avatar = url.pathname.match(/^\/api\/generic\/admin\/(discord|telegram)\/avatar\/(\d{1,20})$/);
+      if (avatar && req.method === 'GET') {
+        sendJson({ ok:true, image:await genericAdapter.bots.avatar(avatar[1], avatar[2]) });
+        return true;
+      }
       const history = url.pathname.match(/^\/api\/generic\/admin\/(discord|telegram)\/history$/);
       if (history && ['GET', 'POST'].includes(req.method)) {
         const key = history[1];

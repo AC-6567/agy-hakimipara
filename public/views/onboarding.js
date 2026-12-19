@@ -3304,6 +3304,8 @@ async function loadChatBotSettings(key) {
   const result = root.querySelector('[data-result]');
   const status = root.querySelector('[data-status]');
   if (!root.querySelector('[data-chat]')) {
+    fields.insertAdjacentHTML('afterbegin', '<label class="setting-row">群聊回复时引用原消息<input name="quote" type="checkbox"></label>');
+    fields.insertAdjacentHTML('afterbegin', '<label class="setting-row">图片识别（首张受支持的图片会发送给主模型）<input name="images" type="checkbox"></label>');
     fields.insertAdjacentHTML('afterbegin', '<label class="setting-row">小模型预判（仅观察，会将消息和上下文发给已配置的小模型）<input name="preview" type="checkbox"></label>');
     root.insertAdjacentHTML('beforeend', '<div data-chat></div>');
   }
@@ -3363,7 +3365,19 @@ async function renderBotHistory(panel, url) {
     parent.append(el);
     return el;
   };
-  const avatar = (el, name) => make('i', el, Array.from(name)[0]);
+  const photos = new Map();
+  function avatar(el, name, id) {
+    const icon = make('i', el, Array.from(name)[0]);
+    if (!id) return;
+    if (!photos.has(id)) photos.set(id, api(url + '/avatar/' + id).catch(() => null));
+    photos.get(id).then(r => {
+      if (!icon.isConnected || !r?.image) return;
+      const img = new Image(40,40);
+      img.style.borderRadius = 'inherit';
+      img.onload = () => icon.replaceChildren(img);
+      img.src = r.image;
+    });
+  }
   const clock = t => new Date(t).toLocaleTimeString('zh-CN', {hour:'2-digit',minute:'2-digit'});
   const address = k => k.split(':').slice(4).join(' / ');
   const title = k => {
@@ -3378,7 +3392,7 @@ async function renderBotHistory(panel, url) {
       if (![title(k), address(k), ...msgs.map(m => m.sender)].join(' ').toLowerCase().includes(term)) continue;
       const item = make('button', list, '', 'bc-item');
       item.setAttribute('aria-pressed', k === panel.dataset.current);
-      avatar(item, title(k));
+      avatar(item, title(k), k.includes(':dm:') && r.user);
       const label = make('span', item);
       make('time', label, clock(r.time));
       make('b', label, title(k));
@@ -3398,9 +3412,9 @@ async function renderBotHistory(panel, url) {
     q('article b').textContent = title(k);
     q('article small').textContent = (k.includes(':dm:') ? '私聊' : '群聊') + ' · ' + address(k);
     menu.onclick = () => openRates(k);
-    function bubble(right, name, text, detail) {
+    function bubble(right, name, text, detail, id) {
       const line = make('div', log, '', 'bc-msg' + (right ? ' bc-out' : ''));
-      avatar(line, name);
+      avatar(line, name, id);
       const col = make('div', line);
       make('small', col, name);
       const d = make('details', col);
@@ -3410,8 +3424,8 @@ async function renderBotHistory(panel, url) {
     }
     for (const r of sessions.get(k)) {
       make('small', log, new Date(r.time).toLocaleString('zh-CN'));
-      if (!r.proactive) bubble(false, r.sender, r.text, '小模型预判 · ' + r.prediction);
-      bubble(true, r.proactive ? '主动发言' : '我', r.answer || r.status, [r.status, r.model, r.thinking || '本轮暂无可用思考记录'].filter(Boolean).join('\n'));
+      if (!r.proactive) bubble(false, r.sender, r.text, '小模型预判 · ' + r.prediction, r.user);
+      bubble(true, r.proactive ? '主动发言' : '我', r.answer || r.status, [r.status, r.model, r.thinking || '本轮暂无可用思考记录'].filter(Boolean).join('\n'), r.bot);
     }
     log.scrollTop = log.scrollHeight;
   }
@@ -3443,7 +3457,7 @@ async function renderBotHistory(panel, url) {
       return input;
     }
     const daily = slider('主动发言上限', 24, ' 次 / 天'), passive = slider('被动回复', 100, '%');
-    make('p', pop, '主动发言默认关闭。收到消息后安静一小时，9–22 时尝试接话，次数按运行期当日估算。被动概率仅作用于已放行消息，直接提及或回复机器人优先。');
+    make('p', pop, '主动发言默认关闭。收到消息后安静一小时，9–22 时尝试接话，次数跨日重置。被动概率仅作用于已放行消息，直接提及或回复机器人优先。');
     const hint = make('small', pop), actions = row();
     const reset = make('button', actions), save = make('button', actions, '✓ 保存频率');
     save.dataset.apply = '';
