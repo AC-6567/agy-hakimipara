@@ -574,6 +574,7 @@ document.getElementById('biliPreviewBtn')?.addEventListener('click', async funct
 window.__allViewsBootstrapped = true;
 refresh(); refreshDshModel();
 if (typeof ensurePageBootLoaded === 'function') ensurePageBootLoaded(currentConsolePage);
+if (currentConsolePage === 'sessions' && typeof hydrateSessionsSettingsTab === 'function') hydrateSessionsSettingsTab();
 var periodicPollTimer = null;
 var usagePollTimer = null;
 var __catPeriodicConsolePollBusy = false;

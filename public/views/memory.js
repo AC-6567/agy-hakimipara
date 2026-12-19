@@ -25,6 +25,21 @@ const PERM_UI_ACTIONS = [
   ['postQzone', '发布 / 互动 QQ 空间说说', true],
 ];
 let botPermCache = null;
+let botPermLoad = null;
+
+function setBotPermStatus(message, status = '') {
+  const msgEl = document.getElementById('permSaveMsg');
+  if (!msgEl) return;
+  msgEl.textContent = message;
+  msgEl.className = status ? 'meta ' + status : 'meta';
+}
+
+function syncBotPermControls() {
+  const btn = document.getElementById('permSaveBtn');
+  if (btn) btn.disabled = !botPermCache || Boolean(botPermLoad);
+  const retry = document.getElementById('permRetryBtn');
+  if (retry) retry.hidden = Boolean(botPermCache || botPermLoad);
+}
 
 /**
  * 判断某项 QQ 动作是否已在「发言模式」中被全局关闭，用于矩阵中提示跨页工具状态。
@@ -62,7 +77,7 @@ function renderPermGroupOverrides(groupsObj = {}) {
   if (!listEl) return;
   const entries = Object.entries(groupsObj || {});
   if (!entries.length) {
-    listEl.textContent = '当前未设置单群独立覆写（所有白名单群均遵循上方全局 22 项细粒度权限表）。';
+    listEl.textContent = '当前未设置单群独立覆写（所有白名单群均遵循上方全局细粒度权限表）。';
     return;
   }
   listEl.innerHTML = '已配置单群覆写：'
@@ -74,6 +89,7 @@ function renderPermGroupOverrides(groupsObj = {}) {
     }).join('');
   listEl.querySelectorAll('[data-perm-rm-group]').forEach((btn) => {
     btn.addEventListener('click', async () => {
+      if (!botPermCache || botPermLoad) return;
       const rmGid = btn.dataset.permRmGroup;
       const nextGroups = { ...(botPermCache?.groups || {}) };
       delete nextGroups[rmGid];
@@ -86,16 +102,26 @@ function renderPermGroupOverrides(groupsObj = {}) {
   });
 }
 
-async function loadBotPermissions() {
+function loadBotPermissions({ ifNeeded = false } = {}) {
   const box = document.getElementById('permMatrixTable');
-  if (!box) return;
+  if (!box || (ifNeeded && botPermCache)) return;
+  if (botPermLoad) return botPermLoad;
+  if (!botPermCache) setBotPermStatus('正在读取权限设置…');
+  botPermLoad = readBotPermissions(box).finally(() => {
+    botPermLoad = null;
+    syncBotPermControls();
+  });
+  syncBotPermControls();
+  return botPermLoad;
+}
+
+async function readBotPermissions(box) {
   try {
     const [r, v2Res] = await Promise.all([
       api('/api/permissions'),
       api('/api/socialV2/config').catch(() => null),
     ]);
-    if (!r || !r.ok || !r.config) return;
-    botPermCache = r.config;
+    if (!r?.ok || !r.config) throw new Error('读取权限设置失败');
     const lim = r.config.limits || {};
     document.getElementById('permLimitImages').value = lim.maxImagesPerTurn ?? 2;
     document.getElementById('permLimitAts').value = lim.maxAtsPerMessage ?? 3;
@@ -130,25 +156,40 @@ async function loadBotPermissions() {
     }).join('');
     box.innerHTML = `<table class="table"><thead><tr><th>动作项（共 ${PERM_UI_ACTIONS.length} 项细粒度开关）</th><th>分级策略</th><th>网关总闸（热生效）</th></tr></thead><tbody>${rowsHtml}</tbody></table>`;
     renderPermGroupOverrides(r.config.groups || {});
-  } catch {}
+    if (!botPermCache) setBotPermStatus('');
+    botPermCache = r.config;
+  } catch {
+    botPermCache = null;
+    box.textContent = '未能读取权限表。';
+    document.getElementById('permGroupOverridesList')?.replaceChildren();
+    setBotPermStatus('读取权限设置失败，请重试。', 'err');
+  }
 }
 
+document.getElementById('permRetryBtn')?.addEventListener('click', () => void loadBotPermissions());
 document.getElementById('permSaveBtn')?.addEventListener('click', async () => {
-  const msgEl = document.getElementById('permSaveMsg');
+  if (!botPermCache || botPermLoad) return;
+  const byAction = new Map(Array.from(
+    document.querySelectorAll('#permMatrixTable [data-perm-global]'),
+    (el) => [el.dataset.permGlobal, el],
+  ));
+  if (!PERM_UI_ACTIONS.every(([act]) => byAction.has(act))) {
+    setBotPermStatus('权限表未完整加载，请重新进入控制台。', 'err');
+    return;
+  }
   const globalPatch = {};
   const autoPatch = {};
   const ownerPatch = {};
   const memberPatch = {};
-  document.querySelectorAll('[data-perm-global]').forEach((el) => {
-    const act = el.dataset.permGlobal;
-    const isRisk = el.dataset.permRisk === '1';
+  for (const [act, , isRisk] of PERM_UI_ACTIONS) {
+    const el = byAction.get(act);
     globalPatch[act] = el.checked;
     autoPatch[act] = el.checked;
     if (isRisk) {
       ownerPatch[act] = el.checked;
       memberPatch[act] = false; // 高危动作对普通群友触发恒保持锁死防注入越权
     }
-  });
+  }
   const gid = document.getElementById('permGroupOverrideId')?.value?.replace(/\D/g, '') || '';
   const groupsPatch = {};
   if (gid) {
@@ -160,22 +201,27 @@ document.getElementById('permSaveBtn')?.addEventListener('click', async () => {
       kickMember: document.getElementById('permGroupKickMember')?.checked === true,
     };
   }
-  const r = await api('/api/permissions', 'POST', {
-    global: globalPatch,
-    roles: { owner: ownerPatch, member: memberPatch, autonomous: autoPatch },
-    groups: groupsPatch,
-    limits: {
-      maxImagesPerTurn: Math.max(0, Number(document.getElementById('permLimitImages')?.value) || 0),
-      maxAtsPerMessage: Math.max(0, Number(document.getElementById('permLimitAts')?.value) || 0),
-      pokeCooldownSec: Math.max(0, Number(document.getElementById('permLimitPokeSec')?.value) || 0),
-    },
-  });
-  if (r && r.ok) {
-    if (msgEl) { msgEl.textContent = gid ? `✅ 已保存 22 项权限表并覆写群 ${gid}` : '✅ 22 项三维权限矩阵已保存生效'; msgEl.className = 'meta ok'; }
-    showConsoleToast('✅ 22 项细粒度动作权限表已保存');
+  try {
+    const r = await api('/api/permissions', 'POST', {
+      global: globalPatch,
+      roles: { owner: ownerPatch, member: memberPatch, autonomous: autoPatch },
+      groups: groupsPatch,
+      limits: {
+        maxImagesPerTurn: Math.max(0, Number(document.getElementById('permLimitImages')?.value) || 0),
+        maxAtsPerMessage: Math.max(0, Number(document.getElementById('permLimitAts')?.value) || 0),
+        pokeCooldownSec: Math.max(0, Number(document.getElementById('permLimitPokeSec')?.value) || 0),
+      },
+    });
+    if (!r?.ok) {
+      setBotPermStatus('❌ ' + (r?.error || '保存失败'), 'err');
+      return;
+    }
+    const count = PERM_UI_ACTIONS.length;
+    setBotPermStatus(gid ? `✅ 已保存 ${count} 项权限表并覆写群 ${gid}` : `✅ ${count} 项三维权限矩阵已保存生效`, 'ok');
+    showConsoleToast(`✅ ${count} 项细粒度动作权限表已保存`);
     void loadBotPermissions();
-  } else if (msgEl) {
-    msgEl.textContent = '❌ ' + (r?.error || '保存失败'); msgEl.className = 'meta err';
+  } catch {
+    setBotPermStatus('❌ 保存失败', 'err');
   }
 });
 

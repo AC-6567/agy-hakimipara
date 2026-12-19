@@ -1623,6 +1623,15 @@ var PAGE_SUBTAB_GROUPS = {
   },
 };
 
+// 初次进入（含深链接）和子页切换走同一路径，只读取当前显示的设置。
+function hydrateSessionsSettingsTab(activeTab = pageSubTabState.sessions) {
+  if (activeTab === 'section-bot-permissions' && typeof loadBotPermissions === 'function') {
+    void loadBotPermissions({ ifNeeded: true });
+  } else if (activeTab === 'section-generic-channel' && typeof loadGenericChannelConfig === 'function') {
+    void loadGenericChannelConfig({ ifNeeded: true });
+  }
+}
+
 function applyPageSubTab(page, targetId, { animate = false } = {}) {
   if (page === 'onboarding') {
     if (targetId && typeof window.setOnboardingSubTab === 'function') {
@@ -1704,6 +1713,7 @@ function applyPageSubTab(page, targetId, { animate = false } = {}) {
   if (typeof window.syncLiquidBottomDock === 'function') {
     window.syncLiquidBottomDock(typeof currentConsolePage === 'string' ? currentConsolePage : page);
   }
+  if (page === 'sessions') hydrateSessionsSettingsTab(activeTab);
   if (page === 'memory') {
     if (activeTab === 'section-semantic-aux' && typeof loadSemanticAuxPanel === 'function') {
       void loadSemanticAuxPanel();

@@ -1176,7 +1176,6 @@ function normalizeConsolePage(page) {
 const __bootLoadedPages = new Set();
 function ensurePageBootLoaded(page) {
   const rawPage = normalizeConsolePage(page);
-  if (rawPage === 'access' && !target) target = 'section-remote-task';
   page = rawPage === 'access' ? 'sessions' : rawPage;
   if (!window.__allViewsBootstrapped || __bootLoadedPages.has(page)) return;
   __bootLoadedPages.add(page);
@@ -1535,8 +1534,6 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
       if (typeof refreshSqliteMemoryOverview === 'function') void refreshSqliteMemoryOverview();
       if (typeof refreshSharedMemory === 'function') void refreshSharedMemory({ fillForm: !smFormInitialized });
     } else if (page === 'access') {
-      if (typeof loadBotPermissions === 'function') void loadBotPermissions();
-      if (typeof loadGenericChannelConfig === 'function') void loadGenericChannelConfig();
       if (typeof loadRemoteTaskPanel === 'function') void loadRemoteTaskPanel({ fillForm: false });
       if (typeof loadJoinRequestsPanel === 'function') void loadJoinRequestsPanel({ fillForm: false });
     } else if (page === 'operations') {
