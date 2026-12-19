@@ -1,6 +1,6 @@
 /**
  * 回归测试：
- * 1. Issue #80：Windows 网易云 WMI 启动钩子 Quota violation (0x80041032) 熔断释放与低频轮询降级（防 WmiPrvSE.exe CPU 100%）
+ * 1. Windows 网易云进程监听：保留 buildNcmWmiWatcherScript 兼容单测，且 startProcessHook/syncProcessHook 直接走轻量 Get-Process 低频探测、绝不启动 WMI ManagementEventWatcher（防 WmiPrvSE.exe 高占用与僵尸订阅泄漏）
  * 2. 多参考图生图：OpenAI /v1/images/edits 2+ 张参考图自动使用 image[] 字段（防 HTTP 400 Duplicate parameter: 'image'）及旧中转单图回退
  * 3. Windows FFmpeg：双斜杠/引号路径清洗、whale-girl 内置 imageio_ffmpeg 零配置自动发现、磁盘 config.json 免重启热同步
  * 4. Windows 桥接进程匹配：stop-bridge-instance 识别 Antigravity.exe (ELECTRON_RUN_AS_NODE=1) 宿主与自拉起 -e file:///...bridge.js，且绝不误杀主界面进程
@@ -55,12 +55,13 @@ test('Issue #80: buildNcmWmiWatcherScript enforces Stop error preference, Quota 
   assert.match(script, /finally\s*\{[\s\S]*\$w\.Stop\(\)[\s\S]*\$w\.Dispose\(\)/);
 });
 
-test('Issue #80: createNcmTogetherManager circuit-breaks WMI watcher on Quota violation without respawning powershell death loop', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-ncm-wmi-test-'));
+test('Windows NCM process hook uses lightweight Get-Process polling without spawning WMI ManagementEventWatcher', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-ncm-poll-test-'));
   let wmiSpawnCount = 0;
-  const logs = [];
+  let pollSpawnCount = 0;
+  let clientStarted = false;
 
-  const mockSpawn = (cmd, args) => {
+  const mockSpawn = (_cmd, args) => {
     const joined = Array.isArray(args) ? args.join(' ') : '';
     const proc = new EventEmitter();
     proc.stdout = new EventEmitter();
@@ -70,12 +71,15 @@ test('Issue #80: createNcmTogetherManager circuit-breaks WMI watcher on Quota vi
     if (joined.includes('ManagementEventWatcher')) {
       wmiSpawnCount += 1;
       setTimeout(() => {
-        proc.stderr.emit('data', Buffer.from('NCM_WMI_ERR:Quota violation\r\n', 'utf8'));
-        proc.emit('exit', 22, null);
-      }, 10);
+        proc.emit('exit', 1, null);
+      }, 5);
     } else {
+      pollSpawnCount += 1;
+      const payload = clientStarted
+        ? { running: true, title: '夜曲', artist: '周杰伦', playing: true }
+        : { running: false, title: '', artist: '', playing: false };
       setTimeout(() => {
-        proc.stdout.emit('data', Buffer.from('{"running":false}', 'utf8'));
+        proc.stdout.emit('data', Buffer.from(JSON.stringify(payload), 'utf8'));
         proc.emit('exit', 0, null);
       }, 5);
     }
@@ -92,26 +96,26 @@ test('Issue #80: createNcmTogetherManager circuit-breaks WMI watcher on Quota vi
     }),
     spawnImpl: mockSpawn,
     platformOverride: 'win32',
-    idleFallbackPollMs: 45,
-    log: (msg) => logs.push(String(msg)),
+    idleFallbackPollMs: 50,
   });
 
   try {
     mgr.startProcessHook();
-    await new Promise((r) => setTimeout(r, 90));
-    assert.equal(wmiSpawnCount, 1, 'WMI watcher should spawn once and circuit-break on exit 22');
-
-    // Even if syncProcessHook is triggered again later, degraded WMI state prevents re-spawning WMI watcher
     mgr.syncProcessHook();
-    await new Promise((r) => setTimeout(r, 40));
-    assert.equal(wmiSpawnCount, 1, 'Degraded WMI state must not respawn ManagementEventWatcher');
+    await new Promise((r) => setTimeout(r, 90));
+    assert.equal(wmiSpawnCount, 0, 'startProcessHook/syncProcessHook must never spawn WMI ManagementEventWatcher');
+    assert.ok(pollSpawnCount >= 2, 'Should run initial probe and idle lightweight Get-Process polling');
+    assert.equal(mgr.getState().clientRunning, false);
 
-    const snap = await mgr.getStatusSnapshot();
-    assert.ok(
-      logs.some((line) => line.includes('已自动熔断 WMI 订阅并降级为'))
-      && snap.logs.some((item) => String(item?.msg || item?.text || item).includes('已自动熔断 WMI 订阅并降级为')),
-      'Should record WMI fallback log entry',
-    );
+    clientStarted = true;
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(mgr.getState().clientRunning, true, 'Should detect client start via lightweight polling');
+    assert.deepEqual(mgr.getState().localTrack, { title: '夜曲', artist: '周杰伦', playing: true });
+
+    mgr.stopProcessHook();
+    const countAfterStop = pollSpawnCount;
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(pollSpawnCount, countAfterStop, 'stopProcessHook must stop further polling');
   } finally {
     mgr.stopProcessHook();
     fs.rmSync(tmpDir, { recursive: true, force: true });
