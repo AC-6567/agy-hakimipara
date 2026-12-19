@@ -3347,7 +3347,7 @@ async function loadChatBotSettings(key) {
   root.historyTimer = setInterval(async () => {
     if (document.hidden || refresh.disabled || !root.dataset.loaded || !root.getClientRects().length) return;
     const panel = root.querySelector('[data-chat]');
-    if (!panel.getClientRects().length || panel.querySelector('.bc-pop,details[open],:focus') || panel.querySelector('input')?.value) return;
+    if (!panel.getClientRects().length || panel.querySelector('.bc-pop,details[open],input:focus') || panel.querySelector('input')?.value) return;
     const log = panel.querySelector('.bc-log');
     if (log && log.scrollHeight - log.scrollTop - log.clientHeight > 20) return;
     try { await renderBotHistory(panel, '/api/generic/admin/' + key, true); } catch {}
@@ -3359,7 +3359,7 @@ async function renderBotHistory(panel, url, auto = false) {
   const request = panel.request = {};
   const endpoint = url + '/history';
   const data = await api(endpoint);
-  if (panel.request !== request || (auto && panel.querySelector('.bc-pop,details[open],:focus'))) return;
+  if (panel.request !== request || (auto && (panel.querySelector('.bc-pop,details[open],input:focus') || panel.querySelector('input')?.value))) return;
   if (!data?.ok) throw Error('会话读取失败');
   const signature = JSON.stringify(data.rows);
   if (auto && signature === panel.signature) return;
