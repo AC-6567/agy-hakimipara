@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>心情手记</title
+  ><style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #faf8f4;
+      color: #343342;
+      font:
+        14px/1.65 system-ui,
+        'Microsoft YaHei',
+        sans-serif;
+    }
+    main {
+      max-width: 940px;
+      margin: auto;
+      padding: 18px;
+    }
+    header,
+    .row,
+    nav {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    header {
+      justify-content: space-between;
+      margin-bottom: 15px;
+    }
+    strong {
+      font-size: 17px;
+    }
+    button,
+    select {
+      font: inherit;
+      font-size: 13px;
+      padding: 5px 12px;
+      color: #51465a;
+      background: white;
+      border: 1px solid #ded7df;
+      border-radius: 30px;
+      cursor: pointer;
+    }
+    button:hover,
+    button.active {
+      background: #493858;
+      color: white;
+    }
+    button:focus-visible {
+      outline: 3px solid #c2775b;
+    }
+    .hero {
+      padding: 24px;
+      border-radius: 22px;
+      background: linear-gradient(115deg, #f8dfd4, #e7def4);
+      position: relative;
+      overflow: hidden;
+    }
+    .hero p {
+      margin: 5px 0;
+      max-width: 75%;
+    }
+    h1 {
+      font-size: 32px;
+      letter-spacing: 2px;
+      margin: 4px 0;
+      font-family: serif;
+    }
+    svg {
+      position: absolute;
+      right: 3%;
+      bottom: 0;
+      width: 23%;
+      max-width: 158px;
+    }
+    small,
+    .sub {
+      color: #73657a;
+      font-size: 12px;
+    }
+    nav {
+      margin: 16px 0;
+    }
+    article {
+      padding: 15px 18px;
+      background: white;
+      border: 1px solid #eee8e4;
+      border-radius: 15px;
+      overflow-wrap: anywhere;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    @media (max-width: 570px) {
+      .grid {
+        grid-template-columns: 1fr;
+      }
+      .hero {
+        padding: 18px;
+      }
+      main {
+        padding: 12px;
+      }
+    }
+    h3 {
+      margin: 0 0 7px;
+      font-size: 15px;
+    }
+    p {
+      margin: 5px 0 10px;
+      white-space: pre-line;
+    }
+    .item {
+      padding: 9px 0;
+      border-top: 1px solid #f0ebe8;
+    }
+    .item button {
+      margin-left: auto;
+    }
+    footer {
+      margin-top: 14px;
+      color: #766c79;
+      font-size: 12px;
+    }
+    #notice {
+      color: #8a3f40;
+    }
+    [hidden] {
+      display: none;
+    }
+  </style>
+  <main>
+    <header>
+      <strong>♡　哈基米之心</strong>
+      <div class="row">
+        <select id="profile" aria-label="私聊"></select
+        ><button id="refresh">刷新</button><button id="demo">体验示例</button>
+      </div>
+    </header>
+    <div id="notice" role="status"></div>
+    <section class="hero">
+      <small id="tag">心情手记</small>
+      <h1 id="mood">初次见面</h1>
+      <p id="thought">主人私聊发送 /心 开启</p>
+      <svg viewBox="0 0 160 142" aria-hidden="true">
+        <circle cx="86" cy="73" r="57" fill="#fff4d7" />
+        <path
+          d="M39 133 Q6 117 26 84 L27 43 Q30 34 55 57 Q77 51 94 56 L122 35 L126 82 Q150 117 116 138Z"
+          fill="#fffaf7"
+          stroke="#59465e"
+          stroke-width="3"
+        />
+        <g stroke="#59465e" stroke-width="3" fill="none" stroke-linecap="round">
+          <path d="M45 92 q6 9 13 0 M92 92 q6 9 13 0 M69 102 q6 8 12 0" />
+        </g>
+        <g fill="#f5b5aa">
+          <ellipse cx="43" cy="103" rx="8" ry="4" />
+          <ellipse cx="106" cy="103" rx="8" ry="4" />
+          <path d="M73 31 C48 15 68 2 74 14 C82 1 98 17 73 31" />
+        </g>
+      </svg>
+    </section>
+    <nav id="tabs"></nav>
+    <div class="grid" id="cards"></div>
+    <footer id="foot">只在获准的主人私聊记录。示例使用虚构数据。</footer>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let data,
+      example = false,
+      tab = 0,
+      seq = 0,
+      rev = 0;
+    const waits = new Map();
+    window.addEventListener('message', (e) => {
+      const m = e.data;
+      if (e.source !== parent || m?.type !== 'hakimi-ext-result' || !waits.has(m.reqId)) return;
+      waits.get(m.reqId)(m);
+      waits.delete(m.reqId);
+    });
+    function call(action, payload = {}) {
+      return new Promise((resolve, reject) => {
+        const reqId = 'heart_' + ++seq;
+        const timer = setTimeout(() => {
+          waits.delete(reqId);
+          reject(Error('读取超时，请刷新。'));
+        }, 8000);
+        waits.set(reqId, (m) => {
+          clearTimeout(timer);
+          m.ok ? resolve(m.result) : reject(Error(m.error || '读取失败'));
+        });
+        parent.postMessage({ type: 'hakimi-ext-action', reqId, action, payload }, '*');
+      });
+    }
+    function el(tag, text, host, cls = '') {
+      const n = document.createElement(tag);
+      n.textContent = text;
+      n.className = cls;
+      host.append(n);
+      return n;
+    }
+    function button(host, label, fn) {
+      const b = el('button', label, host);
+      b.onclick = fn;
+      return b;
+    }
+    function card(label) {
+      const c = el('article', '', $('cards'));
+      el('h3', label, c);
+      return c;
+    }
+    function adjust(host, action, k = '') {
+      if (example) return;
+      button(host, action, async () => {
+        try {
+          const id = data.id;
+          const r = await call('change', { id, action, k });
+          if (!r.changed) throw Error('状态已变化，请刷新。');
+          await load(false, id);
+        } catch (e) {
+          $('notice').textContent = e.message;
+        }
+      });
+    }
+    function draw() {
+      const s = data.state;
+      $('tabs').replaceChildren();
+      $('cards').replaceChildren();
+      $('tag').textContent = example
+        ? '虚构示例 · 不保存'
+        : s
+          ? s.enabled
+            ? '本日互动 ' + s.count + ' 条 · 北京时间'
+            : '记录已暂停'
+          : '尚未开启';
+      $('mood').textContent = s ? (s.sleeping ? '睡梦中' : s.mood.name) : '初次见面';
+      $('thought').textContent = s ? s.thought : '请在主人私聊中发送 /心 开启，然后刷新。';
+      if (!s) return;
+      ['此刻', '成长', '手记'].forEach(
+        (name, i) =>
+          (button($('tabs'), name, () => {
+            tab = i;
+            draw();
+          }).className = i === tab ? 'active' : ''),
+      );
+      if (tab === 0) {
+        const c = card('情绪余温');
+        el('p', '愉悦 ' + s.mood.v + '　害羞 ' + s.mood.b, c);
+        el('p', '每两小时减半，慢慢回到平静。', c, 'sub');
+        const r = el('div', '', c, 'row');
+        adjust(r, '平复');
+        adjust(r, s.enabled ? '暂停' : '开启');
+        const d = card('昨夜的梦');
+        el('p', s.dream || '晚安后休息满四小时，次日有机会梦见最近聊过的事。', d);
+        const w = card('未完成的心愿');
+        if (!s.wishes.length) el('p', '聊到「下次一起」时，会记下相关主题。', w);
+        for (const k of s.wishes) {
+          const row = el('div', k, w, 'row item');
+          adjust(row, '完成', k);
+          adjust(row, '停用', k);
+        }
+        const a = card('相处印记');
+        el('p', '兴趣　' + (s.interests.join(' · ') || '积累中'), a);
+        el('p', '习惯　' + (s.habits.join(' · ') || '积累中'), a);
+      } else if (tab === 1) {
+        const c = card('跨天依据');
+        el('p', '近 30 天内，兴趣需两天，习惯需三天。恢复后重新积累。', c, 'sub');
+        for (const [k, days] of Object.entries(s.evidence)) {
+          const r = el('div', k, c, 'row item');
+          adjust(r, '停用', k);
+          el('small', days.join(' / '), c);
+        }
+        for (const k of s.blocked) adjust(el('div', k + ' · 已停用', c, 'row item'), '恢复', k);
+        const a = card('变化记录');
+        for (const e of s.events) {
+          const r = el('div', '', a, 'item');
+          el('small', new Date(e.at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }), r);
+          el('div', e.why, r);
+        }
+      } else {
+        if (!s.diary.length) el('p', '跨日后整理有互动的日子。', card('成长手记'));
+        for (const d of s.diary) el('p', d.line, card(d.day));
+      }
+    }
+    async function load(demo = false, id) {
+      const v = ++rev;
+      try {
+        const out = await call(demo ? 'example' : 'read', { id });
+        if (v !== rev) return;
+        data = out;
+        example = demo;
+        $('notice').textContent = '';
+        $('profile').replaceChildren();
+        $('profile').hidden = !out.keys.length;
+        for (const k of out.keys) el('option', '私聊 · ' + k.slice(-6), $('profile')).value = k;
+        $('profile').value = out.id || '';
+        $('demo').textContent = demo ? '返回我的手记' : '体验示例';
+        draw();
+      } catch (e) {
+        $('notice').textContent = e.message;
+      }
+    }
+    $('profile').onchange = () => load(false, $('profile').value);
+    $('demo').onclick = () => {
+      tab = 0;
+      load(!example);
+    };
+    $('refresh').onclick = () => load(false, data?.id);
+    load();
+  </script>
+</html>
