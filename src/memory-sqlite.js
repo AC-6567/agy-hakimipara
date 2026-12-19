@@ -953,11 +953,14 @@ export function createSqliteMemoryEngine({
       if (directEvidence && HABIT_CORRECTION_CUE.test(cleanText)) {
         const candidates = db.prepareCached(`
           SELECT id, content FROM memory_facts
-          WHERE scope = ? AND owner_uid = ? AND archived = 0 AND kind = 'habit' AND category = '候选习惯'
+          WHERE scope = ? AND owner_uid = ? AND topic_blocked = 0 AND kind = 'habit' AND category = '候选习惯'
         `).all(sc, uid);
         for (const candidate of candidates) {
           const theme = /(?:提到|短句末尾使用)「([^」]+)」/.exec(candidate.content)?.[1];
-          if (blocksHabitCandidate(cleanText, theme)) archiveFact(candidate.id, now);
+          if (blocksHabitCandidate(cleanText, theme)) {
+            db.prepareCached('UPDATE memory_facts SET topic_blocked = 1, topic_approved = 0 WHERE id = ?').run(candidate.id);
+            archiveFact(candidate.id, now);
+          }
         }
       }
       if (isSelf) {
@@ -1425,12 +1428,47 @@ export function createSqliteMemoryEngine({
     return { ok: true, id: numId };
   }
 
+  function privateTopic(row) {
+    const uid = /^(?:(?:qq|wechat):)?private:(\d{1,24})$/.exec(row?.scope)?.[1];
+    if (!uid || uid !== row.owner_uid || row.visibility !== 'dm' || row.kind !== 'habit'
+      || row.category !== '候选习惯' || row.archived || row.topic_blocked || !row.no_inject
+      || !String(row.fact_key).startsWith('habit-candidate.')) return '';
+    return /提到「([\p{L}\p{N}]{2,16})」/u.exec(row.content)?.[1] || '';
+  }
+
+  function setTopicApproval(id, enabled, nowMs = Date.now()) {
+    if (closed || !Number.isSafeInteger(id) || id <= 0 || typeof enabled !== 'boolean') return false;
+    const row = db.prepareCached('SELECT * FROM memory_facts WHERE id = ?').get(id);
+    if (!privateTopic(row)) return false;
+    db.prepareCached('UPDATE memory_facts SET topic_approved = ?, updated_at = ? WHERE id = ?')
+      .run(Number(enabled), nowMs, id);
+    writeAudit(enabled ? 'topic_approve' : 'topic_revoke', 'fact', row.scope, String(id),
+      enabled ? '允许本私聊主动搭话使用主题词' : '撤销主动话题', nowMs);
+    return true;
+  }
+
+  function approvedPrivateTopic(scope) {
+    if (closed || !scope) return '';
+    const rows = db.prepareCached(`SELECT * FROM memory_facts WHERE scope = ? AND archived = 0
+      AND topic_approved = 1 ORDER BY updated_at DESC, id DESC LIMIT 12`).all(scope);
+    for (const row of rows) {
+      const theme = privateTopic(row);
+      if (!theme) continue;
+      const evidence = db.prepareCached(`SELECT COUNT(DISTINCT event_date) AS days FROM memory_facts
+        WHERE rolled_into = ? AND scope = ? AND owner_uid = ? AND visibility = 'dm'
+          AND kind = 'episodic' AND archived = 0 AND no_inject = 0 AND superseded_by = 0`)
+        .get(row.id, scope, row.owner_uid);
+      if (evidence.days >= 3) return theme;
+    }
+    return '';
+  }
+
   function archiveFact(id, nowMs = Date.now()) {
     if (closed) return false;
     const numId = Number(id);
     if (!Number.isSafeInteger(numId) || numId <= 0) return false;
     const cur = db.prepareCached(`SELECT scope, content FROM memory_facts WHERE id = ?`).get(numId);
-    const res = db.prepareCached(`UPDATE memory_facts SET archived = 1, updated_at = ? WHERE id = ? AND archived = 0`).run(nowMs, numId);
+    const res = db.prepareCached(`UPDATE memory_facts SET archived = 1, topic_approved = 0, updated_at = ? WHERE id = ? AND archived = 0`).run(nowMs, numId);
     if (res.changes > 0 && cur) writeAudit('archive', 'fact', cur.scope, String(numId), cur.content.slice(0, 80), nowMs);
     return res.changes > 0;
   }
@@ -3228,6 +3266,8 @@ export function createSqliteMemoryEngine({
     rebuildWordGraphForScope,
     pickDormantFact,
     clearRecentInjections,
+    approvedPrivateTopic,
+    setTopicApproval,
     addFact,
     updateFact,
     archiveFact,

@@ -503,6 +503,13 @@ export function createMemoryV2Routes(ctx) {
       return true;
     }
 
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/topic-approval') {
+      const body = await readBody();
+      const ok = sqliteMemory.setTopicApproval(body?.id, body?.enabled);
+      sendJson({ ok }, ok ? 200 : 400);
+      return true;
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/memory-v2/fact-archive') {
       const body = await readBody();
       sendJson({ ok: sqliteMemory.archiveFact(body?.id) });

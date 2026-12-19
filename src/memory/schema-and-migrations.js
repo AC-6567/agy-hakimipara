@@ -245,6 +245,8 @@ export function initSqliteMemorySchema(db, log = () => {}) {
     ['intrinsic_weight', 'INTEGER NOT NULL DEFAULT 0'],
     ['valence', 'REAL NOT NULL DEFAULT 0'],
     ['rolled_into', 'INTEGER NOT NULL DEFAULT 0'],
+    ['topic_approved', 'INTEGER NOT NULL DEFAULT 0'],
+    ['topic_blocked', 'INTEGER NOT NULL DEFAULT 0'],
   ]);
 
   try {

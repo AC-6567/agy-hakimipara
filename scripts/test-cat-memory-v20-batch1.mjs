@@ -426,6 +426,7 @@ test('5. 双权重解耦 (intrinsic_weight) + FSRS <lookup/> 解冻回弹 + epis
     const inspect = (query, scope = dm) => mem.explainRecall({ scope, query, speakerId: uid, nowMs: t0 + 25 * DAY })
       .rejected.find(r => r.content.includes('短句末尾使用'));
     const match = inspect('放假咯');
+    assert.equal(mem.setTopicApproval(match.id, true), false);
     assert.equal(match.reasonCode, 'habit_review_match');
     assert.ok(match.reason.includes('#' + examples[2].id));
     assert.equal(inspect('今天聊别的').reasonCode, 'habit_review_unrelated');
@@ -436,6 +437,30 @@ test('5. 双权重解耦 (intrinsic_weight) + FSRS <lookup/> 解冻回弹 + epis
     const det = mem.getGroupDetail(group);
     const habitRow = det.facts.find((f) => f.kind === 'habit');
     assert.ok(habitRow, 'eligible candidate is visible for manual review');
+    assert.equal(mem.setTopicApproval(habitRow.id, true), false);
+    const personal = 'private:9022';
+    const sourceIds = tracked.map((line, i) => seedEpisode(personal, '9022', line, t0 + days[i] * DAY).id);
+    mem.runSleepConsolidation({ nowMs: t0 + 25 * DAY });
+    const interest = mem.explainRecall({ scope: personal, query: '江边夜跑', nowMs: t0 + 25 * DAY })
+      .rejected.find(r => r.reasonCode === 'habit_review_match');
+    assert.ok(interest);
+    assert.equal(mem.approvedPrivateTopic(personal), '');
+    assert.equal(mem.setTopicApproval(interest.id, true), true);
+    const theme = mem.approvedPrivateTopic(personal);
+    assert.ok(theme && '江边夜跑'.includes(theme));
+    assert.equal(mem.approvedPrivateTopic('wechat:private:9022'), '');
+    assert.equal(mem.approvedPrivateTopic(dm), '');
+    assert.equal(mem.setTopicApproval(interest.id, false), true);
+    assert.equal(mem.approvedPrivateTopic(personal), '');
+    mem.setTopicApproval(interest.id, true);
+    mem.archiveFact(sourceIds[0]);
+    assert.equal(mem.approvedPrivateTopic(personal), '');
+    mem.restoreFact(sourceIds[0]);
+    mem.recordEvent({ scope: personal, userId: '9022', text: '别再提江边夜跑', ts: t0 + 26 * DAY, habitEvidence: true });
+    assert.equal(mem.approvedPrivateTopic(personal), '');
+    assert.equal(mem.restoreFact(interest.id), true);
+    assert.equal(mem.setTopicApproval(interest.id, true), false);
+    assert.equal(mem.approvedPrivateTopic(personal), '');
     assert.equal(habitRow.no_inject, 1);
     assert.deepEqual(mem.updateFact({ id: habitRow.id, kind: 'fact', category: '其他', factKey: 'manual', noInject: false }),
       { ok: false, reason: 'habit_candidate_read_only' });

@@ -95,7 +95,8 @@ function renderFactRowHtml(f, { allowArchive = true } = {}) {
   const isNoInject = Boolean(f.noInject || f.no_inject);
   const reviewOnly = (f.kind === 'habit' && f.category === '候选习惯') || String(f.fact_key || '').startsWith('habit-candidate.');
   const kindPill = `<span class="mem-kind-pill${isEpisodic ? ' is-episodic' : ''}">${isEpisodic ? '短期事件' : '长期特征'}</span>`;
-  const noInjectPill = reviewOnly ? '<span class="mem-kind-pill">仅审阅</span>' : isNoInject
+  const canApprove = reviewOnly && !f.topic_blocked && f.visibility === 'dm' && /提到「[\p{L}\p{N}]{2,16}」/u.test(f.content);
+  const noInjectPill = reviewOnly ? `<span class="mem-kind-pill">${f.topic_blocked ? '用户已纠正' : f.topic_approved ? '已允许本私聊话题' : '仅审阅'}</span>` : isNoInject
     ? '<span class="mem-kind-pill apple-badge-indigo" title="永久保留、永不自动清理，且绝不自动注入对话上下文（0 Token）">📌 永久不注入</span>'
     : '';
   return `<div class="mem-fact-item" data-fact-id="${f.id}">
@@ -109,6 +110,7 @@ function renderFactRowHtml(f, { allowArchive = true } = {}) {
         ${reviewOnly ? '' : `
         <button type="button" class="small" data-fact-noinject="${f.id}" data-noinject="${isNoInject ? '1' : '0'}" title="${isNoInject ? '恢复允许按相关度自动注入上下文' : '设为永久记忆卡：永不清理且绝不自动注入（0 Token）'}">${isNoInject ? '📤 恢复注入' : '📌 不注入'}</button>
         <button type="button" class="small" data-fact-meta-toggle="${f.id}">元信息</button>` }
+        ${canApprove ? `<button type="button" class="small" data-topic-id="${f.id}" data-enabled="${f.topic_approved ? '0' : '1'}" title="仅主人私聊主动搭话可使用主题词，不发送原话，不改变唤醒频率">${f.topic_approved ? '撤销话题' : '允许主动话题'}</button>` : ''}
         ${allowArchive ? `<button type="button" class="small is-subtle-danger" data-fact-archive="${f.id}">归档</button>` : ''}
       </div>
     </div>
@@ -174,6 +176,24 @@ function bindFactRowActions(root, onReload) {
         invokeReload({ action: 'update', id: fid, patch, rowEl: btn.closest?.('.mem-fact-item'), response: r });
       } else {
         showConsoleToast('⚠️ 更新失败：请检查内容长度 (4~500 字)');
+      }
+    });
+  });
+  root.querySelectorAll('[data-topic-id]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (btn.disabled) return;
+      const id = Number(btn.dataset.topicId);
+      const enabled = btn.dataset.enabled === '1';
+      btn.disabled = true;
+      try {
+        const result = await api('/api/memory-v2/topic-approval', 'POST', { id, enabled });
+        if (!result?.ok) throw new Error();
+        invokeReload({ action: 'topic', id, enabled, rowEl: btn.closest('.mem-fact-item') });
+        showConsoleToast(enabled ? '已允许本私聊使用主题词' : '已撤销主动话题');
+      } catch {
+        showConsoleToast('话题更新失败，请刷新后重试');
+      } finally {
+        btn.disabled = false;
       }
     });
   });

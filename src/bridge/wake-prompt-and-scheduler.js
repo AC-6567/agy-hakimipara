@@ -1037,6 +1037,7 @@ export function createWakePromptAndScheduler(deps) {
         companionState: providerActive ? null : companionState,
         agyDailySchedule: providerActive ? null : agyDailySchedule,
         sqliteMemory: providerActive ? null : sqliteMemory,
+        allowApprovedTopics: !providerActive && cfg.socialV2?.memoryV2?.enabled !== false,
         sqliteMemText,
         sharedMemLine,
         ownerCircContext,
