@@ -67,7 +67,7 @@ const isStreamlinedMotionTheme = () => {
 var PRIMARY_NAV_ORDER_FALLBACK = [
   'overview', 'live', 'persona', 'memory',
   'social-v2', 'slang',
-  'onboarding', 'sessions', 'bilibili', 'douyin', 'ncm',
+  'onboarding', 'sessions', 'wechat', 'telegram', 'discord', 'bilibili', 'douyin', 'ncm',
   'usage', 'access', 'operations',
 ];
 var __lgPageStageGhosts = __lgPageStageGhosts || new WeakMap();
@@ -1143,6 +1143,7 @@ const consolePageAliases = {
   v2: 'social-v2',
   v1: 'social-v2',
   bili: 'bilibili',
+  tg: 'telegram', tele: 'telegram', dc: 'discord',
   wx: 'wechat',
   weixin: 'wechat',
   dy: 'douyin',
@@ -1191,6 +1192,8 @@ function ensurePageBootLoaded(page) {
     if (typeof refreshSharedMemory === 'function') void refreshSharedMemory({ fillForm: true });
   } else if (page === 'bilibili') {
     if (typeof refreshBiliAdmin === 'function') void refreshBiliAdmin({ fillForm: true });
+  } else if (page === 'telegram' || page === 'discord') {
+    void loadChatBotSettings(page);
   } else if (page === 'wechat') {
     if (typeof loadWechatDualPanel === 'function') void loadWechatDualPanel({ fillForm: true, loadContacts: true });
   } else if (page === 'ncm') {

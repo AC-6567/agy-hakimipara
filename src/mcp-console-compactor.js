@@ -170,7 +170,7 @@ export function compactHtmlPreservingBlocks(htmlText) {
     protectedBlocks.push(m);
     return `${tokenPrefix}${idx}__`;
   });
-  const compacted = masked
+  const compacted = masked.replace(/\r\n/g, '\n')
     .replace(/<!--[\s\S]*?-->/g, '')
     .split('\n')
     .map((line) => line.replace(/^[ \t]+/, '').replace(/[ \t]+$/g, ''))

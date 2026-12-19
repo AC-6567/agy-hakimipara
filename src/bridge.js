@@ -951,6 +951,7 @@ async function main() {
     voiceCfg, voiceLibrary, resolveVoicePathForV2, resolveVoicePathForOperator,
     VoiceRateLimitError, voiceBudgetCheck, voiceBudgetCommit, sendVoiceV2, shareMusicCardV2,
   } = createVoiceAndMusicRuntime({
+    isOwnerChatSessionKey,
     ROOT,
     getCfg: () => cfg,
     getState: () => state,
@@ -1609,6 +1610,7 @@ async function main() {
   const {
     cancelPendingEntry, handlePendingAnswer, handleRecallNotice, handleInlineHostLookup, pumpMux,
   } = createMuxAndNoticeRuntime({
+    isOwnerChatSessionKey,
     APPROVE_WORDS, REJECT_WORDS, DSH_CONTROL_TIMEOUT_MS, SILENT_TURN_TIMEOUT_MS, SILENT_MARKER,
     getCfg: () => cfg,
     getState: () => state,

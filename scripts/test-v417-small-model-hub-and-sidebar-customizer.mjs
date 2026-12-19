@@ -130,7 +130,7 @@ test('Small-Model Hub: silenceJudge supports hybrid, llm-all, and rule-only whil
   assert.equal(ruleOnlyCalls, 0, 'rule-only mode must never call llmJudge');
 });
 
-test('Sidebar All-Item Customizer: all 15 built-in sidebar items match console.html and every single item can be hidden', () => {
+test('Sidebar All-Item Customizer: all 17 built-in sidebar items match console.html and every single item can be hidden', () => {
   const logic = loadSidebarLogic();
   const consoleHtml = fs.readFileSync(path.join(ROOT, 'public', 'console.html'), 'utf8');
 
@@ -144,31 +144,32 @@ test('Sidebar All-Item Customizer: all 15 built-in sidebar items match console.h
     if (/display\s*:\s*none/i.test(m[2])) continue;
     htmlViews.push(m[1]);
   }
-  assert.equal(htmlViews.length, 15, 'Expected 15 built-in visible sidebar items in #mainNav');
+  assert.equal(htmlViews.length, 17, 'Expected 17 built-in visible sidebar items in #mainNav');
 
+  assert.ok(htmlViews.includes('telegram') && htmlViews.includes('discord'));
   const metaIds = logic.BUILTIN_SIDEBAR_ITEMS.map((x) => x.id);
-  assert.deepEqual(metaIds, htmlViews, 'BUILTIN_SIDEBAR_ITEMS must cover all 15 built-in sidebar items in exact order');
+  assert.deepEqual(metaIds, htmlViews, 'BUILTIN_SIDEBAR_ITEMS must cover all 17 built-in sidebar items in exact order');
 
-  // Every single one of the 15 items (including overview and operations) can be individually hidden!
+  // Every single one of the 17 items (including overview and operations) can be individually hidden!
   for (const vid of htmlViews) {
     const sanitized = logic.sanitizeHiddenViews([vid], htmlViews);
     assert.deepEqual(sanitized, [vid], `Sidebar item "${vid}" should be freely hideable`);
     const visibleAfter = logic.filterOutHiddenViews(htmlViews, sanitized);
     assert.equal(visibleAfter.includes(vid), false);
-    assert.equal(visibleAfter.length, 14);
+    assert.equal(visibleAfter.length, htmlViews.length - 1);
   }
 
-  // Hiding ALL 15 items simultaneously keeps 1 fallback page visible so console never blanks out
+  // Hiding ALL 17 items simultaneously keeps 1 fallback page visible so console never blanks out
   const hideAllAttempt = logic.sanitizeHiddenViews(htmlViews, htmlViews);
-  assert.equal(hideAllAttempt.length, 14);
+  assert.equal(hideAllAttempt.length, htmlViews.length - 1);
   const remaining = logic.filterOutHiddenViews(htmlViews, hideAllAttempt);
   assert.deepEqual(remaining, ['overview']);
 
-  // Minimal preset keeps core 6 chat views and hides the other 9 views
+  // Minimal preset keeps core 6 chat views and hides the other 11 views
   const minimalKeep = new Set(logic.MINIMAL_SIDEBAR_VISIBLE_VIEWS);
   assert.equal(minimalKeep.size, 6);
   const minimalHidden = htmlViews.filter((id) => !minimalKeep.has(id));
-  assert.equal(minimalHidden.length, 9);
+  assert.equal(minimalHidden.length, htmlViews.length - minimalKeep.size);
 
   // Backend normalizeUiSidebar persists hiddenViews and disabledFeatures cleanly
   const normalized = normalizeUiSidebar({

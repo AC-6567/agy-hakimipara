@@ -1,3 +1,4 @@
+import { sessionSendConfig } from '../send-limits.js';
 import { ImageRateLimitError } from '../image-send-limits.js';
 import { createWaitAndInspectRoutes } from './social-v2-wait-and-inspect.js';
 /**
@@ -974,7 +975,7 @@ export function createSocialV2MediaRoutes(ctx) {
         const pAt = ctx.botPermissions.evaluate({ action: 'atMention', actorRole: 'autonomous', groupId: String(id), sessionKey: key, atCount: 1, commit: true });
         if (!pAt.allowed) { sendJson({ ok: false, error: pAt.reason }, 403); return true; }
       }
-      const sendCfg = ctx.cfg.socialV2?.send ?? {};
+      const sendCfg = sessionSendConfig(ctx.cfg, key, ctx.isOwnerChatSessionKey);
       const now = Date.now();
       try {
       const st = ctx.getSocialV2State(key);
@@ -1315,7 +1316,7 @@ export function createSocialV2MediaRoutes(ctx) {
           ? true
           : Boolean(ctx.botPermissions.evaluate({ action: 'sendText', actorRole: 'autonomous', groupId: String(id), sessionKey: canonicalKey, commit: true })?.allowed);
         if (permOk && typeof ctx.sendMessagesV2 === 'function') {
-          const cleanBubble = truncateText(rawReplyText, Math.max(80, Number(ctx.cfg?.socialV2?.send?.maxMessageChars) || 500));
+          const cleanBubble = truncateText(rawReplyText, Math.max(80, Number(sessionSendConfig(ctx.cfg, canonicalKey, ctx.isOwnerChatSessionKey).maxMessageChars) || 500));
           const sent = await ctx.sendMessagesV2(canonicalKey, [cleanBubble], [400]);
           ctx.recordSentMessagesV2?.(canonicalKey, sent);
           replySent = Array.isArray(sent) && sent.length > 0;

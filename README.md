@@ -1,8 +1,8 @@
-# 🐾 AGY哈基米控制台 · HAKIMI☆PARA (`agy-hakimipara`) ![Version](https://img.shields.io/badge/version-v4.4-blue)
+# 🐾 AGY哈基米控制台 · HAKIMI☆PARA (`agy-hakimipara`) ![Version](https://img.shields.io/badge/version-v4.4.1-blue)
 
 <p align="left">
   <img src="assets/author-avatar.jpg" width="76" height="76" alt="Bilibili 陆嘉静" style="border-radius:16px;vertical-align:middle;margin-right:12px" />
-  <b>作者：Bilibili 陆嘉静 · 当前版本：v4.4</b>
+  <b>作者：Bilibili 陆嘉静 · 当前版本：v4.4.1</b>
 </p>
 
 > **在 Google Antigravity 客户端里开一座哈基米乐园（HAKIMI☆PARA）**  
@@ -12,7 +12,7 @@
 
 ## Discord 和 Telegram Bot
 
-在控制台「群聊与权限」中分别启用两个平台，支持白名单私聊、群聊和分话题文本回复。参见[接入和排错说明](docs/chat-bots.md)。
+在控制台「接入与频道」中分别打开「Telegram 接入」或「Discord 接入」，支持白名单私聊、群聊和分话题文本回复。参见[接入和排错说明](docs/chat-bots.md)。
 
 ## ✨ 项目亮点
 

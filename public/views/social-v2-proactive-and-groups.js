@@ -1559,8 +1559,6 @@ var PAGE_SUBTAB_GROUPS = {
       'section-security': ['section-security'],
       'section-sessions-v2-tools': ['section-sessions-v2-tools'],
       'section-token': ['section-token'],
-      'section-discord-bot': ['section-discord-bot'],
-      'section-telegram-bot': ['section-telegram-bot'],
       'section-generic-channel': ['section-generic-channel'],
     },
   },
@@ -1627,9 +1625,7 @@ var PAGE_SUBTAB_GROUPS = {
 
 // 初次进入（含深链接）和子页切换走同一路径，只读取当前显示的设置。
 function hydrateSessionsSettingsTab(activeTab = pageSubTabState.sessions) {
-  if (['section-discord-bot', 'section-telegram-bot'].includes(activeTab)) {
-    void loadChatBotSettings(activeTab.split('-')[1]);
-  } else if (activeTab === 'section-bot-permissions' && typeof loadBotPermissions === 'function') {
+  if (activeTab === 'section-bot-permissions' && typeof loadBotPermissions === 'function') {
     void loadBotPermissions({ ifNeeded: true });
   } else if (activeTab === 'section-generic-channel' && typeof loadGenericChannelConfig === 'function') {
     void loadGenericChannelConfig({ ifNeeded: true });

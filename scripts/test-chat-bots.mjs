@@ -137,7 +137,9 @@ test('assembled console exposes both standard tabs with disabled initial control
   const html = assembleConsoleTemplate(new URL('../public/console.html', import.meta.url));
   for (const key of ['discord', 'telegram']) {
     const id = 'section-' + key + '-bot';
-    assert.ok(html.includes('data-jump-target="' + id + '"'));
+    assert.ok(!html.includes('data-jump-target="' + id + '"'));
+    assert.ok(html.includes('data-view="' + key + '" class="nav-item"'));
+    assert.ok(html.includes('id="' + id + '" data-page="' + key + '"'));
     const panel = html.split('<section id="' + id + '"')[1].split('</section>')[0];
     assert.match(panel, /<fieldset disabled/);
     assert.match(panel, /type="password"/);

@@ -1,3 +1,4 @@
+import { sessionSendConfig } from '../send-limits.js';
 import { buildAssistantStickerRecord, evaluateContinuationRateLimit, hasRecentCrossChannelEcho, raceAutoVoiceWithTimeout, resolveAutoVoiceTimeoutMs } from './outbound-reply-pipeline.js';
 import { createMuxQueue } from '../mux-queue.js';
 import { loadMonitor } from '../load-monitor.js';
@@ -37,6 +38,7 @@ import { observeFactCheckToolCall, observeFactCheckToolResult, finalizeDeferredF
 import { SENSITIVE_RE } from '../sensitive.js';
 
 export function createMuxAndNoticeRuntime({
+  isOwnerChatSessionKey,
   sessionRegistry = null,
   APPROVE_WORDS,
   REJECT_WORDS,
@@ -523,7 +525,7 @@ export function createMuxAndNoticeRuntime({
                   } else if (!stStream.splitMode && pref.splitMode) {
                     stStream.splitMode = pref.splitMode;
                   }
-                  const sendCfgStream = cfg.socialV2?.send ?? {};
+                  const sendCfgStream = sessionSendConfig(cfg, key, isOwnerChatSessionKey);
                   const maxMsgsStream = Math.max(1, Number(sendCfgStream.burstMaxMessages) || 8);
                   const maxCharsStream = Math.max(1, Number(sendCfgStream.maxMessageChars) || 500);
                   const cappedPref = pref.completedBubbles.slice(0, maxMsgsStream);
@@ -892,7 +894,7 @@ export function createMuxAndNoticeRuntime({
                           ? botPermissions.evaluate({ action: 'sendText', actorRole: 'autonomous', groupId: grpId, sessionKey: key, commit: true })
                           : { allowed: true });
                       if (permCheck.allowed) {
-                        const sendCfg = cfg.socialV2?.send ?? {};
+                        const sendCfg = sessionSendConfig(cfg, key, isOwnerChatSessionKey);
                         const maxMsgs = sendCfg.burstEnabled === false ? 1 : Math.max(1, Number(sendCfg.burstMaxMessages) || 8);
                         const maxChars = Math.max(1, Number(sendCfg.maxMessageChars) || 500);
                         const preExtractedScores = extractAndStripHakimiScoreBlocks(fastEnv.rawBody || '').scoreBlocks;

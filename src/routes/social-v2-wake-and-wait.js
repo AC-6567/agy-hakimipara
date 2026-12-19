@@ -1,3 +1,4 @@
+import { sessionSendConfig, normalizeOwnerSendLimits } from '../send-limits.js';
 import { imageLimitDefaults, validImageLimit } from '../image-send-limits.js';
 import {
   MAX_CUSTOM_PRESETS,
@@ -275,6 +276,7 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
       // send：数值归一化
       if (isPlainObj(body.send)) {
         merged.send = { ...(current.send ?? {}), ...body.send };
+        if ('ownerPrivateOverride' in body.send) merged.send.ownerPrivateOverride = normalizeOwnerSendLimits(body.send.ownerPrivateOverride);
         for (const k of ['burstMaxMessages', 'burstIntervalMinMs', 'burstIntervalMaxMs', 'longGapProbability', 'longGapMinMs', 'longGapMaxMs', 'maxSendPerMinute', 'maxSendPerHour', 'maxMessageChars', 'maxGapMs', 'gapBaseMs', 'gapPerCharMs', 'stickerGapMs']) {
           if (merged.send[k] !== undefined) {
             const n = Number(merged.send[k]);
@@ -1696,7 +1698,7 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
         const pPoke = ctx.botPermissions.evaluate({ action: 'sendPoke', actorRole: 'autonomous', groupId: String(id), sessionKey: key, commit: true });
         if (!pPoke.allowed) { sendJson({ ok: false, error: pPoke.reason }, 403); return true; }
       }
-      const sendCfg = ctx.cfg.socialV2?.send ?? {};
+      const sendCfg = sessionSendConfig(ctx.cfg, key, ctx.isOwnerChatSessionKey);
       const now = Date.now();
       const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
       const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;
@@ -1847,7 +1849,7 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
       }
       const sendGuard = ctx.captureSendGuard(key, { ai: true });
       const now = Date.now();
-      const sendCfg = ctx.cfg.socialV2?.send ?? {};
+      const sendCfg = sessionSendConfig(ctx.cfg, key, ctx.isOwnerChatSessionKey);
       const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
       const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;
       if (!Array.isArray(st.reactionTimes)) st.reactionTimes = [];
