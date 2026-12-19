@@ -4,6 +4,36 @@ import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { previewProactiveTopics, UNANSWERED_TOPIC_COOLDOWN_MS } from '../src/proactive-topic-preview.js';
+import { buildOwnerProactiveOrAlarmPromptV2 } from '../src/bridge/wake-scheduler-runtime.js';
+import { normalizeOwnerProactiveSchedule, normalizeOwnerProactiveState } from '../src/owner-proactive.js';
+
+test('approved topic stays within an eligible owner memory echo and never changes the wake schedule', t => {
+  const now = Date.UTC(2026, 1, 1, 6);
+  t.mock.method(Date, 'now', () => now);
+  const reads = [];
+  function prompt(options = {}, state = {}) {
+    const op = { ...normalizeOwnerProactiveState(), ...state };
+    return buildOwnerProactiveOrAlarmPromptV2({
+      key: 'private:9022', reason: 'proactiveCheck', effBase: '',
+      st: { lastIncomingAt: now - 3 * 3600000, recentMessages: [] },
+      checkOwnerChat: () => true, getOwnerProactiveSchedule: () => normalizeOwnerProactiveSchedule(),
+      ensureOwnerProactiveState: () => op, allowApprovedTopics: true,
+      sqliteMemory: { approvedPrivateTopic(key) { reads.push(key); return '夜跑'; } },
+      ...options,
+    });
+  }
+  assert.match(prompt(), /本次可选话题「夜跑」/);
+  for (const result of [
+    prompt({ allowApprovedTopics: false }),
+    prompt({ checkOwnerChat: () => false, key: 'group:9022' }),
+    prompt({ sqliteMemText: '- 已有线索' }),
+    prompt({ st: { lastIncomingAt: now - 60_000 } }),
+    prompt({}, { unansweredProactiveCount: 1 }),
+    prompt({}, { forceTestWake: true }),
+    prompt({}, { activeOutboxId: 'pending' }),
+  ]) assert.doesNotMatch(result, /夜跑/);
+  assert.deepEqual(reads, ['private:9022']);
+});
 
 const at = Date.parse('2026-12-18T12:00:00Z');
 const scope = 'qq:private:owner-fixture';
@@ -69,6 +99,17 @@ test('CLI shows the full synthetic timeline without changing app state', () => {
   assert.equal(status, 0);
   const result = JSON.parse(stdout);
   assert.equal(result.previewOnly, true);
+  const [before, after, muted] = result.groupReplay.comparisons;
+  assert.deepEqual([before.selected, after.selected, muted.selected], ['构图', '夜景', null]);
+  assert.equal(after.candidates.find(c => c.id === '旧梗').reason, 'explicit_boundary');
+  assert.deepEqual(after.candidates.find(c => c.id === '夜景').sources.map(s => s.id), ['first', 'second']);
+  for (const row of [before, after]) {
+    assert.equal(row.bubbles.length, 2);
+    assert.equal(row.bubbles.join(' '), row.draft);
+  }
+  assert.deepEqual(muted.bubbles, []);
+  assert.equal(preview({ topics: [topic('night', { unfinished: true })],
+    feedback: Array(129).fill(null) }).reason, 'too_much_feedback');
   assert.deepEqual(result.timeline.map(x => x.decision), ['defer', 'speak', 'quiet', 'quiet']);
   const html = assembleConsoleTemplate(fileURLToPath(new URL('../public/console.html', import.meta.url)));
   const block = html.match(/<details class="settings-group" id="v2OpSyntheticPreview">([\s\S]*?)<\/details>/)?.[1];

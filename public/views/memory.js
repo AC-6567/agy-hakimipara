@@ -712,6 +712,9 @@ function renderRecallExplainBoxHtml(title, exp, openByDefault = true) {
     if (row.reasonCode === 'dm_isolated' || row.reasonCode === 'other_group_isolated') {
       return '<span class="mem-explain-pill is-iso">🔒 隔离拦截</span>';
     }
+    if (row.reasonCode === 'habit_review_match') {
+      return '<span class="mem-explain-pill is-skip">匹配 · 待核对</span>';
+    }
     if (row.reasonCode === 'superseded') {
       return '<span class="mem-explain-pill is-sup">♻️ 已被取代</span>';
     }
@@ -1324,11 +1327,17 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
       return;
     }
 
-    if (info.action === 'noinject' || info.action === 'update') {
+    if (['noinject', 'update', 'topic', 'habit'].includes(info.action)) {
       const target = pubArr.find((x) => Number(x.id) === fid) || dmArr.find((x) => Number(x.id) === fid);
       const rowEl = info.rowEl?.isConnected ? info.rowEl : pane.querySelector(`[data-fact-id="${fid}"]`);
       if (target && rowEl && rowEl.parentElement) {
-        if (info.action === 'noinject') {
+        if (info.action === 'habit') {
+          if (info.review === 'reset_feedback') target.topic_sent_at = target.topic_echo_at = 0;
+          else target.ending_approved = Number(info.review === 'allow_ending');
+        } else if (info.action === 'topic') {
+          target.topic_approved = Number(info.enabled);
+          target.topic_sent_at = target.topic_echo_at = 0;
+        } else if (info.action === 'noinject') {
           target.noInject = Boolean(info.noInject);
           target.no_inject = info.noInject ? 1 : 0;
         } else if (info.patch) {

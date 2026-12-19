@@ -398,7 +398,7 @@ test('5. 双权重解耦 (intrinsic_weight) + FSRS <lookup/> 解冻回弹 + epis
         mem.recordEvent({ scope, userId: source.rawUser || userId, nickname: '示例', text: content,
           ts, habitEvidence: source.evidence !== false, isSelf: source.isSelf === true });
       }
-      return mem.addFact({ scope, kind: 'episodic', ownerUid: userId, content, quote: content,
+      return mem.addFact({ scope, kind: 'episodic', ownerUid: userId, content: source.summary || content, quote: content,
         eventDate: getAffectionBeijingDate(ts), importance: 3, nowMs: ts });
     };
     const days = [1, 3, 5];
@@ -418,12 +418,90 @@ test('5. 双权重解耦 (intrinsic_weight) + FSRS <lookup/> 解冻回弹 + epis
     tracked.forEach((line, i) => seedEpisode(correctionScope, uid, line, t0 + days[i] * DAY));
     mem.recordEvent({ scope: correctionScope, userId: uid, text: '别再这么叫我', ts: t0 + 8 * DAY, habitEvidence: true });
 
+    const dm = 'private:9001';
+    const examples = ['收工咯', '到家咯', '开饭咯'].map((line, i) =>
+      seedEpisode(dm, uid, line, t0 + days[i] * DAY, { summary: ['工作结束后告诉我已经收工咯', '晚上报平安说自己到家咯', '午餐准备好后喊大家开饭咯'][i] }));
     const s1 = mem.runSleepConsolidation({ nowMs: t0 + 25 * DAY });
-    assert.equal(s1.habitsRolledUp, 1, 'only verified distinct days within the exact same owner/scope count');
+    assert.equal(s1.habitsRolledUp, 2, 'one topic and one ending in separate conversations');
+    const inspect = (query, scope = dm) => mem.explainRecall({ scope, query, speakerId: uid, nowMs: t0 + 25 * DAY })
+      .rejected.find(r => r.content.includes('短句末尾使用'));
+    const match = inspect('放假咯');
+    assert.equal(mem.setTopicApproval(match.id, true), false);
+    const phrase = { userId: uid, plain: '放假咯', time: t0 + 25 * DAY + 1 };
+    const hint = () => mem.privateInteractionHint(dm, phrase, phrase.time);
+    assert.equal(mem.reviewPrivateHabit(match.id, 'allow_ending'), true);
+    assert.equal(hint(), '', 'an unverified quote cannot trigger familiarity');
+    mem.recordEvent({ scope: dm, userId: uid, text: phrase.plain, ts: phrase.time, habitEvidence: true });
+    assert.match(hint(), /「咯」/);
+    assert.equal(mem.privateInteractionHint(group, phrase, phrase.time), '');
+    assert.equal(mem.privateInteractionHint(dm, phrase, phrase.time + DAY), '');
+    assert.equal(mem.approvedPrivateTopic(dm), '');
+    assert.equal(mem.reviewPrivateHabit(match.id, 'revoke_ending'), true);
+    assert.equal(hint(), '');
+    assert.equal(match.reasonCode, 'habit_review_match');
+    assert.ok(match.reason.includes('#' + examples[2].id));
+    assert.equal(inspect('今天聊别的').reasonCode, 'habit_review_unrelated');
+    assert.equal(inspect('放假咯', group), undefined);
+    mem.recordEvent({ scope: dm, userId: uid, text: '别再用咯', ts: t0 + 26 * DAY, habitEvidence: true });
+    assert.equal(inspect('放假咯').reasonCode, 'archived');
     assert.ok(s1.decayedFacts >= 1);
     const det = mem.getGroupDetail(group);
     const habitRow = det.facts.find((f) => f.kind === 'habit');
     assert.ok(habitRow, 'eligible candidate is visible for manual review');
+    assert.equal(mem.setTopicApproval(habitRow.id, true), false);
+    const personal = 'private:9022';
+    const sourceIds = tracked.map((line, i) => seedEpisode(personal, '9022', line, t0 + days[i] * DAY).id);
+    ['周末去公园练习夜景摄影', '昨天买了夜景摄影的入门教材', '这次夜景摄影终于拍到了月亮']
+      .forEach((line, i) => seedEpisode(personal, '9022', line, t0 + days[i] * DAY + 1000));
+    mem.runSleepConsolidation({ nowMs: t0 + 25 * DAY });
+    const interest = mem.explainRecall({ scope: personal, query: '江边夜跑', nowMs: t0 + 25 * DAY })
+      .rejected.find(r => r.reasonCode === 'habit_review_match');
+    assert.ok(interest);
+    assert.equal(mem.approvedPrivateTopic(personal), '');
+    assert.equal(mem.setTopicApproval(interest.id, true), true);
+    const theme = mem.approvedPrivateTopic(personal);
+    assert.ok(theme && '江边夜跑'.includes(theme));
+    const second = mem.explainRecall({ scope: personal, query: '夜景摄影', nowMs: t0 + 25 * DAY })
+      .rejected.find(r => r.reasonCode === 'habit_review_match');
+    const sent = t0 + 25 * DAY;
+    const later = sent + 2 * 3600_000;
+    assert.equal(mem.recordTopicSent(personal, theme, sent), true);
+    assert.equal(mem.approvedPrivateTopic(personal, later - 1), '');
+    assert.equal(mem.approvedPrivateTopic(personal, later), theme);
+    const tone = time => mem.privateInteractionHint(personal, { userId: '9022', time, plain: '在吗' }, time);
+    assert.match(tone(sent + 3600000), /放缓/);
+    assert.equal(tone(later + 1), '');
+    assert.ok(mem.setTopicApproval(second.id, true, sent));
+    const other = mem.approvedPrivateTopic(personal, later);
+    assert.ok(other && other !== theme);
+    const reply = { scope: personal, userId: '9022', text: '今天也去江边夜跑', habitEvidence: true };
+    mem.recordEvent({ ...reply, isSelf: true, ts: sent + 1 });
+    mem.recordEvent({ ...reply, scope: 'wechat:private:9022', ts: sent + 2 });
+    mem.recordEvent({ ...reply, text: '我不喜欢江边夜跑', ts: sent + 3 });
+    assert.equal(mem.approvedPrivateTopic(personal, later), other);
+    mem.recordEvent({ ...reply, ts: sent + 4 });
+    assert.match(tone(sent + 5), /轻快/);
+    assert.equal(mem.approvedPrivateTopic(personal, later - 1), other);
+    assert.equal(mem.approvedPrivateTopic(personal, later), theme);
+    assert.equal(mem.approvedPrivateTopic(personal, sent + 8 * DAY), other);
+    assert.equal(mem.reviewPrivateHabit(interest.id, 'reset_feedback'), true);
+    assert.equal(tone(sent + 6), '');
+    assert.ok(mem.approvedPrivateTopic(personal, sent + 7));
+    mem.recordEvent({ ...reply, text: '以后别提夜景摄影了', ts: sent + 5 });
+    assert.equal(mem.setTopicApproval(second.id, true), false);
+    assert.equal(mem.approvedPrivateTopic('wechat:private:9022'), '');
+    assert.equal(mem.approvedPrivateTopic(dm), '');
+    assert.equal(mem.setTopicApproval(interest.id, false), true);
+    assert.equal(mem.approvedPrivateTopic(personal), '');
+    mem.setTopicApproval(interest.id, true);
+    mem.archiveFact(sourceIds[0]);
+    assert.equal(mem.approvedPrivateTopic(personal), '');
+    mem.restoreFact(sourceIds[0]);
+    mem.recordEvent({ scope: personal, userId: '9022', text: '别再提江边夜跑', ts: t0 + 26 * DAY, habitEvidence: true });
+    assert.equal(mem.approvedPrivateTopic(personal), '');
+    assert.equal(mem.restoreFact(interest.id), true);
+    assert.equal(mem.setTopicApproval(interest.id, true), false);
+    assert.equal(mem.approvedPrivateTopic(personal), '');
     assert.equal(habitRow.no_inject, 1);
     assert.deepEqual(mem.updateFact({ id: habitRow.id, kind: 'fact', category: '其他', factKey: 'manual', noInject: false }),
       { ok: false, reason: 'habit_candidate_read_only' });

@@ -17,6 +17,8 @@ import {
   computeMoodCongruentBoost,
 } from '../cat-memory-v20.js';
 
+import { shortHabitEnding } from './sleep-consolidation.js';
+
 export function createRecallExplainerMethod({
   db,
   isClosed,
@@ -218,6 +220,18 @@ export function createRecallExplainerMethod({
           reasonCode = 'archived';
           reason = '已归档停用';
         }
+      } else if (row.kind === 'habit' && row.category === '候选习惯') {
+        const ending = /短句末尾使用「([^」]+)」/.exec(row.content)?.[1];
+        const theme = /提到「([^」]+)」/.exec(row.content)?.[1];
+        const matched = ending ? shortHabitEnding(q) === ending : theme && q.toLowerCase().includes(theme.toLowerCase());
+        const sources = db.prepareCached(`SELECT id, event_date FROM memory_facts
+          WHERE rolled_into = ? AND scope = ? AND owner_uid = ? AND visibility = ?
+            AND kind = 'episodic' AND archived = 0 AND no_inject = 0
+          ORDER BY event_date DESC, id DESC LIMIT 2`).all(row.id, sc, cleanSpeaker, row.visibility);
+        reasonCode = matched ? 'habit_review_match' : 'habit_review_unrelated';
+        reason = (matched ? '当前表达匹配' : '当前表达无关') + (row.ending_approved ? '，已允许同私聊句尾联想。'
+          : row.topic_approved ? '，已允许私聊主动话题。' : '，候选习惯仅供核对，不自动注入。')
+          + sources.map(s => ` #${s.id}（${s.event_date}）`).join('');
       } else if (Number(row.no_inject) === 1) {
         reasonCode = 'no_inject_card';
         reason = '📌 永久不自动注入卡（仅猫猫主动 <lookup> 时调阅）';
@@ -262,7 +276,8 @@ export function createRecallExplainerMethod({
     }
 
     selected.sort((a, b) => actualSelected.findIndex((x) => x.id === a.id) - actualSelected.findIndex((x) => x.id === b.id));
-    rejected.sort((a, b) => (b.evidenceC - a.evidenceC) || (Number(a.archived) - Number(b.archived)) || (b.importance - a.importance));
+    rejected.sort((a, b) => Number(b.reasonCode === 'habit_review_match') - Number(a.reasonCode === 'habit_review_match')
+      || (b.evidenceC - a.evidenceC) || (Number(a.archived) - Number(b.archived)) || (b.importance - a.importance));
 
     return {
       ok: true,

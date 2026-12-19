@@ -24,6 +24,7 @@ import {
   deriveOwnerSleepWindow,
   normalizeOwnerProactiveSchedule,
   normalizeOwnerProactiveState,
+  stagePrivateTopic,
 } from '../src/owner-proactive.js';
 import { createOwnerProactiveScheduler } from '../src/bridge/owner-proactive-scheduler.js';
 
@@ -315,7 +316,9 @@ test('Batch B-2: 按事件分类驱动的主人主动关怀 (6 类情境识别 +
   // 6) 调度器端到端状态机：晚安休眠 -> 早安回复触发起床迷糊过渡 -> 仅真实发出时记入事件分类历史
   const st = { unread: [], recentMessages: [], ownerProactive: normalizeOwnerProactiveState() };
   const convs = new Map([[ownerKey, st]]);
+  const sentTopics = [];
   const engine = createOwnerProactiveScheduler({
+    sqliteMemory: { recordTopicSent: (key, theme) => sentTopics.push([key, theme]) },
     rootDir: os.tmpdir(),
     cfg: {
       ownerQQ: '10001',
@@ -370,6 +373,13 @@ test('Batch B-2: 按事件分类驱动的主人主动关怀 (6 类情境识别 +
     assert.equal(st.ownerProactive.lastProactiveCategory, 'life_share');
     assert.equal(st.ownerProactive.recentProactiveEvents.length, 1);
     assert.equal(st.ownerProactive.recentProactiveEvents[0].category, 'life_share');
+    for (const text of ['今天好晴朗', '最近还去夜跑吗？', '夜跑']) {
+      st.ownerProactive.pendingProactiveTurn = true;
+      st.ownerProactive.pendingProactiveCategory = 'memory_echo';
+      if (text !== '夜跑') stagePrivateTopic(st, ownerKey, '夜跑', Date.now());
+      engine.onOwnerPrivateSentV2(ownerKey, st, [text]);
+    }
+    assert.deepEqual(sentTopics, [[ownerKey, '夜跑']]);
   } finally {
     engine.clearOwnerAlarmTimers(st);
     if (st.proactiveTimer) clearTimeout(st.proactiveTimer);

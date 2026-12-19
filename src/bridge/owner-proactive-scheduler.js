@@ -23,6 +23,7 @@ import {
   computeNextNonSleepStartAt,
   containsGoodnightKeyword,
   validateOwnerScheduleCoverage,
+  takePrivateTopic,
 } from '../owner-proactive.js';
 import {
   claimNextOutboxThought,
@@ -761,6 +762,7 @@ export function createOwnerProactiveScheduler({
     const now = Date.now();
     op.lastChatTime = now;
     const joined = (Array.isArray(sentList) ? sentList : []).map((x) => String(x ?? '')).join('\n');
+    const sentTopic = takePrivateTopic(st, key, joined, now);
 
     const hasSleepTag = /\[sleep\]/i.test(joined);
     const aiSaidGoodnight = containsGoodnightKeyword(joined, sched.goodnightKeywords);
@@ -777,6 +779,10 @@ export function createOwnerProactiveScheduler({
       op.unansweredProactiveCount += 1;
       const tierLabel = op.pendingProactiveTierLabel || '当前档位';
       const evtCat = String(op.pendingProactiveCategory || '').trim();
+      if (sentTopic && evtCat === 'memory_echo' && cfg.socialV2?.memoryV2?.enabled !== false) {
+        try { sqliteMemory?.recordTopicSent?.(key, sentTopic, now); }
+        catch { log('[ownerProactive] 话题反馈记录失败'); }
+      }
       const evtLabel = String(op.pendingProactiveEventLabel || '').trim();
       op.pendingProactiveTierLabel = '';
       op.pendingProactiveCategory = '';

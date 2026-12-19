@@ -634,7 +634,12 @@ export function createWakePromptAndScheduler(deps) {
       dietMeta.sqliteSkipped = sqliteSkipped;
       dietMeta.sharedSkipped = sharedSkipped;
     }
-    const effSqliteMemLine = sqliteSkipped ? '' : sqliteMemLine;
+    const interactionHint = !providerActive && cfg.socialV2?.memoryV2?.enabled !== false
+      && lastIncomingMsg && scopedSt.unread?.some(m => m.seq === lastIncomingMsg.seq && !m.isSelf)
+      && !['proactiveCheck', 'ownerEventAlarm', 'ownerMorningAlarm', 'timeout', 'replyCheck'].includes(reason)
+      ? sqliteMemory.privateInteractionHint?.(key, lastIncomingMsg) : '';
+    const effSqliteMemLine = (sqliteSkipped ? '' : sqliteMemLine)
+      + (interactionHint ? `【本次相处提示】${interactionHint}\n\n` : '');
     const effSharedMemLine = sharedSkipped ? '' : sharedMemLine;
     const loreText = !providerActive && lorebookManager
       ? (specBundle && typeof specBundle.loreText === 'string'
@@ -1037,6 +1042,7 @@ export function createWakePromptAndScheduler(deps) {
         companionState: providerActive ? null : companionState,
         agyDailySchedule: providerActive ? null : agyDailySchedule,
         sqliteMemory: providerActive ? null : sqliteMemory,
+        allowApprovedTopics: !providerActive && cfg.socialV2?.memoryV2?.enabled !== false,
         sqliteMemText,
         sharedMemLine,
         ownerCircContext,

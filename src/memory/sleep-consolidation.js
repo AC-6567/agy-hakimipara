@@ -39,7 +39,10 @@ import {
   summarizeActiveTimeSlot,
 } from './text-and-member-heuristics.js';
 
-export const HABIT_CORRECTION_CUE = /(?:别再|不要再|不许再|别这么|不要这么)/u;
+export const HABIT_CORRECTION_CUE = /(?:别再|不要再|不许再|别这么|不要这么|别提|不要提|别聊|不要聊)/u;
+export function shortHabitEnding(text) {
+  return /^\p{Script=Han}{2,6}([咯喽啦哒])[！!。~～]*$/u.exec(String(text ?? '').trim())?.[1] || '';
+}
 export function blocksHabitCandidate(text, theme) {
   const value = String(text || '');
   return HABIT_CORRECTION_CUE.test(value) && (
@@ -171,7 +174,8 @@ export function createSleepConsolidationMethods({
         const findCorrections = db.prepareCached(`
           SELECT text FROM raw_events
           WHERE scope = ? AND user_id = ? AND is_self = 0 AND habit_evidence = 1 AND created_at <= ?
-            AND (text LIKE '%别再%' OR text LIKE '%不要再%' OR text LIKE '%不许再%' OR text LIKE '%别这么%' OR text LIKE '%不要这么%')
+            AND (text LIKE '%别再%' OR text LIKE '%不要再%' OR text LIKE '%不许再%' OR text LIKE '%别这么%' OR text LIKE '%不要这么%'
+              OR text LIKE '%别提%' OR text LIKE '%不要提%' OR text LIKE '%别聊%' OR text LIKE '%不要聊%')
           ORDER BY id DESC LIMIT 201
         `);
         const existingCandidate = db.prepareCached(`
@@ -210,6 +214,8 @@ export function createSleepConsolidationMethods({
           for (const row of rows) {
             const toks = [...new Set(tokenizeMultilingual(row.ep.content)
               .filter((t) => isCleanTagToken(t) && t.length >= 2 && row.quote.toLowerCase().includes(t.toLowerCase())))];
+            const ending = shortHabitEnding(row.quote);
+            if (ending) toks.push(ending);
             for (const tk of toks) {
               if (!tokenToRows.has(tk)) tokenToRows.set(tk, []);
               tokenToRows.get(tk).push(row);
@@ -230,12 +236,14 @@ export function createSleepConsolidationMethods({
               evidence.push(row);
             }
             if (evidence.length < 3) continue;
+            const isEnding = theme.length === 1;
+            if (isEnding && new Set(evidence.map(r => r.quote.replace(/[！!。~～]+$/u, '').slice(0, -1))).size < 3) continue;
             const key = `habit-candidate.${createHash('sha256').update(theme.toLowerCase()).digest('hex').slice(0, 24)}`;
             // Existing/archive entries act as a dismissal marker. Keep source
             // episodes available for ordinary recall rather than hiding them.
             if (existingCandidate.get(first.scope, first.owner_uid, first.visibility, key)) continue;
             const dates = [...uniqueDays].sort();
-            const habitContent = `候选习惯：该会话本人在 ${dates.length} 个不同日期提到「${theme}」（${dates[0]} 至 ${dates.at(-1)}），待核对。`.slice(0, 180);
+            const habitContent = `候选习惯：该会话本人在 ${dates.length} 个不同日期${isEnding ? '短句末尾使用' : '提到'}「${theme}」（${dates[0]} 至 ${dates.at(-1)}），待核对。`.slice(0, 180);
             const habitHooks = buildFactHooks(habitContent);
             const insHabit = stmtInsertFact.run(
               first.scope, 'habit', '候选习惯', key, '', first.owner_uid, first.visibility, 1, 0,
