@@ -545,7 +545,8 @@ try {
       'plugin.json 必须在 node_modules 安装完成后最后写入',
     );
   } finally {
-    fs.rmSync(tmpPluginsRoot, { recursive: true, force: true });
+    // Windows 上 npm 退出后，临时安装目录可能仍被短暂占用。
+    fs.rmSync(tmpPluginsRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 200 });
   }
 }
 
