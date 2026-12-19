@@ -391,7 +391,8 @@ test('谁是卧底完整 0-Token 状态机：私聊发词/查词、轮流发言�
     assert.equal(deal.handled, true);
     assert.equal(Array.isArray(deal.privateReplies), true);
     assert.equal(deal.privateReplies.length, 4);
-    const blankCount = deal.privateReplies.filter((p) => p.text.includes('【白板】')).length;
+    // “黑板 / 白板”也是合法底词，只有抽到白板身份的玩家没有底词。
+    const blankCount = deal.privateReplies.filter((p) => p.text.includes('抽到了【白板】')).length;
     assert.equal(blankCount, 1);
 
     // 3. 私聊 .查词 0-Token 兜底（防止临时会话未收到群私发）
