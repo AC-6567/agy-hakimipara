@@ -247,6 +247,8 @@ export function initSqliteMemorySchema(db, log = () => {}) {
     ['rolled_into', 'INTEGER NOT NULL DEFAULT 0'],
     ['topic_approved', 'INTEGER NOT NULL DEFAULT 0'],
     ['topic_blocked', 'INTEGER NOT NULL DEFAULT 0'],
+    ['topic_sent_at', 'INTEGER NOT NULL DEFAULT 0'],
+    ['topic_echo_at', 'INTEGER NOT NULL DEFAULT 0'],
   ]);
 
   try {

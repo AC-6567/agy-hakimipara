@@ -932,3 +932,18 @@ ${historyBlock}
 ${kindGuide}
 请调用 qq_send_message(${keyArgHint}...) 发送给主人（带 throughSeq 收尾）；如果从记录里发现主人其实已经完成或取消了这件事，请调用 qq_owner_proactive_control(${keyArgHint}action="cancel_alarm", alarmId="${alarm.id}") 并 qq_mark_read(${cleanKey ? `key="${cleanKey}"` : ''}) 结束。`;
 }
+
+// Per-conversation, never serialized into shared QQ/WeChat owner state.
+const pending = new WeakMap();
+
+export function stagePrivateTopic(st, key, theme, now) {
+  pending.delete(st);
+  if (theme) pending.set(st, { key, theme, now });
+}
+
+export function takePrivateTopic(st, key, sent, now) {
+  const item = pending.get(st);
+  pending.delete(st);
+  if (!item || item.key !== key || now < item.now || now - item.now > 10 * 60_000) return '';
+  return sent.toLowerCase().includes(item.theme.toLowerCase()) ? item.theme : '';
+}

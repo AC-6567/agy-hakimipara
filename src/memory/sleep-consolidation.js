@@ -39,7 +39,7 @@ import {
   summarizeActiveTimeSlot,
 } from './text-and-member-heuristics.js';
 
-export const HABIT_CORRECTION_CUE = /(?:别再|不要再|不许再|别这么|不要这么)/u;
+export const HABIT_CORRECTION_CUE = /(?:别再|不要再|不许再|别这么|不要这么|别提|不要提|别聊|不要聊)/u;
 export function shortHabitEnding(text) {
   return /^\p{Script=Han}{2,6}([咯喽啦哒])[！!。~～]*$/u.exec(String(text ?? '').trim())?.[1] || '';
 }
@@ -174,7 +174,8 @@ export function createSleepConsolidationMethods({
         const findCorrections = db.prepareCached(`
           SELECT text FROM raw_events
           WHERE scope = ? AND user_id = ? AND is_self = 0 AND habit_evidence = 1 AND created_at <= ?
-            AND (text LIKE '%别再%' OR text LIKE '%不要再%' OR text LIKE '%不许再%' OR text LIKE '%别这么%' OR text LIKE '%不要这么%')
+            AND (text LIKE '%别再%' OR text LIKE '%不要再%' OR text LIKE '%不许再%' OR text LIKE '%别这么%' OR text LIKE '%不要这么%'
+              OR text LIKE '%别提%' OR text LIKE '%不要提%' OR text LIKE '%别聊%' OR text LIKE '%不要聊%')
           ORDER BY id DESC LIMIT 201
         `);
         const existingCandidate = db.prepareCached(`

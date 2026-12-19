@@ -963,6 +963,18 @@ export function createSqliteMemoryEngine({
           }
         }
       }
+      if (directEvidence && pm && uid === pm[1] && !HABIT_CORRECTION_CUE.test(cleanText)
+        && !/[「」『』“”"`]|转发|引用|不想|别提|不喜欢|讨厌|不要|没兴趣/u.test(cleanText)) {
+        const recent = db.prepareCached(`SELECT * FROM memory_facts WHERE scope = ? AND owner_uid = ?
+          AND archived = 0 AND topic_approved = 1 AND topic_sent_at > ? AND topic_sent_at < ?
+          AND topic_echo_at < topic_sent_at ORDER BY topic_sent_at DESC LIMIT 1`)
+          .get(sc, uid, now - 2 * 3600_000, now);
+        const theme = privateTopic(recent);
+        if (theme && cleanText.toLowerCase().includes(theme.toLowerCase())) {
+          db.prepareCached('UPDATE memory_facts SET topic_echo_at = ? WHERE id = ?').run(now, recent.id);
+          writeAudit('topic_echo', 'fact', sc, String(recent.id), '本人在两小时内再次提到主题词，短期排序提高', now);
+        }
+      }
       if (isSelf) {
         applyRoleBondTagsForSession(sc, cleanText, { userId: uid, nowMs: now });
         recordSelfFactsFromReply(cleanText, { scope: 'global', nowMs: now });
@@ -1440,17 +1452,32 @@ export function createSqliteMemoryEngine({
     if (closed || !Number.isSafeInteger(id) || id <= 0 || typeof enabled !== 'boolean') return false;
     const row = db.prepareCached('SELECT * FROM memory_facts WHERE id = ?').get(id);
     if (!privateTopic(row)) return false;
-    db.prepareCached('UPDATE memory_facts SET topic_approved = ?, updated_at = ? WHERE id = ?')
+    if (row.topic_approved === Number(enabled)) return true;
+    db.prepareCached('UPDATE memory_facts SET topic_approved = ?, updated_at = ?, topic_sent_at = 0, topic_echo_at = 0 WHERE id = ?')
       .run(Number(enabled), nowMs, id);
     writeAudit(enabled ? 'topic_approve' : 'topic_revoke', 'fact', row.scope, String(id),
       enabled ? '允许本私聊主动搭话使用主题词' : '撤销主动话题', nowMs);
     return true;
   }
 
-  function approvedPrivateTopic(scope) {
+  function recordTopicSent(scope, theme, nowMs = Date.now()) {
+    if (closed || !theme || !scope) return false;
+    const row = db.prepareCached(`SELECT * FROM memory_facts WHERE scope = ? AND archived = 0
+      AND topic_approved = 1 AND content LIKE ? LIMIT 1`).get(scope, '%提到「' + theme + '」%');
+    if (privateTopic(row) !== theme) return false;
+    db.prepareCached('UPDATE memory_facts SET topic_sent_at = ? WHERE id = ?').run(nowMs, row.id);
+    writeAudit('topic_sent', 'fact', scope, String(row.id), '主动消息包含核准主题词，暂缓重复提起', nowMs);
+    return true;
+  }
+
+  function approvedPrivateTopic(scope, nowMs = Date.now()) {
     if (closed || !scope) return '';
     const rows = db.prepareCached(`SELECT * FROM memory_facts WHERE scope = ? AND archived = 0
-      AND topic_approved = 1 ORDER BY updated_at DESC, id DESC LIMIT 12`).all(scope);
+      AND topic_approved = 1 AND topic_blocked = 0
+      AND (topic_sent_at = 0 OR topic_sent_at <= ?)
+      ORDER BY CASE WHEN topic_echo_at > topic_sent_at AND topic_echo_at BETWEEN ? AND ? THEN 1 ELSE 0 END DESC,
+        topic_sent_at ASC, updated_at DESC, id DESC LIMIT 12`)
+      .all(scope, nowMs - 2 * 3600_000, nowMs - 7 * 86400_000, nowMs);
     for (const row of rows) {
       const theme = privateTopic(row);
       if (!theme) continue;
@@ -3267,6 +3294,7 @@ export function createSqliteMemoryEngine({
     pickDormantFact,
     clearRecentInjections,
     approvedPrivateTopic,
+    recordTopicSent,
     setTopicApproval,
     addFact,
     updateFact,

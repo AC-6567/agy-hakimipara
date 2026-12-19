@@ -1333,6 +1333,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
       if (target && rowEl && rowEl.parentElement) {
         if (info.action === 'topic') {
           target.topic_approved = Number(info.enabled);
+          target.topic_sent_at = target.topic_echo_at = 0;
         } else if (info.action === 'noinject') {
           target.noInject = Boolean(info.noInject);
           target.no_inject = info.noInject ? 1 : 0;

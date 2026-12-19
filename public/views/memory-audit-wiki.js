@@ -96,6 +96,14 @@ function renderFactRowHtml(f, { allowArchive = true } = {}) {
   const reviewOnly = (f.kind === 'habit' && f.category === '候选习惯') || String(f.fact_key || '').startsWith('habit-candidate.');
   const kindPill = `<span class="mem-kind-pill${isEpisodic ? ' is-episodic' : ''}">${isEpisodic ? '短期事件' : '长期特征'}</span>`;
   const canApprove = reviewOnly && !f.topic_blocked && f.visibility === 'dm' && /提到「[\p{L}\p{N}]{2,16}」/u.test(f.content);
+  const sentAt = Number(f.topic_sent_at);
+  const echoAt = Number(f.topic_echo_at);
+  const topicHistory = f.topic_approved && sentAt > 0 ? [
+    '上次提起 ' + formatMemTime(sentAt),
+    echoAt > sentAt ? '本人再次提到 ' + formatMemTime(echoAt) : '尚无同词回应',
+    Date.now() < sentAt + 2 * 3600_000 ? '两小时内暂缓重复'
+      : echoAt > sentAt && Date.now() - echoAt < 7 * 86400_000 ? '七天内优先考虑' : '常规排序',
+  ].join(' · ') : '';
   const noInjectPill = reviewOnly ? `<span class="mem-kind-pill">${f.topic_blocked ? '用户已纠正' : f.topic_approved ? '已允许本私聊话题' : '仅审阅'}</span>` : isNoInject
     ? '<span class="mem-kind-pill apple-badge-indigo" title="永久保留、永不自动清理，且绝不自动注入对话上下文（0 Token）">📌 永久不注入</span>'
     : '';
@@ -104,6 +112,7 @@ function renderFactRowHtml(f, { allowArchive = true } = {}) {
       <div style="flex:1;min-width:0">
         <div><span class="mem-cat-pill">${esc(f.category || '其他')}</span>${kindPill}${noInjectPill}${f.visibility === 'dm' ? '<span class="mem-remark-badge">私聊</span> ' : ''}${esc(f.content)}</div>
         ${f.quote ? `<details class="meta"><summary>查看来源原话</summary>${esc(f.quote)}</details>` : ''}
+        ${topicHistory ? `<div class="meta">${esc(topicHistory)}</div>` : ''}
         <div class="meta">★${f.importance || 3} · 印证 ×${f.hits || 1}${f.fact_key ? ` · 键:${esc(f.fact_key)}` : ''}${f.event_date ? ` · 日期:${esc(f.event_date)}` : ''} · 更新 ${formatMemTime(f.updated_at)}</div>
       </div>
       <div class="row" style="gap:4px;flex-shrink:0">

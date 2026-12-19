@@ -440,6 +440,8 @@ test('5. 双权重解耦 (intrinsic_weight) + FSRS <lookup/> 解冻回弹 + epis
     assert.equal(mem.setTopicApproval(habitRow.id, true), false);
     const personal = 'private:9022';
     const sourceIds = tracked.map((line, i) => seedEpisode(personal, '9022', line, t0 + days[i] * DAY).id);
+    ['周末去公园练习夜景摄影', '昨天买了夜景摄影的入门教材', '这次夜景摄影终于拍到了月亮']
+      .forEach((line, i) => seedEpisode(personal, '9022', line, t0 + days[i] * DAY + 1000));
     mem.runSleepConsolidation({ nowMs: t0 + 25 * DAY });
     const interest = mem.explainRecall({ scope: personal, query: '江边夜跑', nowMs: t0 + 25 * DAY })
       .rejected.find(r => r.reasonCode === 'habit_review_match');
@@ -448,6 +450,27 @@ test('5. 双权重解耦 (intrinsic_weight) + FSRS <lookup/> 解冻回弹 + epis
     assert.equal(mem.setTopicApproval(interest.id, true), true);
     const theme = mem.approvedPrivateTopic(personal);
     assert.ok(theme && '江边夜跑'.includes(theme));
+    const second = mem.explainRecall({ scope: personal, query: '夜景摄影', nowMs: t0 + 25 * DAY })
+      .rejected.find(r => r.reasonCode === 'habit_review_match');
+    const sent = t0 + 25 * DAY;
+    const later = sent + 2 * 3600_000;
+    assert.equal(mem.recordTopicSent(personal, theme, sent), true);
+    assert.equal(mem.approvedPrivateTopic(personal, later - 1), '');
+    assert.equal(mem.approvedPrivateTopic(personal, later), theme);
+    assert.ok(mem.setTopicApproval(second.id, true, sent));
+    const other = mem.approvedPrivateTopic(personal, later);
+    assert.ok(other && other !== theme);
+    const reply = { scope: personal, userId: '9022', text: '今天也去江边夜跑', habitEvidence: true };
+    mem.recordEvent({ ...reply, isSelf: true, ts: sent + 1 });
+    mem.recordEvent({ ...reply, scope: 'wechat:private:9022', ts: sent + 2 });
+    mem.recordEvent({ ...reply, text: '我不喜欢江边夜跑', ts: sent + 3 });
+    assert.equal(mem.approvedPrivateTopic(personal, later), other);
+    mem.recordEvent({ ...reply, ts: sent + 4 });
+    assert.equal(mem.approvedPrivateTopic(personal, later - 1), other);
+    assert.equal(mem.approvedPrivateTopic(personal, later), theme);
+    assert.equal(mem.approvedPrivateTopic(personal, sent + 8 * DAY), other);
+    mem.recordEvent({ ...reply, text: '以后别提夜景摄影了', ts: sent + 5 });
+    assert.equal(mem.setTopicApproval(second.id, true), false);
     assert.equal(mem.approvedPrivateTopic('wechat:private:9022'), '');
     assert.equal(mem.approvedPrivateTopic(dm), '');
     assert.equal(mem.setTopicApproval(interest.id, false), true);
