@@ -120,7 +120,7 @@ export function createCompanionAndSlowRuntime({
       const safeText = sanitizeUntrustedText(payload.text);
       const promptBody = [
         `【外部通用桥接通道消息】频道=${payload.channelId}${payload.threadId ? ` 话题=${payload.threadId}` : ''} (${payload.isGroup ? '群聊/公共场景' : '私聊场景'})`,
-        `${safeSender}：${safeText}`,
+        payload.proactive ? '现在没有新消息。仅在有自然的未完话题时主动说一句，否则输出 [SILENT]。不要追问或催促。' : `${safeSender}：${safeText}`,
         '请直接输出你想回复的纯文本内容（自然简短，禁止使用 Markdown 代码块或列表格式，不要调用任何 QQ 发送工具；如果认为不需要回复请只输出 [SILENT]）。',
       ].join('\n');
 

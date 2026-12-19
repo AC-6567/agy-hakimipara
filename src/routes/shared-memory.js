@@ -1,7 +1,7 @@
 /**
  * 跨端共享记忆账本与通用标准桥接管理路由模块 (src/routes/shared-memory.js)
  */
-import { settings, probe } from '../chat-bots.js';
+import { settings, probe, botRates } from '../chat-bots.js';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -252,8 +252,27 @@ export function createSharedMemoryAndGenericRoutes(ctx) {
         return true;
       }
       const history = url.pathname.match(/^\/api\/generic\/admin\/(discord|telegram)\/history$/);
-      if (history && req.method === 'GET') {
-        sendJson({ ok: true, rows: genericAdapter.bots.history(history[1]) });
+      if (history && ['GET', 'POST'].includes(req.method)) {
+        const key = history[1];
+        const file = path.join(ROOT, 'state', key + '-bot.json');
+        const body = req.method === 'POST' ? await readBody() : null;
+        const config = settings(key, fs.existsSync(file) ? readConfigObject(file) : {});
+        const rows = genericAdapter.bots.history(key);
+        if (body) {
+          const { scope, rate } = body;
+          if (!rows.some(r => scope === r.sessionKey || scope === r.sessionKey + '/' + r.user)) {
+            sendJson({ ok: false, error: '会话已失效，请刷新' }, 400);
+            return true;
+          }
+          if (rate === null) delete config.rates[scope];
+          else {
+            try { Object.assign(config.rates, botRates({ [scope]: rate })); }
+            catch { sendJson({ ok: false, error: '频率参数无效' }, 400); return true; }
+          }
+          atomicWriteJson(file, config);
+          genericAdapter.bots.setRates(key, config.rates);
+        }
+        sendJson({ ok: true, rows, rates: config.rates });
         return true;
       }
       const botRoute = url.pathname.match(/^\/api\/generic\/admin\/(discord|telegram)(\/test)?$/);

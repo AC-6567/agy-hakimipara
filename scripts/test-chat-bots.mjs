@@ -63,12 +63,15 @@ test('independent sessions, scoped access, deduplication and cancellation', asyn
 test('admin API persists settings without returning tokens and rejects agent access', async t => {
   const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-bots-'));
   t.after(() => fs.rmSync(ROOT, { recursive: true, force: true }));
-  const bots = { apply() {}, status: () => 'test' };
+  const scope = 'ext:bot~telegram:9:group:-1';
+  let liveRates;
+  const bots = { apply() {}, status: () => 'test', history: () => [{ sessionKey:scope, user:'3' }],
+    setRates: (_, rates) => { liveRates = rates; } };
   const route = createSharedMemoryAndGenericRoutes({ ROOT, getCfg: () => ({}), atomicWriteJson,
     readConfigObject, genericAdapter: { bots } });
-  async function request(method, headers = {}, body = tg) {
+  async function request(method, headers = {}, body = tg, suffix = '') {
     let result;
-    await route({ method, headers }, null, new URL('http://localhost/api/generic/admin/telegram'),
+    await route({ method, headers }, null, new URL('http://localhost/api/generic/admin/telegram' + suffix),
       { readBody: async () => body, sendJson: r => { result = r; } });
     assert.ok(!JSON.stringify(result).includes(token));
     return result;
@@ -76,6 +79,13 @@ test('admin API persists settings without returning tokens and rejects agent acc
   assert.equal((await request('POST', { 'x-agent-token': 'x' })).ok, false);
   assert.equal((await request('POST')).config.hasToken, true);
   assert.equal((await request('GET')).config.enabled, true);
+  const rate = { daily:2, passive:50 };
+  const save = (scope, rate) => request('POST', {}, { scope, rate }, '/history');
+  assert.equal((await save(scope+'/8', rate)).ok, false);
+  assert.equal((await save(scope+'/3', rate)).ok, true);
+  assert.deepEqual(liveRates[scope+'/3'], rate);
+  assert.deepEqual((await request('POST', {}, { ...tg, token:'' })).config.rates, liveRates);
+  assert.deepEqual((await save(scope+'/3', null)).rates, {});
   assert.equal((await request('POST', {}, { clearToken: true })).config.hasToken, false);
 });
 
@@ -185,20 +195,63 @@ test('console shows the matching preview on the left and reply trace on the righ
   const source = fs.readFileSync(new URL('../public/views/onboarding.js', import.meta.url), 'utf8');
   const rows = [1, 2].map(n => ({ sessionKey: 'ext:bot~discord:1:dm:' + n, sender: 'user' + n,
     time: 0, text: '<img>', prediction: 'preview' + n, answer: 'answer' + n, thinking: 'think' + n }));
-  const select = { replaceChildren() {}, add(o) { this.value ||= o.value; } };
-  const log = { items: [], set textContent(_) { this.items = []; }, append(d) { this.items.push(d); } };
-  const panel = { querySelector: k => k === 'select' ? select : log };
-  const document = { createTextNode: text => text, createElement: () => ({
-    style: {}, append(summary, detail) { Object.assign(this, { summary, detail }); },
-  }) };
-  const context = { panel, document, Option: function (_, value) { this.value = value; }, api: async () => ({ rows }) };
+  const elements = new Map();
+  class Element {
+    children = []; dataset = {}; style = {}; value = '';
+    append(child) { this.children.push(child); }
+    replaceChildren() { this.children = []; }
+    setAttribute(key, value) { this[key] = value; }
+    querySelector(key) {
+      if (key === '.bc-pop') return null;
+      if (!elements.has(key)) elements.set(key, new Element());
+      return elements.get(key);
+    }
+  }
+  const panel = new Element();
+  const context = { panel, document: { createElement: () => new Element() }, api: async () => ({ ok:true, rows, rates:{} }) };
   await vm.runInNewContext(source.slice(source.indexOf('async function renderBotHistory')) + '\nrenderBotHistory(panel,"")', context);
-  assert.equal(log.items.length, 2);
-  assert.match(log.items[0].detail, /preview2/);
-  assert.match(log.items[1].detail, /think2/);
-  assert.match(log.items[1].style.cssText, /margin-left:auto/);
-  select.value = rows[0].sessionKey;
-  select.onchange();
-  assert.match(log.items[0].detail, /preview1/);
-  assert.match(log.items[1].summary.textContent, /answer1/);
+  const log = elements.get('.bc-log');
+  const bubble = i => log.children[i].children[1].children[1].children;
+  assert.equal(log.children.length, 3);
+  assert.match(bubble(1)[1].textContent, /preview1/);
+  assert.match(bubble(2)[1].textContent, /think1/);
+  assert.match(log.children[2].className, /bc-out/);
+  elements.get('aside div').children[1].onclick();
+  assert.match(bubble(2)[0].textContent, /answer2/);
+  elements.get('input').value = 'user2';
+  elements.get('input').oninput();
+  assert.equal(elements.get('aside div').children.length, 1);
+});
+
+test('group and member overrides, directed bypass, idle follow-up and daily cap', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2026, 0, 2, 10).getTime() });
+  const key = 'ext:bot~telegram:9:group:-1';
+  const rates = { [key]: { daily:1, passive:0 }, [key+'/3']: { daily:0, passive:100 } };
+  assert.throws(() => settings('telegram', { ...tg, rates: { [key]:{daily:25, passive:50} } }));
+  let receive;
+  const sent = [];
+  const bots = createChatBots({ connect: { telegram: async (_, signal, fn) => { receive = fn; } },
+    reply: async m => ({ ok:true, replyText:m.proactive ? '主动' : '回复' }) });
+  t.after(() => bots.close());
+  bots.apply('telegram', settings('telegram', { ...tg, mention:false, rates }));
+  function message(id, user, addressed=false) {
+    receive({ text:'hello', group:true, bot:9, chat:-1, user, id, addressed }, s => sent.push(s));
+  }
+  message(1, 2);
+  message(2, 3);
+  message(3, 2, true);
+  await tick();
+  assert.deepEqual(sent, ['回复','回复']);
+  t.mock.timers.tick(3600000);
+  await tick();
+  assert.equal(sent.at(-1), '主动');
+  message(4, 2, true);
+  await tick();
+  t.mock.timers.tick(3600000);
+  await tick();
+  assert.equal(sent.filter(v => v === '主动').length, 1);
+  bots.setRates('telegram', {});
+  message(5, 2);
+  await tick();
+  assert.equal(sent.length, 5);
 });

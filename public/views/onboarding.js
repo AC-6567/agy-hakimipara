@@ -3305,7 +3305,7 @@ async function loadChatBotSettings(key) {
   const status = root.querySelector('[data-status]');
   if (!root.querySelector('[data-chat]')) {
     fields.insertAdjacentHTML('afterbegin', '<label class="setting-row">小模型预判（仅观察，会将消息和上下文发给已配置的小模型）<input name="preview" type="checkbox"></label>');
-    root.insertAdjacentHTML('beforeend', '<div data-chat><h3>会话记录</h3><select aria-label="选择会话"></select><p class="meta">点击左侧看预判，右侧看回复思考 · 刷新状态可更新 · 保存或重启清空</p><div style="max-height:440px;overflow:auto"></div></div>');
+    root.insertAdjacentHTML('beforeend', '<div data-chat></div>');
   }
   const inputs = [...fields.querySelectorAll('input')];
   async function run(action) {
@@ -3342,36 +3342,144 @@ async function loadChatBotSettings(key) {
 }
 
 async function renderBotHistory(panel, url) {
-  const select = panel.querySelector('select'), log = panel.querySelector('div');
-  const old = select.value;
-  log.textContent = '读取中…';
-  select.replaceChildren();
-  select.onchange = null;
-  const { rows } = await api(url + '/history');
-  const keys = [...new Set(rows.map(r => r.sessionKey).reverse())];
-  for (const k of keys) {
-    const r = rows.findLast(item => item.sessionKey === k);
-    select.add(new Option((k.includes(':dm:') ? r.sender : '群聊') + ' · ' + k.split(':').slice(4).join(' / '), k));
+  const endpoint = url + '/history';
+  const data = await api(endpoint);
+  if (!data?.ok) throw Error('会话读取失败');
+  const { rows, rates } = data;
+  const sessions = new Map();
+  for (const r of rows) {
+    if (!sessions.has(r.sessionKey)) sessions.set(r.sessionKey, []);
+    sessions.get(r.sessionKey).push(r);
   }
-  select.hidden = !keys.length;
-  if (keys.includes(old)) select.value = old;
-  select.onchange = () => {
-    log.textContent = keys.length ? '' : '还没有收到白名单消息';
-    function bubble(right, label, text, detail) {
-      const d = document.createElement('details');
-      d.style.cssText = 'width:fit-content;max-width:80%;padding:10px 14px;border-radius:16px;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0;background:' +
-        (right ? 'rgba(77,151,255,.16);margin-left:auto' : 'rgba(128,128,128,.12)');
-      const b = document.createElement('summary');
-      b.style.cursor = 'pointer';
-      b.textContent = label + '\n' + text;
-      d.append(b, document.createTextNode('\n' + detail));
-      log.append(d);
+  const keys = [...sessions.keys()].sort((a,b) => sessions.get(b).at(-1).time - sessions.get(a).at(-1).time);
+  panel.className = 'bot-chat';
+  panel.innerHTML = '<aside><header><input type="search" placeholder="搜索会话" aria-label="搜索会话"><button title="刷新会话">↻</button></header><div class="bc-scroll"></div><footer></footer></aside><article><header><b></b><small></small><button aria-label="发言频率">•••</button></header><div class="bc-log bc-scroll"></div><footer>点收到的消息看预判　·　点发出的消息看思考</footer></article>';
+  const q = s => panel.querySelector(s);
+  const list = q('aside div'), log = q('.bc-log'), menu = q('article button');
+  const make = (tag, parent, text, cls) => {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    el.textContent = text || '';
+    parent.append(el);
+    return el;
+  };
+  const avatar = (el, name) => make('i', el, Array.from(name)[0]);
+  const clock = t => new Date(t).toLocaleTimeString('zh-CN', {hour:'2-digit',minute:'2-digit'});
+  const address = k => k.split(':').slice(4).join(' / ');
+  const title = k => {
+    const r = sessions.get(k).at(-1);
+    return k.includes(':dm:') ? r.sender : r.title || '群聊 ' + address(k);
+  };
+  function renderList() {
+    list.replaceChildren();
+    const term = q('input').value.trim().toLowerCase();
+    for (const k of keys) {
+      const msgs = sessions.get(k), r = msgs.at(-1);
+      if (![title(k), address(k), ...msgs.map(m => m.sender)].join(' ').toLowerCase().includes(term)) continue;
+      const item = make('button', list, '', 'bc-item');
+      item.setAttribute('aria-pressed', k === panel.dataset.current);
+      avatar(item, title(k));
+      const label = make('span', item);
+      make('time', label, clock(r.time));
+      make('b', label, title(k));
+      make('small', label, r.answer ? '我：' + r.answer : r.sender + '：' + (r.text || r.status));
+      item.onclick = () => show(k);
     }
-    for (const r of rows.filter(item => item.sessionKey === select.value)) {
-      bubble(false, r.sender + ' · ' + new Date(r.time).toLocaleString(), r.text, '小模型预判 · ' + r.prediction);
-      bubble(true, '回复 · ' + r.status, r.answer, [r.model, r.thinking || '本轮暂无可用思考记录'].filter(Boolean).join('\n'));
+    if (!list.children.length) make('small', list, keys.length ? '无匹配会话' : '暂无会话');
+    q('aside footer').textContent = '白名单 · ' + keys.length + ' 个会话';
+  }
+  function show(k) {
+    q('.bc-pop')?.remove();
+    panel.dataset.current = k || '';
+    renderList();
+    menu.hidden = !k;
+    log.replaceChildren();
+    if (!k) return make('small', log, '收到白名单消息后，会话会出现在这里');
+    q('article b').textContent = title(k);
+    q('article small').textContent = (k.includes(':dm:') ? '私聊' : '群聊') + ' · ' + address(k);
+    menu.onclick = () => openRates(k);
+    function bubble(right, name, text, detail) {
+      const line = make('div', log, '', 'bc-msg' + (right ? ' bc-out' : ''));
+      avatar(line, name);
+      const col = make('div', line);
+      make('small', col, name);
+      const d = make('details', col);
+      make('summary', d, text);
+      make('div', d, detail);
+      d.ontoggle = () => { if (d.open) d.scrollIntoView({block:'nearest'}); };
+    }
+    for (const r of sessions.get(k)) {
+      make('small', log, new Date(r.time).toLocaleString('zh-CN'));
+      if (!r.proactive) bubble(false, r.sender, r.text, '小模型预判 · ' + r.prediction);
+      bubble(true, r.proactive ? '主动发言' : '我', r.answer || r.status, [r.status, r.model, r.thinking || '本轮暂无可用思考记录'].filter(Boolean).join('\n'));
     }
     log.scrollTop = log.scrollHeight;
-  };
-  select.onchange();
+  }
+  function openRates(k) {
+    if (q('.bc-pop')) return q('.bc-pop').remove();
+    const pop = make('div', q('article'), '', 'bc-pop');
+    const row = () => make('div', pop, '', 'bc-row');
+    const head = row();
+    make('b', head, '发言频率');
+    const close = make('button', head, '×');
+    close.style.flex = 'none';
+    close.onclick = () => pop.remove();
+    const group = k.includes(':group:');
+    const tabs = row(), base = make('button', tabs, group ? '本群' : '本会话');
+    const member = make('button', tabs, '指定成员');
+    member.hidden = !group;
+    const select = make('select', pop);
+    select.style.width = '100%';
+    for (const [id, name] of new Map(sessions.get(k).map(m => [m.user, m.sender]))) select.add(new Option(name + ' · ' + id, id));
+    function slider(label, max, unit) {
+      const line = row();
+      make('b', line, label);
+      const value = make('output', line);
+      const input = make('input', pop);
+      input.type = 'range';
+      input.max = max;
+      input.setAttribute('aria-label', label);
+      input.oninput = () => value.textContent = input.value + unit;
+      return input;
+    }
+    const daily = slider('主动发言上限', 24, ' 次 / 天'), passive = slider('被动回复', 100, '%');
+    make('p', pop, '主动发言默认关闭。收到消息后安静一小时，9–22 时尝试接话，次数按运行期当日估算。被动概率仅作用于已放行消息，直接提及或回复机器人优先。');
+    const hint = make('small', pop), actions = row();
+    const reset = make('button', actions), save = make('button', actions, '✓ 保存频率');
+    save.dataset.apply = '';
+    let scope;
+    function load(person) {
+      select.hidden = !person;
+      base.setAttribute('aria-pressed', !person);
+      member.setAttribute('aria-pressed', person);
+      scope = person ? k + '/' + select.value : k;
+      const rate = rates[scope] || rates[k] || {daily:0, passive:100};
+      daily.value = rate.daily;
+      passive.value = rate.passive;
+      daily.oninput();
+      passive.oninput();
+      reset.textContent = person ? '跟随本群' : '恢复默认';
+      hint.textContent = rates[scope] ? '已单独设置' : person ? '跟随本群' : '默认频率';
+    }
+    base.onclick = () => load(false);
+    member.onclick = select.onchange = () => load(true);
+    load(false);
+    async function submit(rate) {
+      const target = scope;
+      save.disabled = reset.disabled = true;
+      try {
+        const r = await api(endpoint, 'POST', {scope:target, rate});
+        if (!r?.ok) throw Error(r?.error || '保存失败');
+        if (rate) rates[target] = rate;
+        else delete rates[target];
+        if (scope === target) { load(!select.hidden); hint.textContent = '已保存'; }
+      } catch(e) { hint.textContent = e.message; }
+      finally { save.disabled = reset.disabled = false; }
+    }
+    reset.onclick = () => submit(null);
+    save.onclick = () => submit({ daily:+daily.value, passive:+passive.value });
+  }
+  q('aside button').onclick = () => panel.parentElement.querySelector('[data-refresh]').click();
+  q('input').oninput = renderList;
+  show(sessions.has(panel.dataset.current) ? panel.dataset.current : keys[0]);
 }
