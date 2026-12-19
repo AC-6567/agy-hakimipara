@@ -503,6 +503,23 @@ export function createMemoryV2Routes(ctx) {
       return true;
     }
 
+    if (url.pathname === '/api/memory-v2/growth' && ['GET','POST'].includes(req.method)) {
+      const growth = sqliteMemory.growth;
+      if (!growth) { sendJson({ ok: false }, 503); return true; }
+      let message = '';
+      if (req.method === 'POST') {
+        const { scope, action, item } = await readBody() || {};
+        if (!['停用','恢复','暂停','断开','开启','联动'].includes(action)
+          || !growth.snapshot(scope) || (cfg.socialV2?.memoryV2?.enabled === false && ['开启','联动'].includes(action))) {
+          sendJson({ ok: false, error: '请先在主人私聊中开启成长与长期记忆。' }, 400);
+          return true;
+        }
+        message = growth.command(scope, action, item);
+      }
+      sendJson({ ok:true, profiles:growth.profiles(), message });
+      return true;
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/memory-v2/habit-review') {
       const body = await readBody();
       const ok = sqliteMemory.reviewPrivateHabit(body?.id, body?.action);

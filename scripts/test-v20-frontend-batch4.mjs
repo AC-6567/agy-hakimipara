@@ -119,6 +119,19 @@ async function run() {
       sanitizeDisplayName: (s) => String(s || '').trim(),
     });
 
+    const growthUrl = '/api/memory-v2/growth';
+    const sc = 'private:10001';
+    assert.equal((await callRoute(handler,'POST',growthUrl,{scope:'group:77701',action:'联动'})).code,400);
+    mem.growth.command(sc,'开启');
+    assert.equal((await callRoute(handler,'GET',growthUrl)).payload.profiles[0].linked,false);
+    const linked = await callRoute(handler,'POST',growthUrl,{scope:sc,action:'联动'});
+    assert.equal(linked.payload.profiles[0].linked,true);
+    const stopped = await callRoute(handler,'POST',growthUrl,{scope:sc,action:'停用',item:'摄影'});
+    assert.deepEqual(stopped.payload.profiles[0].blocked,['摄影']);
+    const paused = await callRoute(handler,'POST',growthUrl,{scope:sc,action:'暂停'});
+    assert.equal(paused.payload.profiles[0].linked,false);
+    assert.equal(paused.payload.profiles[0].enabled,false);
+
     const addDay = await callRoute(handler, 'POST', '/api/memory-v2/special-day', {
       action: 'add',
       scope: 'private:10001',

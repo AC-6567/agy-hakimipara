@@ -754,8 +754,8 @@ export function createSandboxedPluginHost({
     runConfigChange: (id, { config = {}, timeoutMs = callTimeoutMs } = {}) =>
       callRpc('runConfigChange', { id, config }, timeoutMs),
     observeMessage: (id, ctx, config) => callRpc('observeMessage', { id, ctx, config }),
-    runHook: (hookName, { ctx = {}, configs = {}, disabledIds = [], only = false, timeoutMs = callTimeoutMs } = {}) =>
-      callRpc('runHook', { hookName, ctx, configs, disabledIds, only }, timeoutMs),
+    runHook: (hookName, { ctx = {}, configs = {}, heartSnapshot = null, disabledIds = [], only = false, timeoutMs = callTimeoutMs } = {}) =>
+      callRpc('runHook', { hookName, ctx, configs, disabledIds, only, heartSnapshot }, timeoutMs),
     startWatch,
     stopWatch,
     close,

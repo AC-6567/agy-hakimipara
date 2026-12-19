@@ -637,7 +637,8 @@ export function createWakePromptAndScheduler(deps) {
     const interactionHint = !providerActive && cfg.socialV2?.memoryV2?.enabled !== false
       && lastIncomingMsg && scopedSt.unread?.some(m => m.seq === lastIncomingMsg.seq && !m.isSelf)
       && !['proactiveCheck', 'ownerEventAlarm', 'ownerMorningAlarm', 'timeout', 'replyCheck'].includes(reason)
-      ? sqliteMemory.privateInteractionHint?.(key, lastIncomingMsg) : '';
+      ? (sqliteMemory.privateInteractionHint?.(key, lastIncomingMsg)
+        || (checkOwnerChat(key) && sqliteMemory.growth?.hint(key, lastIncomingMsg.plain, Date.now(), lastIncomingMsg.time))) : '';
     const effSqliteMemLine = (sqliteSkipped ? '' : sqliteMemLine)
       + (interactionHint ? `【本次相处提示】${interactionHint}\n\n` : '');
     const effSharedMemLine = sharedSkipped ? '' : sharedMemLine;
@@ -1275,13 +1276,23 @@ export function createWakePromptAndScheduler(deps) {
         .filter(Boolean)
         .join('\n')
         .slice(0, 300);
+      const ownerWake = Boolean(typeof checkOwnerChat === 'function' && checkOwnerChat(key));
+      const profile = ownerWake && cfg.socialV2?.memoryV2?.enabled !== false && !ownerContext?.isTargetKey?.(key)
+        ? sqliteMemory?.growth?.snapshot(key, Date.now(), st.unread?.findLast(m => m && !m.isSelf)?.time) : null;
+      let heartSnapshot = null;
+      if (profile?.enabled && profile.linked) {
+        const snap = companionState?.getSnapshot?.();
+        const m = snap?.config?.moodEnabled === false ? null : snap?.mood;
+        heartSnapshot = { ...profile, samples: m ? profile.samples : [], mood: m ? { name: m.label, v: m.valence, energy: m.arousal } : null,
+          sleeping: Boolean(st.ownerProactive?.isSleeping || snap?.circadian?.phase === 'sleeping') };
+      }
       const wakeHook = await extensionManager.runHook('onBeforeWake', {
         sessionKey: key,
         reason,
         unreadCount: Array.isArray(st.unread) ? st.unread.length : 0,
-        isOwnerSession: Boolean(typeof checkOwnerChat === 'function' && checkOwnerChat(key)),
+        isOwnerSession: ownerWake,
         recentUserText,
-      });
+      }, { heartSnapshot });
       if (wakeHook?.skip) {
         rollbackFactCheckAutoCooldown(key, reason);
         log(`[extensions] 扩展钩子跳过唤醒 ${key}（${reason}）`);

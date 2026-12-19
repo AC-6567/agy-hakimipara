@@ -93,6 +93,7 @@ export function createIncomingCommandAndChatHandler({
   agyDailySchedule,
   ncmTogether,
   extensionManager,
+  sqliteMemory,
   remoteTaskRunner,
   joinRequestManager,
   trpgStore,
@@ -986,6 +987,15 @@ export function createIncomingCommandAndChatHandler({
       return;
     }
 
+    if (/^\/成长(?:\s|$)/u.test(plainContent)) {
+      if (kind !== 'private' || !isOwner || ownerContext?.isTargetKey?.(key)) return;
+      const [, action, item] = plainContent.trim().split(/\s+/);
+      const disabled = cfg.socialV2?.memoryV2?.enabled === false;
+      const reply = disabled && !['暂停','断开','清空'].includes(action)
+        ? '请先开启长期记忆。' : sqliteMemory?.growth?.command(key, action, item);
+      await sendToQQ(key, reply || '成长模块暂不可用。');
+      return;
+    }
     if (extensionManager) {
       const extCtx = { sessionKey: key, kind, id, userId: event.user_id, isOwner, text: plainContent, rawText: textContent };
       if (plainContent.startsWith('/')) {

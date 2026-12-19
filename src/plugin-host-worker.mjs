@@ -902,6 +902,7 @@ export function startPluginHostWorker() {
           try {
             const out = await measure(pid, () => fn({
               ...(params?.ctx || {}),
+              ...(pid === 'hakimi-heart' && hookName === 'onBeforeWake' ? { heartSnapshot: params.heartSnapshot } : {}),
               config: cfg,
               getConfig: () => ({ ...cfg }),
               log: sandboxLog,

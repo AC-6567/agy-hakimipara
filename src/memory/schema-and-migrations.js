@@ -114,6 +114,7 @@ export function initSqliteMemorySchema(db, log = () => {}) {
     );
     CREATE INDEX IF NOT EXISTS idx_relations_owner ON member_relations(owner_uid, scope);
 
+    CREATE TABLE IF NOT EXISTS personality_growth (scope TEXT PRIMARY KEY, state TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS memory_audits (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       action TEXT NOT NULL,
