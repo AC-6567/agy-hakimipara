@@ -69,6 +69,17 @@ test('CLI shows the full synthetic timeline without changing app state', () => {
   assert.equal(status, 0);
   const result = JSON.parse(stdout);
   assert.equal(result.previewOnly, true);
+  const [before, after, muted] = result.groupReplay.comparisons;
+  assert.deepEqual([before.selected, after.selected, muted.selected], ['构图', '夜景', null]);
+  assert.equal(after.candidates.find(c => c.id === '旧梗').reason, 'explicit_boundary');
+  assert.deepEqual(after.candidates.find(c => c.id === '夜景').sources.map(s => s.id), ['first', 'second']);
+  for (const row of [before, after]) {
+    assert.equal(row.bubbles.length, 2);
+    assert.equal(row.bubbles.join(' '), row.draft);
+  }
+  assert.deepEqual(muted.bubbles, []);
+  assert.equal(preview({ topics: [topic('night', { unfinished: true })],
+    feedback: Array(129).fill(null) }).reason, 'too_much_feedback');
   assert.deepEqual(result.timeline.map(x => x.decision), ['defer', 'speak', 'quiet', 'quiet']);
   const html = assembleConsoleTemplate(fileURLToPath(new URL('../public/console.html', import.meta.url)));
   const block = html.match(/<details class="settings-group" id="v2OpSyntheticPreview">([\s\S]*?)<\/details>/)?.[1];

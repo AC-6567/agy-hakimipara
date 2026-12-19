@@ -32,6 +32,9 @@ export function previewProactiveTopics({
   const observations = (Array.isArray(evidence) ? evidence : []).slice(0, MAX_ENTRIES);
   const corrections = (Array.isArray(boundaries) ? boundaries : []).slice(0, MAX_ENTRIES);
   const reactions = (Array.isArray(feedback) ? feedback : []).slice(0, MAX_ENTRIES);
+  if (Array.isArray(feedback) && feedback.length > MAX_ENTRIES) {
+    return { decision: 'quiet', reason: 'too_much_feedback', selected: null, candidates: [] };
+  }
   // Boundaries are vetoes: do not silently ignore an overlong list.
   if (Array.isArray(boundaries) && boundaries.length > MAX_ENTRIES) {
     return { decision: 'quiet', reason: 'too_many_boundaries', selected: null, candidates: [] };
@@ -54,12 +57,15 @@ export function previewProactiveTopics({
     }
     const days = new Set();
     const ids = new Set();
+    const sources = [];
     for (const e of observations) {
       if (!sameTopicAndScope(e, scope, t.id) || e.origin !== 'user_direct' || e.quoted !== false
         || typeof e.id !== 'string' || !ID.test(e.id) || ids.has(e.id)
         || !Number.isSafeInteger(e.at) || e.at <= 0 || e.at > nowMs) continue;
       ids.add(e.id);
-      days.add(get4amBeijingDayKey(e.at));
+      const day = get4amBeijingDayKey(e.at);
+      if (!days.has(day) && sources.length < 2) sources.push({ id: e.id, at: e.at });
+      days.add(day);
     }
     if (t.unfinished !== true && days.size < 2) {
       candidates.push({ id: t.id, reason: 'insufficient_evidence', score: 0, days: days.size });
@@ -67,7 +73,7 @@ export function previewProactiveTopics({
     }
     // Unfinished topics beat learned interests; IDs break ties deterministically.
     const reason = t.unfinished === true ? 'unfinished_topic' : 'recurring_interest';
-    candidates.push({ id: t.id, reason, score: (t.unfinished === true ? 10 : 0) + Math.min(days.size, 5), days: days.size });
+    candidates.push({ id: t.id, reason, score: (t.unfinished === true ? 10 : 0) + Math.min(days.size, 5), days: days.size, sources });
   }
 
   const eligible = candidates.filter(c => c.score > 0).sort((a, b) => b.score - a.score

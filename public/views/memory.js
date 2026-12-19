@@ -712,6 +712,9 @@ function renderRecallExplainBoxHtml(title, exp, openByDefault = true) {
     if (row.reasonCode === 'dm_isolated' || row.reasonCode === 'other_group_isolated') {
       return '<span class="mem-explain-pill is-iso">🔒 隔离拦截</span>';
     }
+    if (row.reasonCode === 'habit_review_match') {
+      return '<span class="mem-explain-pill is-skip">匹配 · 待核对</span>';
+    }
     if (row.reasonCode === 'superseded') {
       return '<span class="mem-explain-pill is-sup">♻️ 已被取代</span>';
     }

@@ -956,7 +956,7 @@ export function createSqliteMemoryEngine({
           WHERE scope = ? AND owner_uid = ? AND archived = 0 AND kind = 'habit' AND category = '候选习惯'
         `).all(sc, uid);
         for (const candidate of candidates) {
-          const theme = /提到「([^」]+)」/.exec(candidate.content)?.[1];
+          const theme = /(?:提到|短句末尾使用)「([^」]+)」/.exec(candidate.content)?.[1];
           if (blocksHabitCandidate(cleanText, theme)) archiveFact(candidate.id, now);
         }
       }

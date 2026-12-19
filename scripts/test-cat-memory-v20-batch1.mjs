@@ -398,7 +398,7 @@ test('5. 双权重解耦 (intrinsic_weight) + FSRS <lookup/> 解冻回弹 + epis
         mem.recordEvent({ scope, userId: source.rawUser || userId, nickname: '示例', text: content,
           ts, habitEvidence: source.evidence !== false, isSelf: source.isSelf === true });
       }
-      return mem.addFact({ scope, kind: 'episodic', ownerUid: userId, content, quote: content,
+      return mem.addFact({ scope, kind: 'episodic', ownerUid: userId, content: source.summary || content, quote: content,
         eventDate: getAffectionBeijingDate(ts), importance: 3, nowMs: ts });
     };
     const days = [1, 3, 5];
@@ -418,8 +418,20 @@ test('5. 双权重解耦 (intrinsic_weight) + FSRS <lookup/> 解冻回弹 + epis
     tracked.forEach((line, i) => seedEpisode(correctionScope, uid, line, t0 + days[i] * DAY));
     mem.recordEvent({ scope: correctionScope, userId: uid, text: '别再这么叫我', ts: t0 + 8 * DAY, habitEvidence: true });
 
+    const dm = 'private:9001';
+    const examples = ['收工咯', '到家咯', '开饭咯'].map((line, i) =>
+      seedEpisode(dm, uid, line, t0 + days[i] * DAY, { summary: ['工作结束后告诉我已经收工咯', '晚上报平安说自己到家咯', '午餐准备好后喊大家开饭咯'][i] }));
     const s1 = mem.runSleepConsolidation({ nowMs: t0 + 25 * DAY });
-    assert.equal(s1.habitsRolledUp, 1, 'only verified distinct days within the exact same owner/scope count');
+    assert.equal(s1.habitsRolledUp, 2, 'one topic and one ending in separate conversations');
+    const inspect = (query, scope = dm) => mem.explainRecall({ scope, query, speakerId: uid, nowMs: t0 + 25 * DAY })
+      .rejected.find(r => r.content.includes('短句末尾使用'));
+    const match = inspect('放假咯');
+    assert.equal(match.reasonCode, 'habit_review_match');
+    assert.ok(match.reason.includes('#' + examples[2].id));
+    assert.equal(inspect('今天聊别的').reasonCode, 'habit_review_unrelated');
+    assert.equal(inspect('放假咯', group), undefined);
+    mem.recordEvent({ scope: dm, userId: uid, text: '别再用咯', ts: t0 + 26 * DAY, habitEvidence: true });
+    assert.equal(inspect('放假咯').reasonCode, 'archived');
     assert.ok(s1.decayedFacts >= 1);
     const det = mem.getGroupDetail(group);
     const habitRow = det.facts.find((f) => f.kind === 'habit');
