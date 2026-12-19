@@ -121,3 +121,78 @@ for (const sandbox of [true, false])
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+test('本群单独开启，按会话汇总，跨平台同号、私聊、引用和自己回复隔离', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'growth-group-'));
+  const mem = createSqliteMemoryEngine({ stateDir: dir, getOwnerQq: () => 10001, getGrowthMood: () => ({ valence: 90 }) });
+  t.after(() => { mem.close(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); });
+  const g = mem.growth;
+  const key = 'qq:group:10001';
+  const send = (text, ts, fields = {}) => mem.recordEvent({
+    scope: key, userId: '30003', text, ts, habitEvidence: true, ...fields,
+  });
+  send('摄影', at);
+  assert.equal(g.snapshot(key), null);
+  g.command(key, '本群开启', '', at);
+  g.command(scope, '开启', '', at);
+  g.command('wechat:group:10001', '本群开启', '', at);
+  assert.match(g.command(key, '联动'), /不与私聊/);
+  send('摄影', at, { isSelf: true });
+  send('摄影', at, { habitEvidence: false });
+  send('她说摄影', at);
+  send('下次一起去拍夜景，专属群原文', at + day);
+  assert.deepEqual(g.snapshot(key, at + day).interests, []);
+  const now = at + 2 * day;
+  send('哈哈哈，月亮拍得真好', now, { userId: '40004' });
+  const v = g.snapshot(key, now);
+  assert.deepEqual(v.interests, ['摄影']);
+  assert.equal(v.linked, false);
+  assert.equal(v.pendingTopic, '');
+  assert.deepEqual(v.samples, []);
+  assert.equal(v.tone, '轻快');
+  assert.equal(g.snapshot(key, now + 3600000).tone, '平常');
+  assert.doesNotMatch(JSON.stringify(v), /专属群原文|30003|40004/);
+  assert.match(g.hint(key, '月亮', now, now), /本群氛围/);
+  for (const other of [scope, 'wechat:group:10001', 'qq:group:10002']) {
+    assert.equal(g.hint(other, '月亮', now, now), '');
+    assert.deepEqual(g.snapshot(other, now)?.interests || [], []);
+  }
+  send('有点冷场', now + 1);
+  send('摄影', now + 2);
+  assert.equal(g.hint(key, '摄影', now + 2, now + 2), '');
+  send('摄影', now + 7200001);
+  assert.match(g.hint(key, '摄影', now + 7200001, now + 7200001), /摄影/);
+  g.command(key, '撤销', '摄影', now + 7200002);
+  assert.deepEqual(g.snapshot(key, now + 7200002).interests, []);
+  send('夜景', now + 7200003);
+  assert.equal(g.snapshot(key, now + 7200003).evidence.摄影.length, 1);
+  send('别再聊摄影', now + 7200004);
+  send('摄影', now + day);
+  assert.deepEqual(g.snapshot(key, now + day).blocked, ['摄影']);
+  assert.deepEqual(g.snapshot(scope, now + day).blocked, []);
+  g.command(key, '清空', '确认', now + day);
+  assert.equal(g.snapshot(key), null);
+});
+
+test('未完话题只对已批准的私聊候选排序，发送、过期与纠正后失效', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'growth-topic-'));
+  const mem = createSqliteMemoryEngine({ stateDir: dir, getOwnerQq: () => 10001 });
+  t.after(() => { mem.close(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); });
+  const g = mem.growth;
+  const topics = ['古建筑', '吉他', '夜景摄影'];
+  g.command(scope, '开启', '', at);
+  const add = (text, ts) => g.observe(scope, '10001', text, ts);
+  add('吉他和摄影', at);
+  const now = at + day;
+  add('下次一起拍夜景', now);
+  add('吉他', now + 1);
+  assert.equal(g.rankTopics(scope, topics, now + 1)[0], '夜景摄影');
+  assert.deepEqual(g.rankTopics(scope, ['古建筑'], now + 1), ['古建筑']);
+  assert.equal(g.rankTopics(scope, topics, now + 7 * day)[0], '吉他');
+  g.consumeTopic(scope, '夜景摄影');
+  assert.equal(g.rankTopics(scope, topics, now + 2)[0], '吉他');
+  add('先忙一会', now + 3);
+  assert.deepEqual(g.rankTopics(scope, topics, now + 4), []);
+  add('别再聊吉他', now + 5);
+  assert.deepEqual(g.rankTopics(scope, topics, now + day), ['夜景摄影', '古建筑']);
+  assert.deepEqual(g.rankTopics('group:10001', topics, now + day), []);
+});

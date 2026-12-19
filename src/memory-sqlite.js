@@ -952,7 +952,7 @@ export function createSqliteMemoryEngine({
       const directEvidence = !isSelf && habitEvidence === true && /^\d{1,24}$/.test(uid);
       const evRes = stmtInsertEvent.run(sc, profileGid, uid, cleanName, cleanText, isSelf ? 1 : 0, now, directEvidence ? 1 : 0);
       upsertRawEventSegFts(evRes.lastInsertRowid, cleanName, cleanText);
-      if (directEvidence && sc.includes('private:')) {
+      if (directEvidence && (gm || pm)) {
         try { growth.observe(sc, uid, cleanText, now); }
         catch { log('[memory] 成长记录失败，继续处理普通记忆'); }
       }
@@ -1527,6 +1527,7 @@ export function createSqliteMemoryEngine({
       AND topic_approved = 1 AND content LIKE ? LIMIT 1`).get(scope, '%提到「' + theme + '」%');
     if (privateTopic(row) !== theme) return false;
     db.prepareCached('UPDATE memory_facts SET topic_sent_at = ? WHERE id = ?').run(nowMs, row.id);
+    growth.consumeTopic(scope, theme);
     writeAudit('topic_sent', 'fact', scope, String(row.id), '主动消息包含核准主题词，暂缓重复提起', nowMs);
     return true;
   }
@@ -1539,12 +1540,12 @@ export function createSqliteMemoryEngine({
       ORDER BY CASE WHEN topic_echo_at > topic_sent_at AND topic_echo_at BETWEEN ? AND ? THEN 1 ELSE 0 END DESC,
         topic_sent_at ASC, updated_at DESC, id DESC LIMIT 12`)
       .all(scope, nowMs - 2 * 3600_000, nowMs - 7 * 86400_000, nowMs);
+    const approved = [];
     for (const row of rows) {
       const theme = privateTopic(row);
-      if (!theme) continue;
-      if (hasTopicEvidence(row)) return theme;
+      if (theme && hasTopicEvidence(row)) approved.push(theme);
     }
-    return '';
+    return growth.rankTopics(scope, approved, nowMs)[0] || '';
   }
 
   function archiveFact(id, nowMs = Date.now()) {

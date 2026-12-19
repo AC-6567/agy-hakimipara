@@ -509,8 +509,9 @@ export function createMemoryV2Routes(ctx) {
       let message = '';
       if (req.method === 'POST') {
         const { scope, action, item } = await readBody() || {};
-        if (!['停用','恢复','暂停','断开','开启','联动'].includes(action)
-          || !growth.snapshot(scope) || (cfg.socialV2?.memoryV2?.enabled === false && ['开启','联动'].includes(action))) {
+        const profile = growth.snapshot(scope);
+        if (!['撤销','停用','恢复','暂停','断开','开启','联动'].includes(action)
+          || !profile || (profile.group && ['联动','断开'].includes(action)) || (cfg.socialV2?.memoryV2?.enabled === false && ['开启','联动'].includes(action))) {
           sendJson({ ok: false, error: '请先在主人私聊中开启成长与长期记忆。' }, 400);
           return true;
         }
