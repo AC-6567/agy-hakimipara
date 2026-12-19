@@ -621,7 +621,7 @@
             <label class="setting-row u-pointer">
               <div class="setting-row-info">
                 <span class="setting-row-title">启用本机网易云启动事件钩子</span>
-                <div class="setting-row-desc">仅在本机启动网易云客户端时触发事件通知，日常保持 0 闲时轮询。</div>
+                <div class="setting-row-desc">低频轻量探测本机网易云客户端启动与退出（不创建 WMI 事件订阅，避免 WmiPrvSE 高占用）。</div>
               </div>
               <div class="setting-row-ctrl"><input type="checkbox" id="ncmCfgHook" checked></div>
             </label>
