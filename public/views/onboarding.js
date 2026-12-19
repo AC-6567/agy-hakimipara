@@ -468,16 +468,46 @@ async function loadOnboardingConfig() {
       renderObStatusCard(r, w);
       renderObChecklist(r, w);
     }
-    if (typeof loadGenericChannelConfig === 'function') void loadGenericChannelConfig();
+    void loadOneBotLauncherPanel({ fillForm: !obLauncherFormLoaded });
+    void loadWechatDualPanel({ fillForm: !wxDualFormLoaded });
   } catch (err) {
     // ignore transient load failure
   }
 }
 
-async function loadGenericChannelConfig() {
+let genericChannelLoaded = false;
+let genericChannelLoad = null;
+
+function syncGenericChannelControls() {
+  for (const id of ['gcSaveBtn', 'gcRegenTokenBtn']) {
+    const btn = document.getElementById(id);
+    if (btn) btn.disabled = !genericChannelLoaded || Boolean(genericChannelLoad);
+  }
+  const retry = document.getElementById('gcRetryBtn');
+  if (retry) retry.hidden = genericChannelLoaded || Boolean(genericChannelLoad);
+}
+
+function loadGenericChannelConfig({ ifNeeded = false } = {}) {
+  if (!document.getElementById('gcEnabled') || (ifNeeded && genericChannelLoaded)) return;
+  if (genericChannelLoad) return genericChannelLoad;
+  const status = document.getElementById('gcSaveMsg');
+  if (!genericChannelLoaded && status) {
+    status.textContent = '正在读取通用桥接设置…';
+    status.className = 'meta';
+  }
+  genericChannelLoad = readGenericChannelConfig().finally(() => {
+    genericChannelLoad = null;
+    syncGenericChannelControls();
+  });
+  syncGenericChannelControls();
+  return genericChannelLoad;
+}
+
+async function readGenericChannelConfig() {
+  const status = document.getElementById('gcSaveMsg');
   try {
     const r = await api('/api/generic/admin/config');
-    if (!r || !r.ok || !r.config) return;
+    if (!r?.ok || !r.config) throw new Error('读取通用桥接设置失败');
     const c = r.config;
     document.getElementById('gcEnabled').checked = c.enabled === true;
     document.getElementById('gcInjectPublicMem').checked = c.injectSharedMemoryPublic !== false;
@@ -494,9 +524,15 @@ async function loadGenericChannelConfig() {
       badge.className = 'pill ' + (c.enabled ? 'g' : 'b');
       badge.textContent = `${c.enabled ? '已启用' : '未启用'} · WS 在线 ${Number(r.onlineClients) || 0}`;
     }
-  } catch {}
-  void loadOneBotLauncherPanel({ fillForm: !obLauncherFormLoaded });
-  void loadWechatDualPanel({ fillForm: !wxDualFormLoaded });
+    if (!genericChannelLoaded && status) status.textContent = '';
+    genericChannelLoaded = true;
+  } catch {
+    genericChannelLoaded = false;
+    if (status) {
+      status.textContent = '读取通用桥接设置失败，请重试。';
+      status.className = 'meta err';
+    }
+  }
 }
 
 function renderOneBotLauncher(data, { fillForm = false } = {}) {
@@ -551,6 +587,7 @@ async function loadOneBotLauncherPanel({ fillForm = false } = {}) {
 }
 
 async function saveGenericChannelConfig({ regenerateToken = false } = {}) {
+  if (!genericChannelLoaded || genericChannelLoad) return;
   const msgEl = document.getElementById('gcSaveMsg');
   msgEl.textContent = '保存中…';
   msgEl.className = 'meta';
@@ -625,6 +662,7 @@ function selectElementText(el) {
   } catch {}
 }
 
+document.getElementById('gcRetryBtn')?.addEventListener('click', () => void loadGenericChannelConfig());
 document.getElementById('gcSaveBtn')?.addEventListener('click', () => void saveGenericChannelConfig({ regenerateToken: false }));
 document.getElementById('gcRegenTokenBtn')?.addEventListener('click', () => void saveGenericChannelConfig({ regenerateToken: true }));
 document.getElementById('gcCopyHttpBtn')?.addEventListener('click', async () => {
