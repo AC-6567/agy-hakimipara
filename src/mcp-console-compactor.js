@@ -33,6 +33,10 @@ export function compactCssPreservingStrings(cssText) {
     }
     out += ch;
     i += 1;
+    // Only trim padding after declaration boundaries outside quoted values.
+    if ((ch === ';' || ch === '{') && src[i - 2] !== '\\') {
+      while (src[i] === ' ' || src[i] === '\t') i++;
+    }
   }
   return out
     .split('\n')

@@ -1,6 +1,8 @@
 /**
  * 跨端共享记忆账本与通用标准桥接管理路由模块 (src/routes/shared-memory.js)
  */
+import { settings, probe } from '../chat-bots.js';
+import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 
@@ -247,6 +249,27 @@ export function createSharedMemoryAndGenericRoutes(ctx) {
       const boundBridgePort = typeof getBoundBridgePort === 'function' ? getBoundBridgePort() : 3120;
       if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
         sendJson({ ok: false, error: '该通用桥接管理接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      const botRoute = url.pathname.match(/^\/api\/generic\/admin\/(discord|telegram)(\/test)?$/);
+      if (botRoute && ['GET', 'POST'].includes(req.method)) {
+        const key = botRoute[1];
+        const file = path.join(ROOT, 'state', key + '-bot.json');
+        const body = req.method === 'POST' ? await readBody() : null;
+        let config = settings(key, fs.existsSync(file) ? readConfigObject(file) : {});
+        if (body) {
+          try { config = settings(key, botRoute[2] ? { ...body, enabled: false } : body, config); }
+          catch (e) { sendJson({ ok: false, error: e.message }, 400); return true; }
+          if (botRoute[2]) {
+            try { sendJson({ ok: true, username: await probe(key, config) }); }
+            catch { sendJson({ ok: false, error: '认证失败，请检查 Token 与网络' }, 400); }
+            return true;
+          }
+          atomicWriteJson(file, config);
+          genericAdapter.bots.apply(key, config);
+        }
+        const { token, ...safe } = config;
+        sendJson({ ok: true, config: { ...safe, hasToken: !!token }, status: genericAdapter.bots.status(key) });
         return true;
       }
       if (req.method === 'GET' && url.pathname === '/api/generic/admin/config') {

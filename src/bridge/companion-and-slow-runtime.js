@@ -1,3 +1,4 @@
+import { createChatBots } from '../chat-bots.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createGenericChannelAdapter, normalizeGenericChannelConfig } from '../generic-adapter.js';
@@ -190,6 +191,8 @@ export function createCompanionAndSlowRuntime({
     onMessage: handleGenericChannelMessage,
     log,
   });
+
+  genericAdapter.bots = createChatBots({ reply: handleGenericChannelMessage });
 
   cfgInit.ncm = normalizeNcmConfig(cfgInit.ncm ?? DEFAULT_NCM_CONFIG);
   const ncmTogether = createNcmTogetherManager({

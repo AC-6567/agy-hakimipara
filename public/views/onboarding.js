@@ -3296,3 +3296,42 @@ document.getElementById('wxWhaleSyncContactsBtn')?.addEventListener('click', asy
     this.disabled = false;
   }
 });
+
+async function loadChatBotSettings(key) {
+  const root = document.getElementById('section-' + key + '-bot');
+  const fields = root.querySelector('fieldset');
+  const refresh = root.querySelector('[data-refresh]');
+  const result = root.querySelector('[data-result]');
+  const status = root.querySelector('[data-status]');
+  const inputs = [...fields.querySelectorAll('input')];
+  async function run(action) {
+    if (refresh.disabled) return;
+    refresh.disabled = fields.disabled = true;
+    result.textContent = '请求中…';
+    const payload = Object.fromEntries(inputs.map(i => [i.name, i.type === 'checkbox' ? i.checked : i.value]));
+    try {
+      const url = '/api/generic/admin/' + key;
+      const r = action === 'read' ? await api(url) : await api(url + (action === 'test' ? '/test' : ''), 'POST', payload);
+      if (!r?.ok) throw Error(r?.error || '请求失败');
+      if (action === 'test') {
+        result.textContent = '认证成功 · ' + r.username + '（未保存）';
+        return;
+      }
+      status.textContent = r.status;
+      if (!root.dataset.loaded || action === 'save') {
+        for (const i of inputs) {
+          if (i.type === 'checkbox') i.checked = !!r.config[i.name];
+          else i.value = r.config[i.name] || '';
+          if (i.name === 'token') i.placeholder = r.config.hasToken ? '已保存，留空保持不变' : '输入 Token';
+        }
+        root.dataset.loaded = '1';
+      }
+      result.textContent = action === 'save' ? '已保存，可刷新查看连接状态' : '';
+    } catch (e) { result.textContent = e.message; }
+    finally { refresh.disabled = false; fields.disabled = !root.dataset.loaded; }
+  }
+  refresh.onclick = () => run('read');
+  root.querySelector('[data-test]').onclick = () => run('test');
+  root.querySelector('[data-save]').onclick = () => run('save');
+  await run('read');
+}
