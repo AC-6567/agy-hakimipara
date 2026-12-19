@@ -259,11 +259,11 @@ test('group and member overrides, directed bypass, idle follow-up and daily cap'
 
 test('bounded image loading validates host, byte size, format and avatar conversion', async () => {
   const { botImage } = await import('../src/bot-images.js');
-  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
+  const png = fs.readFileSync(new URL('../assets/cat-avatar.png', import.meta.url));
   const url = 'https://cdn.discordapp.com/attachments/example.png';
   const load = (body, avatar=false, href=url) => botImage(href, {}, undefined, avatar, async () => new Response(body));
   assert.equal((await load(png)).mediaType, 'image/png');
-  assert.match(await load(png, true), /^data:image\/png;base64,/);
+  assert.match(await load(fs.readFileSync(new URL('../assets/author-avatar.jpg', import.meta.url)), true), /^data:image\/jpeg;base64,/);
   await assert.rejects(load(png, false, 'https://example.org/photo'));
   await assert.rejects(load('<svg></svg>'));
   await assert.rejects(load(Buffer.alloc(131073), true));
@@ -417,7 +417,7 @@ test('stickers stay within a session, support manual and keyword sending, reject
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'stickers-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const stickers=botStickerShelf(dir,atomicWriteJson);
-  const data='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const data=fs.readFileSync(new URL('../assets/author-avatar.jpg',import.meta.url)).toString('base64');
   let receive;
   const sent=[];
   const bots=createChatBots({stickers,connect:{telegram:async(_,s,fn)=>{receive=fn;}},
