@@ -601,6 +601,9 @@ export function maskTtsConfig(cfg = {}) {
   };
 }
 
+// 在截断台词前移除同一行内完整的圆括号动作，不限制旁白长度。
+const TTS_PAREN_DIRECTION = /[（(][^（()）\r\n]+[）)]/g;
+
 /**
  * 剥离 TTS 舞台动作与 Fish Drama 3 表演标签（用于 L0 记忆落盘、活动日志与纯文本降级兜底）。
  */
@@ -611,7 +614,7 @@ export function stripTtsPerformanceMarkup(rawText) {
     .replace(/\[[^\]\r\n]*$/g, ' ')
     .replace(/<\/?[a-zA-Z][a-zA-Z0-9_-]{0,24}(?:\s+[^>\r\n]{0,60})?>/g, ' ')
     .replace(/<[^>\r\n]*$/g, ' ')
-    .replace(/[（(][^）()\r\n]{1,30}[）)]/g, ' ')
+    .replace(TTS_PAREN_DIRECTION, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -662,8 +665,7 @@ export function cleanTextForTts(rawText, maxChars = 180, preserveDirections = fa
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/\{\{\s*k\s*[:：]\s*[^}]+?\s*\}\}/gi, ' ')
-    // 过滤圆括号舞台动作如 （小声嘀咕） / (笑)
-    .replace(/[（(][^）()\r\n]{1,30}[）)]/g, ' ')
+    .replace(TTS_PAREN_DIRECTION, ' ')
     // 过滤 Emoji 符号段，防止念出奇怪名字或空白卡顿
     .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ');
   if (preserveDirections) {
