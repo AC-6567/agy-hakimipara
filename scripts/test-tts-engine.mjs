@@ -47,6 +47,18 @@ test('tts-engine: Sec-MS-GEC v2 格式与确定性向量、文本清洗与脱敏
   const cleaned = cleanTextForTts('（小声嘀咕）主人好呀！看这个[链接](https://example.com)🎉 **超开心** `ok` [拍一拍]', 120);
   assert.equal(cleaned, '主人好呀！看这个链接 超开心 ok');
 
+  for (const length of [30, 31, 200, 201, 500]) {
+    const action = '笑'.repeat(length);
+    const line = '早安（' + action + '）今天(' + action + ')一起出门吧';
+    for (const fish of [false, true]) {
+      assert.equal(cleanTextForTts(line, 20, fish), '早安 今天 一起出门吧');
+    }
+    assert.equal(stripTtsPerformanceMarkup(line), '早安 今天 一起出门吧');
+    assert.equal(cleanTextForTts('（' + action + '）'), '');
+  }
+  assert.equal(cleanTextForTts('你好（未闭合'), '你好（未闭合');
+  assert.equal(cleanTextForTts('你好（第一行\n第二行）'), '你好（第一行，第二行）');
+
   const dummyDoubao = ['mock', 'doubao', 'tok'].join('-');
   const dummyGem = ['mock', 'gem', 'tok'].join('-');
   const dummyOai = ['mock', 'oai', 'tok'].join('-');
