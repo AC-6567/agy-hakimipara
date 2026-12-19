@@ -112,7 +112,7 @@ for (const sandbox of [true, false])
     const status = () => action('read');
     try {
       await mgr.init();
-      const market = createExtensionMarket({ extensionManager: mgr, pluginVersion: '4.1.14' });
+      const market = createExtensionMarket({ extensionManager: mgr, pluginVersion: '4.2.0' });
       const ask = await market.installLocal({ zipBase64: zip.toString('base64') });
       assert.equal(ask.needConfirm, true, JSON.stringify(ask));
       assert.deepEqual(ask.capabilities, ['filesystem']);

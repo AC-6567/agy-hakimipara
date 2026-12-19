@@ -9,7 +9,7 @@
   "author": "HAKIMI☆PARA Community",
   "license": "MIT",
   "api": 1,
-  "minPluginVersion": "4.1.14",
+  "minPluginVersion": "4.2.0",
   "capabilities": [
     "filesystem"
   ]
