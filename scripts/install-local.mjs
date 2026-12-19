@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execSync } from 'node:child_process';
+import { execSync, execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { copyTreeSafeSync, inferUpdateChannel, INSTALL_META_FILE, readGitHeadMeta, resolveRepoSlug, sameDependencies } from '../src/self-updater.js';
 
@@ -116,11 +116,13 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
       if (fs.existsSync(dstNodeModules)) {
         fs.rmSync(dstNodeModules, { recursive: true, force: true });
       }
-      execSync('npm install --omit=dev --no-audit --no-fund --prefer-offline', {
-        cwd: dstDir,
-        stdio: 'inherit',
-        timeout: 45_000,
-      });
+      // Windows 上超时结束 cmd.exe 不会结束 npm，遗留进程会和离线复制、清理争用目录。
+      const npmCli = [process.env.npm_execpath, path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')]
+        .find(p => p && path.isAbsolute(p) && path.basename(p) === 'npm-cli.js' && fs.existsSync(p));
+      const opts = { cwd: dstDir, stdio: 'inherit', timeout: 120_000, windowsHide: true };
+      const args = ['install', '--omit=dev', '--no-audit', '--no-fund', '--prefer-offline'];
+      if (npmCli) execFileSync(process.execPath, [npmCli, ...args], opts);
+      else execSync('npm ' + args.join(' '), opts);
     } catch (npmErr) {
       if (hasValidDeps(repoRoot)) {
         copyTreeSafeSync(srcNodeModules, dstNodeModules);
