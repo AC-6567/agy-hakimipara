@@ -27,11 +27,28 @@ const format = (v) =>
 
 // Synchronous transactions in the plugin worker. Never fall back to an empty
 // profile on parse errors; leave the original available for recovery.
+const projections = new Map();
+function attach(s, id, now) {
+  if (!s.hybrid) {
+    // Old local inferences are not evidence for the host. Keep personal artifacts.
+    s.hybrid = true;
+    s.topics = {};
+    s.habits = {};
+    s.mood = null;
+    s.pending = null;
+  }
+  const cached = projections.get(id);
+  if (cached && (!s.enabled || now - cached.at >= 600000)) projections.delete(id);
+  const host = projections.get(id)?.profile || null;
+  Object.defineProperty(s, 'host', { value: host, configurable: true });
+}
 function transact(fn) {
   const raw = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '{}';
   const db = JSON.parse(raw);
   if (!db || typeof db !== 'object' || Array.isArray(db)) throw new Error('心情记录格式异常');
-  const result = fn(db, Date.now());
+  const now = Date.now();
+  for (const [id, s] of Object.entries(db)) attach(s, id, now);
+  const result = fn(db, now);
   const next = JSON.stringify(db);
   if (next !== raw) {
     fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -44,7 +61,7 @@ function change(s, action, k, t) {
   if (action === '停用') return revoke(s, k, t);
   if (action === '恢复' && s.blocked.includes(k)) s.blocked = s.blocked.filter((x) => x !== k);
   else if (action === '完成' && s.wishes.includes(k)) s.wishes = s.wishes.filter((x) => x !== k);
-  else if (action === '平复') {
+  else if (action === '平复' && !s.hybrid) {
     s.mood = { v: 0, b: 0, at: t };
     s.lastMood = 0;
     k = '心情';
@@ -61,7 +78,7 @@ function change(s, action, k, t) {
   return true;
 }
 const help =
-  '/心 开启 ｜ 状态 ｜ 日记 ｜ 梦境 ｜ 成长 ｜ 平复 ｜ 完成 摄影 ｜ 停用 摄影 ｜ 恢复 摄影 ｜ 暂停 ｜ 清空 确认';
+  '/心 开启 ｜ 状态 ｜ 日记 ｜ 梦境 ｜ 成长 ｜ 完成 摄影 ｜ 停用 摄影 ｜ 恢复 摄影 ｜ 暂停 ｜ 清空 确认';
 function command(ctx) {
   const reply = (text) => ({ handled: true, reply: text });
   if (!owner(ctx)) return { handled: true };
@@ -72,13 +89,18 @@ function command(ctx) {
   return transact((db, t) => {
     const id = hash(ctx.sessionKey);
     if (action === '清空' && k === '确认') {
+      projections.delete(id);
       delete db[id];
       return reply('本会话记录已清空，已停止学习。');
     }
     if (action === '开启' && !db[id]) {
       db[id] = fresh(t);
+      attach(db[id], id, t);
       return reply(
-        '已开启本私聊的哈基米之心 · ' + id.slice(-6) + '。只记主题、日期和状态，不存聊天全文。\n' + help,
+        '已开启本私聊的哈基米之心 · ' +
+          id.slice(-6) +
+          '。请在主体依次发送 /成长 开启 和 /成长 联动。\n' +
+          help,
       );
     }
     const s = db[id];
@@ -119,41 +141,66 @@ function demo() {
   observe(s, '晚安', at + 2 * 86400000 + 6 * 3600000);
   const now = at + 3 * 86400000 - 9 * 3600000;
   observe(s, '早上好，你好可爱', now);
-  return view(s, now);
+  const sample = view(s, now);
+  sample.samples = [10, 24, 20, 8, -12, 0, 19, 33, 24, 37].map((v, i) => ({
+    v,
+    at: now - (9 - i) * 3600000,
+  }));
+  sample.interests = ['摄影', '星空', '绘画', '音乐'];
+  for (const k of sample.interests) sample.evidence[k] ||= ['2026-05-01', '2026-05-02'];
+  return sample;
 }
 const hidden = (label, run) => ({ label, hidden: true, run });
 export default {
   id: 'hakimi-heart',
   name: '哈基米之心',
-  version: '1.0.0',
+  version: '2.0.0',
   module: 'daily',
   capabilities: ['filesystem'],
   settings: [
-    { key: 'hints', label: '在原会话回复时提供心情和习惯提示', type: 'boolean', default: true },
+    { key: 'hints', label: '在原会话中提供梦境和生活灵感', type: 'boolean', default: true },
     { key: 'dreams', label: '晚安后从近期主题组合梦境', type: 'boolean', default: true },
     { key: 'share', label: '允许在宿主已有的主动搭话机会中分享生活灵感', type: 'boolean', default: false },
   ],
   commands: { '/心': command, '/heart': command },
   hooks: {
-    onMessage(ctx) {
-      if (
-        !owner(ctx) ||
-        !ctx.text ||
-        ctx.text.startsWith('/') ||
-        (ctx.rawText && ctx.rawText.trim() !== ctx.text.trim())
-      )
-        return {};
-      return transact((db, t) => {
-        const s = db[hash(ctx.sessionKey)];
-        if (s?.enabled) observe(s, ctx.text.trim(), t, ctx.config);
-        return {};
-      });
-    },
     onBeforeWake(ctx) {
       if (!ctx.isOwnerSession || !privateKey(ctx.sessionKey)) return {};
       return transact((db, t) => {
         const s = db[hash(ctx.sessionKey)];
-        return s?.enabled ? beforeWake(s, ctx, t) : {};
+        const id = hash(ctx.sessionKey);
+        projections.delete(id);
+        if (!s?.enabled || !ctx.heartSnapshot?.enabled || !ctx.heartSnapshot.linked) return {};
+        const profile = ctx.heartSnapshot;
+        projections.set(id, { profile, at: t });
+        attach(s, id, t);
+        advance(s, t, ctx.config);
+        for (const k of profile.blocked) {
+          if (s.topics[k]) {
+            delete s.topics[k];
+            s.dream = '';
+          }
+          s.wishes = s.wishes.filter((x) => x !== k);
+          s.today = s.today.filter((x) => x !== k);
+        }
+        const interaction = profile.interaction;
+        if (interaction && interaction.at > (s.lastSeen || 0)) {
+          s.lastSeen = interaction.at;
+          s.count++;
+          if (interaction.goodnight) s.sleep = t;
+          for (const k of interaction.topics) {
+            if (s.blocked.includes(k) || profile.blocked.includes(k)) continue;
+            s.topics[k] = [date(t)];
+            if (!s.today.includes(k)) s.today.push(k);
+            if (interaction.wish && !s.wishes.includes(k)) {
+              s.wishes.push(k);
+              s.events.unshift({ at: t, why: '共同心愿 · ' + k });
+              s.events = s.events.slice(0, 40);
+            }
+          }
+        }
+        if (profile.quiet || profile.sleeping) return {};
+        return beforeWake(s, ctx, t);
       });
     },
     onAfterReply(ctx) {
@@ -176,7 +223,7 @@ export default {
   },
   setupGuide: () => ({
     title: '哈基米之心',
-    summary: '主人私聊发送 /心 开启。每个会话单独授权，体验示例不写入记忆。',
+    summary: '主人私聊依次发送 /成长 开启、/成长 联动、/心 开启。再次聊天后同步。示例不会保存。',
     panelAction: 'panel',
     panelTitle: '心情手记',
     panelHeight: 680,

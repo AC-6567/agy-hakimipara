@@ -1,8 +1,8 @@
 {
   "id": "hakimi-heart",
   "name": "哈基米之心",
-  "version": "1.0.0",
-  "description": "主人私聊的情绪、心愿、生活灵感、梦境、成长手记与跨天习惯。原话不落盘，逐个会话开启。",
+  "version": "2.0.0",
+  "description": "与主体人格成长联动，提供心愿、生活灵感、梦境和手记。需支持 /成长 的主体。",
   "module": "daily",
   "capsuleId": "hakimi-heart",
   "capsuleLabel": "哈基米之心",

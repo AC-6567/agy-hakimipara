@@ -667,6 +667,10 @@ async function main() {
     affectionConfig: cfg.socialV2?.affection,
     getOwnerQq: () => cfg.ownerQQ,
     getOwnerWechatId: () => resolveOwnerWechatUid(),
+    getGrowthMood: () => {
+      const snap = companionState?.getSnapshot?.();
+      return snap?.config?.moodEnabled ? snap.mood : null;
+    },
     getIdentityLinks: () => getResolvedIdentityLinks({ includeUnresolved: false }),
     getMoodState: () => (typeof companionState !== 'undefined' ? companionState?.getState?.() : null), getRoleText: (sc) => roleHintForMode(sc), getRoleName: (sc) => resolveSessionRole(sc),
     log,
@@ -1574,7 +1578,7 @@ async function main() {
     getSocial: () => social,
     getSocialV2: () => socialV2,
     bumpSessionEpoch: () => { sessionEpoch += 1; },
-    agyDailySchedule, ncmTogether, extensionManager, remoteTaskRunner, joinRequestManager, trpgStore, repeatChain, factCheckStore,
+    agyDailySchedule, ncmTogether, extensionManager, sqliteMemory, remoteTaskRunner, joinRequestManager, trpgStore, repeatChain, factCheckStore,
     factCheckAutoCooldown, pendingFactCheckPrevCooldown, pendingFactCheckByKey, silenceJudge,
     semanticAux, convKey, matchesPlatformScopedList, modeAllowed, allowed, ignoredSender,
     isSessionAllowedInCurrentMode, resolveGroupMemberName, resolveReplyInfo, segmentsToText,

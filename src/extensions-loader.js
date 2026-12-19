@@ -1096,18 +1096,18 @@ export function createExtensionManager({
     );
   }
 
-  function runHook(hookName, ctx = {}, { tickAllowlist = [] } = {}) {
+  function runHook(hookName, ctx = {}, { tickAllowlist = [], heartSnapshot = null } = {}) {
     const selected = hookName === 'onTick' ? new Set(tickAllowlist) : null;
     const dispatch = async () => {
       await servingBarrier;
       if (hookName === 'onMessage') enqueueObservations(ctx);
-      return dispatchHook(hookName, ctx, selected);
+      return dispatchHook(hookName, ctx, selected, hookName === 'onBeforeWake' && ctx.isOwnerSession === true ? heartSnapshot : null);
     };
     return hookName === 'onMessage' || hookName === 'onBeforeWake'
       ? trackWait(hookName, dispatch) : dispatch();
   }
 
-  async function dispatchHook(hookName, ctx, selected) {
+  async function dispatchHook(hookName, ctx, selected, heartSnapshot) {
     let blocked = false;
     let skip = false;
     const replies = [];
@@ -1144,6 +1144,7 @@ export function createExtensionManager({
         const res = await sandboxHost.runHook(hookName, {
           ctx,
           configs: getMatchingConfigs('hooks', hookName, selected),
+          heartSnapshot: registry.get('hakimi-heart')?.enabled && !disabledIds.has('hakimi-heart') ? heartSnapshot : null,
           only: Boolean(selected),
           disabledIds: [...disabledIds],
           timeoutMs: hookTimeoutMs,
@@ -1189,7 +1190,7 @@ export function createExtensionManager({
       try {
         const cfg = getConfig(rec.id, { maskSecrets: false });
         const res = await withTimeout(
-          fn({ ...ctx, config: cfg, getConfig: () => getConfig(rec.id, { maskSecrets: false }) }),
+          fn({ ...ctx, ...(rec.id === 'hakimi-heart' && hookName === 'onBeforeWake' ? { heartSnapshot } : {}), config: cfg, getConfig: () => getConfig(rec.id, { maskSecrets: false }) }),
           hookTimeoutMs,
           `ext:${rec.id}:${hookName}`,
         );

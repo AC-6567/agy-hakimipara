@@ -1061,6 +1061,22 @@ export function createExtensionMarket({
       }
 
       const existingPaths = listExistingExtensionTargets(normalized.id);
+      // A local Heart upgrade replaces the whole directory. Preserve only its
+      // bounded data file, never executable snapshots or a symlink target.
+      if (normalized.id === 'hakimi-heart' && existingPaths.includes(target)) {
+        const cache = path.join(target, '.hakimi-cache');
+        const state = path.join(cache, 'heart-v1.json');
+        if (!fs.lstatSync(target).isSymbolicLink() && fs.existsSync(cache)) {
+          if (fs.lstatSync(cache).isSymbolicLink()) throw new Error('心情记录目录不能是符号链接');
+          if (fs.existsSync(state)) {
+            const info = fs.lstatSync(state);
+            if (!info.isFile() || info.size > 8 * 1024 * 1024) throw new Error('心情记录异常，请先备份再升级');
+            const dest = path.join(stage, '.hakimi-cache');
+            fs.mkdirSync(dest, { recursive: true, mode: 0o700 });
+            fs.copyFileSync(state, path.join(dest, 'heart-v1.json'), fs.constants.COPYFILE_EXCL);
+          }
+        }
+      }
       for (const origPath of existingPaths) {
         if (fs.lstatSync(origPath).isSymbolicLink()) {
           throw new Error(`目标扩展包含符号链接，已拒绝覆盖：${path.basename(origPath)}`);

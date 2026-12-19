@@ -1,3 +1,4 @@
+import { createPersonalityGrowth } from './memory/personality-growth.js';
 import { createRecallExplainerMethod } from './memory/recall-explainer.js';
 import { blocksHabitCandidate, createSleepConsolidationMethods, HABIT_CORRECTION_CUE, shortHabitEnding } from './memory/sleep-consolidation.js';
 import { createAffectionAndProfileMethods } from './memory/affection-and-profiles.js';
@@ -118,6 +119,7 @@ export function createSqliteMemoryEngine({
   getOwnerWechatId = null,
   getIdentityLinks = null,
   getMoodState = null,
+  getGrowthMood = null,
   getRoleText = null,
   getRoleName = null,
   log = () => {},
@@ -916,6 +918,8 @@ export function createSqliteMemoryEngine({
     sanitizeDisplayName,
   });
 
+  const growth = createPersonalityGrowth({ db, getGrowthMood, resolveOwnerQq, resolveOwnerWechatId, writeAudit, isClosed: () => closed });
+
   function recordEvent({
     scope = '',
     groupId = '',
@@ -948,6 +952,10 @@ export function createSqliteMemoryEngine({
       const directEvidence = !isSelf && habitEvidence === true && /^\d{1,24}$/.test(uid);
       const evRes = stmtInsertEvent.run(sc, profileGid, uid, cleanName, cleanText, isSelf ? 1 : 0, now, directEvidence ? 1 : 0);
       upsertRawEventSegFts(evRes.lastInsertRowid, cleanName, cleanText);
+      if (directEvidence && sc.includes('private:')) {
+        try { growth.observe(sc, uid, cleanText, now); }
+        catch { log('[memory] 成长记录失败，继续处理普通记忆'); }
+      }
       // Only new review-only candidates, not established memory/role settings.
       // Match real chat origin and exact scope/owner, never identity aliases.
       if (directEvidence && HABIT_CORRECTION_CUE.test(cleanText)) {
@@ -3342,6 +3350,7 @@ export function createSqliteMemoryEngine({
     rebuildWordGraphForScope,
     pickDormantFact,
     clearRecentInjections,
+    growth,
     approvedPrivateTopic,
     privateInteractionHint,
     reviewPrivateHabit,

@@ -83,6 +83,14 @@
     </section>
 
     <section id="section-sqlite-memory" data-page="memory" class="card span-all mem-shell" hidden>
+      <details class="settings-group" id="personalityGrowth">
+          <summary>人格与成长 · 主人私聊</summary>
+          <div class="settings-content">
+            <p class="meta">在主人私聊发送 /成长 开启。近 30 天内，兴趣需两天，习惯需三天。停用后清除该项依据，恢复后重新积累。</p>
+            <p class="meta">联动只向已安装的 hakimi-heart 提供当前会话的主题、习惯、日期、变化和心情摘要。暂停成长会断开联动。旧手记需在插件中单独清除。</p>
+            <div id="growthProfiles" aria-live="polite"></div>
+          </div>
+      </details>
       <div class="mem-topbar">
         <div class="mem-top-tabs v2-main-tabs" id="memMainTabs" role="tablist" aria-label="长期记忆视图切换">
           <button type="button" class="mem-top-tab v2-main-tab is-active" data-mem-top="starmap" id="memTabStarmap" role="tab" aria-selected="true"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6.5" r="2"/><circle cx="18" cy="7.5" r="2"/><circle cx="12" cy="17.5" r="2.2"/><path d="m7.8 7.3 8.4.8M7.1 8.2l3.8 7.4M16.9 9.2l-3.8 6.4"/></svg>喵星图谱 <span class="mem-tab-badge" id="memTabStarmapCnt">0</span></button>

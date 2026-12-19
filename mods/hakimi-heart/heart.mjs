@@ -61,6 +61,7 @@ function note(s, t, why) {
   s.events.length = Math.min(40, s.events.length);
 }
 export function mood(s, t) {
+  if (s.hybrid) return s.host?.mood || { name: s.host ? '心情未开启' : '等待主体同步', v: 0, energy: 0 };
   const factor = 2 ** (-Math.max(0, t - s.mood.at) / (2 * HOUR));
   const v = Math.round(s.mood.v * factor),
     b = Math.round(s.mood.b * factor);
@@ -69,11 +70,16 @@ export function mood(s, t) {
   return { v, b, name };
 }
 function active(s, table, t, n) {
+  if (s.hybrid)
+    return (s.host?.[table === 'topics' ? 'interests' : 'habits'] || []).filter(
+      (k) => !s.blocked.includes(k),
+    );
   return Object.keys(s[table]).filter(
     (k) => !s.blocked.includes(k) && s[table][k].filter((d) => d >= date(t - 29 * DAY)).length >= n,
   );
 }
 function interests(s, t) {
+  if (s.hybrid) return active(s, 'topics', t, 2);
   return active(s, 'topics', t, 2).sort((a, b) => s.topics[b].at(-1).localeCompare(s.topics[a].at(-1)));
 }
 function remember(s, table, k, t, n) {
@@ -128,6 +134,10 @@ export function advance(s, t, c = {}) {
       '，' +
       (a === b ? '口袋里藏着一枚会发光的纽扣。' : '门后居然是' + b[3] + '。');
     s.dreamDay = date(t);
+    s.dreams = [
+      { day: s.dreamDay, line: s.dream },
+      ...(s.dreams || []).filter((d) => d.day !== s.dreamDay),
+    ].slice(0, 14);
     s.dreamTold = false;
     note(s, t, '醒来 · 从' + [...new Set([a[0], b[0]])].join('、') + '拼出一场梦');
   }
@@ -165,7 +175,7 @@ export function observe(s, text, t, c = {}) {
   }
   if (/晚安|睡了|睡觉了|睡啦/.test(text)) s.sleep = t;
   else if (s.sleep && /醒了|早上好|早安|睡不着/.test(text)) s.sleep = 0;
-  const hit = signals.find(([re]) => re.test(text));
+  const hit = !s.hybrid && signals.find(([re]) => re.test(text));
   if (hit && (!s.lastMood || t - s.lastMood >= 60000)) {
     const prev = mood(s, t);
     s.mood = {
@@ -179,23 +189,28 @@ export function observe(s, text, t, c = {}) {
   }
   for (const [k, re] of themes)
     if (re.test(text) && !s.blocked.includes(k)) {
-      remember(s, 'topics', k, t, 2);
+      if (s.hybrid)
+        s.topics[k] = [date(t)]; // one day stamp, only for dream fragments
+      else remember(s, 'topics', k, t, 2);
       if (!s.today.includes(k)) s.today.push(k);
       if (/下次|改天|以后一起|有空一起|想和你/.test(text) && !s.wishes.includes(k)) {
         s.wishes.push(k);
         note(s, t, '记下一件想一起做的事 · ' + k);
       }
     }
-  for (const [k, re] of patterns) if (re.test(text)) remember(s, 'habits', k, t, 3);
+  if (!s.hybrid) for (const [k, re] of patterns) if (re.test(text)) remember(s, 'habits', k, t, 3);
 }
 function thought(s, t) {
-  const pool = [...new Set([...s.wishes, ...interests(s, t)])].filter((k) => !s.blocked.includes(k));
+  const pool = [...new Set([...s.wishes, ...interests(s, t)])].filter(
+    (k) => !s.blocked.includes(k) && !s.host?.blocked.includes(k),
+  );
   if (!pool.length) return null;
   const ordinal = Math.floor((t + 8 * HOUR) / DAY);
   const k = pool[ordinal % pool.length];
   const related = branches[k];
   if (
     related &&
+    !s.host?.blocked.includes(related) &&
     !s.blocked.includes(related) &&
     !s.wishes.includes(k) &&
     Math.floor(ordinal / pool.length) % 3 === 1
@@ -218,14 +233,18 @@ export function view(s, t) {
   return {
     enabled: s.enabled,
     mood: mood(s, t),
-    sleeping: !!s.sleep,
+    hybrid: !!s.hybrid,
+    linked: !!s.host,
+    sleeping: s.host?.sleeping ?? !!s.sleep,
     interests: interests(s, t),
     habits: active(s, 'habits', t, 3),
     wishes: s.wishes,
     blocked: s.blocked,
     diary: s.diary,
-    events: s.events,
-    evidence: { ...s.topics, ...s.habits },
+    dreams: s.dreams || [],
+    samples: s.host?.samples || [],
+    events: [...(s.host?.events || []), ...s.events].sort((a, b) => b.at - a.at).slice(0, 40),
+    evidence: s.hybrid ? s.host?.evidence || {} : { ...s.topics, ...s.habits },
     dream: s.dreamDay === date(t) ? s.dream : '',
     thought: idea ? '我有点想' + idea[2] + '。' : '今天还想多听听你的近况。',
     count: s.count,
@@ -257,7 +276,7 @@ export function beforeWake(s, ctx, t) {
     s.shareAt = t;
   } else {
     if (!ctx.unreadCount || !text || /别|不要|不喜欢|不想|引用|转发|^[/>]/.test(text)) return {};
-    const habit = patterns.find(([k, re]) => v.habits.includes(k) && re.test(text));
+    const habit = !s.hybrid && patterns.find(([k, re]) => v.habits.includes(k) && re.test(text));
     if (habit) {
       lines.push(habit[2]);
       s.pending = { at: t, k: habit[0], kind: 'habit' };
@@ -266,9 +285,9 @@ export function beforeWake(s, ctx, t) {
       lines.push('可顺口说起这场虚构的梦，明确是梦：' + v.dream);
       s.dreamTold = true;
     }
-    if (v.mood.name !== '平静')
+    if (!s.hybrid && v.mood.name !== '平静')
       lines.push('此刻略感' + v.mood.name + '，只微调语气，不要求安慰，不给对方压力。');
-    const related = themes.find(([k, re]) => v.interests.includes(k) && re.test(text));
+    const related = !s.hybrid && themes.find(([k, re]) => v.interests.includes(k) && re.test(text));
     if (related && !habit) {
       lines.push('最近对' + related[0] + '感兴趣，可接着聊，别编造往事。');
       s.pending = { k: related[0], at: t, kind: 'interest' };

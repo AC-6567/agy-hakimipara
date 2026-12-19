@@ -131,9 +131,7 @@ for (const sandbox of [true, false])
       await msg('下次一起拍照，你好可爱 隐私样本xyz');
       await msg('听歌', { ...ctx, isOwner: false });
       await msg('读书', { ...ctx, sessionKey: 'wechat:private:123' });
-      const state = await status();
-      assert.deepEqual(state.state.wishes, ['摄影']);
-      assert.equal(state.state.count, 1);
+      assert.equal((await status()).state.count, 0);
       const wake = {
         ...ctx,
         reason: 'unread',
@@ -145,13 +143,51 @@ for (const sandbox of [true, false])
         (await mgr.runHook('onBeforeWake', { ...wake, isOwnerSession: false })).extraPrompts.length,
         0,
       );
-      assert.match((await mgr.runHook('onBeforeWake', wake)).extraPrompts[0].text, /害羞/);
+      assert.equal((await mgr.runHook('onBeforeWake', wake)).extraPrompts.length, 0);
+      const profile = {
+        enabled: true,
+        linked: true,
+        mood: { name: '愉快', v: 40, energy: 50 },
+        sleeping: false,
+        interests: ['摄影'],
+        habits: [],
+        events: [],
+        blocked: [],
+        evidence: { 摄影: ['2026-01-01', '2026-01-02'] },
+        interaction: { topics: ['摄影'], wish: true, at: Date.now() },
+      };
+      for (let i = 0; i < 2; i++)
+        assert.equal(
+          (await mgr.runHook('onBeforeWake', wake, { heartSnapshot: profile })).extraPrompts.length,
+          0,
+        );
+      const state = await status();
+      assert.equal(state.state.mood.name, '愉快');
+      assert.deepEqual(state.state.wishes, ['摄影']);
+      assert.deepEqual(state.state.interests, ['摄影']);
+      assert.equal(state.state.count, 1);
+      await mgr.runHook('onBeforeWake', wake);
+      assert.equal((await status()).state.linked, false);
+      const oldFile = path.join(dir, id, '.hakimi-cache', 'heart-v1.json');
+      const old = JSON.parse(fs.readFileSync(oldFile, 'utf8'));
+      delete old[state.id].hybrid;
+      old[state.id].diary = [{ day: '2026-01-01', line: '旧手记' }];
+      old[state.id].topics = { 绘画: ['2025-12-01', '2025-12-02'] };
+      fs.writeFileSync(oldFile, JSON.stringify(old));
+      const upgrade = await market.installLocal({ zipBase64: zip.toString('base64') }, { overwrite: true });
+      const updated = await market.installLocal(
+        {},
+        { approvalId: upgrade.approvalId, overwrite: true, confirmCapabilities: true },
+      );
+      assert.ok(updated.ok, JSON.stringify(updated));
+      assert.equal((await status()).state.diary[0].line, '旧手记');
+      assert.deepEqual((await status()).state.interests, []);
       await mgr.close();
       mgr = make();
       await mgr.init();
       assert.equal((await status()).state.count, 1);
       const saved = fs.readFileSync(path.join(dir, id, '.hakimi-cache', 'heart-v1.json'), 'utf8');
-      assert.doesNotMatch(saved, /隐私样本xyz|qq:private:123/);
+      assert.doesNotMatch(saved, /隐私样本xyz|qq:private:123|2025-12-02|愉快/);
       assert.ok((await action('change', { id: state.id, action: '完成', k: '摄影' })).changed);
       assert.deepEqual((await status()).state.wishes, []);
       await mgr.runCommand('/心 暂停', ctx);
