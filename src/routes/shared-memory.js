@@ -1,6 +1,8 @@
 /**
  * 跨端共享记忆账本与通用标准桥接管理路由模块 (src/routes/shared-memory.js)
  */
+import { settings, probe, botRates } from '../chat-bots.js';
+import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 
@@ -247,6 +249,68 @@ export function createSharedMemoryAndGenericRoutes(ctx) {
       const boundBridgePort = typeof getBoundBridgePort === 'function' ? getBoundBridgePort() : 3120;
       if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
         sendJson({ ok: false, error: '该通用桥接管理接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      const sticker = url.pathname.match(/^\/api\/generic\/admin\/(discord|telegram)\/stickers$/);
+      if (sticker && req.method === 'POST') {
+        const body = await readBody({ maxBytes:1500000 });
+        try { sendJson({ok:true, items:await genericAdapter.bots.manageSticker(sticker[1],body)}); }
+        catch (e) { sendJson({ok:false,error:e.message},400); }
+        return true;
+      }
+      const avatar = url.pathname.match(/^\/api\/generic\/admin\/(discord|telegram)\/avatar\/(\d{1,20})$/);
+      if (avatar && req.method === 'GET') {
+        sendJson({ ok:true, image:await genericAdapter.bots.avatar(avatar[1], avatar[2]) });
+        return true;
+      }
+      const history = url.pathname.match(/^\/api\/generic\/admin\/(discord|telegram)\/history$/);
+      if (history && ['GET', 'POST'].includes(req.method)) {
+        const key = history[1];
+        const file = path.join(ROOT, 'state', key + '-bot.json');
+        const body = req.method === 'POST' ? await readBody() : null;
+        const config = settings(key, fs.existsSync(file) ? readConfigObject(file) : {});
+        const rows = genericAdapter.bots.history(key);
+        if (body) {
+          const { scope, rate } = body;
+          if (!rows.some(r => scope === r.sessionKey || scope === r.sessionKey + '/' + r.user)) {
+            sendJson({ ok: false, error: '会话已失效，请刷新' }, 400);
+            return true;
+          }
+          if (rate === null) delete config.rates[scope];
+          else {
+            try { Object.assign(config.rates, botRates({ [scope]: rate })); }
+            catch { sendJson({ ok: false, error: '频率参数无效' }, 400); return true; }
+          }
+          atomicWriteJson(file, config);
+          genericAdapter.bots.setRates(key, config.rates);
+        }
+        sendJson({ ok: true, rows, rates: config.rates });
+        return true;
+      }
+      const botRoute = url.pathname.match(/^\/api\/generic\/admin\/(discord|telegram)(\/test)?$/);
+      if (botRoute && ['GET', 'POST'].includes(req.method)) {
+        const key = botRoute[1];
+        const file = path.join(ROOT, 'state', key + '-bot.json');
+        const body = req.method === 'POST' ? await readBody() : null;
+        let config = settings(key, fs.existsSync(file) ? readConfigObject(file) : {});
+        if (body) {
+          const next = { ...body, ownerQQ:cfg.ownerQQ };
+          if (config.ownerUser && body.ownerUser === config.ownerUser && config.ownerQQ !== String(cfg.ownerQQ)) {
+            sendJson({ ok:false, error:'QQ 主人已变化，请先清空绑定并保存，再重新绑定' }, 400);
+            return true;
+          }
+          try { config = settings(key, botRoute[2] ? { ...next, enabled: false } : next, config); }
+          catch (e) { sendJson({ ok: false, error: e.message }, 400); return true; }
+          if (botRoute[2]) {
+            try { sendJson({ ok: true, username: await probe(key, config) }); }
+            catch { sendJson({ ok: false, error: '认证失败，请检查 Token 与网络' }, 400); }
+            return true;
+          }
+          atomicWriteJson(file, config);
+          genericAdapter.bots.apply(key, config);
+        }
+        const { token, ...safe } = config;
+        sendJson({ ok: true, config: { ...safe, hasToken: !!token }, status: genericAdapter.bots.status(key) });
         return true;
       }
       if (req.method === 'GET' && url.pathname === '/api/generic/admin/config') {

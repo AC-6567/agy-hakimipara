@@ -33,6 +33,10 @@ export function compactCssPreservingStrings(cssText) {
     }
     out += ch;
     i += 1;
+    // Skip separator padding outside strings, preserving escaped punctuation.
+    if ((ch === ';' || ch === '{' || ch === ',') && src[i - 2] !== '\\') {
+      while (src[i] === ' ' || src[i] === '\t') i++;
+    }
   }
   return out
     .split('\n')

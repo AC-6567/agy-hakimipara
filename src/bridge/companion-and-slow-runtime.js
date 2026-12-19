@@ -1,3 +1,8 @@
+import { createChatBots, watchBotTurn } from '../chat-bots.js';
+import { botHistoryStore } from '../bot-history.js';
+import { botStickerShelf } from '../bot-stickers.js';
+import { callSenseVoiceAsr } from '../group-enhancements.js';
+import { synthesizeSpeech } from '../tts-engine.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createGenericChannelAdapter, normalizeGenericChannelConfig } from '../generic-adapter.js';
@@ -21,6 +26,7 @@ import { parsePlatformKey, isGroupSessionKey } from '../platform-key.js';
 import { SENSITIVE_RE } from '../sensitive.js';
 
 export function createCompanionAndSlowRuntime({
+  extensionManager,
   ROOT,
   CODE_ROOT,
   STATE_DIR,
@@ -86,6 +92,7 @@ export function createCompanionAndSlowRuntime({
     const chainEntry = prevChain.then(() => nextChain);
     genericChannelLocks.set(sessionId, chainEntry);
     await prevChain;
+    let unsubscribe;
 
     try {
       learnerSessions.add(sessionId);
@@ -106,10 +113,34 @@ export function createCompanionAndSlowRuntime({
       const injectEvery = Math.max(1, Number(cfg.role?.injectEveryNWakes ?? 12) || 12);
       const needRole = isFreshConv || rot.rotated || count === 1 || (count - 1) % injectEvery === 0;
       const roleHint = needRole ? currentRoleHintV2() : '';
-      const sharedMemBlock = gCfg.injectSharedMemoryPublic !== false
+      const owner = !!payload.owner && !payload.isGroup && payload.owner === String(cfg.ownerQQ);
+      if (payload.owner && !owner) return { ok:false };
+      let heartHint = '';
+      if (owner && cfg.socialV2?.memoryV2?.enabled !== false && sqliteMemory?.growth) {
+        const scope = convKey('private', payload.owner, 'qq');
+        const now = Date.now();
+        const growth = sqliteMemory.growth;
+        const text = payload.proactive ? '' : payload.row.text;
+        if (text) growth.observe(scope, payload.owner, text, now);
+        const profile = growth.snapshot(scope, now, text ? now : 0);
+        if (profile?.enabled && profile.linked) {
+          const snap = companionState.getSnapshot();
+          const mood = snap?.config?.moodEnabled === false ? null : snap?.mood;
+          const sleeping = snap?.circadian?.phase === 'sleeping';
+          if (payload.proactive && (sleeping || profile.quiet)) return { ok:true, silent:true };
+          const hook = await extensionManager.runHook('onBeforeWake', {
+            sessionKey:scope, isOwnerSession:true, reason:payload.proactive ? 'proactive' : 'private',
+            unreadCount:text ? 1 : 0, recentUserText:text,
+          }, { heartOnly:true, heartSnapshot:{ ...profile, sleeping, samples:mood ? profile.samples : [],
+            mood:mood ? { name:mood.label, v:mood.valence, energy:mood.arousal } : null } });
+          if (hook?.skip) return { ok:true, silent:true };
+          heartHint = (hook?.extraPrompts || []).filter(p => p.extensionId === 'hakimi-heart').map(p => p.text).join('\n').slice(0,1200);
+        }
+      }
+      const sharedMemBlock = owner || gCfg.injectSharedMemoryPublic !== false
         ? sharedMemory.buildPromptInjection({
-          isOwnerSession: false,
-          isGroupSession: true,
+          isOwnerSession: owner,
+          isGroupSession: !owner,
           contextQuery: payload.text,
         })
         : '';
@@ -118,26 +149,37 @@ export function createCompanionAndSlowRuntime({
       const safeText = sanitizeUntrustedText(payload.text);
       const promptBody = [
         `【外部通用桥接通道消息】频道=${payload.channelId}${payload.threadId ? ` 话题=${payload.threadId}` : ''} (${payload.isGroup ? '群聊/公共场景' : '私聊场景'})`,
-        `${safeSender}：${safeText}`,
+        payload.proactive ? '现在没有新消息。仅在有自然的未完话题时主动说一句，否则输出 [SILENT]。不要追问或催促。' : `${safeSender}：${safeText}`,
         '请直接输出你想回复的纯文本内容（自然简短，禁止使用 Markdown 代码块或列表格式，不要调用任何 QQ 发送工具；如果认为不需要回复请只输出 [SILENT]）。',
       ].join('\n');
 
       const fullPrompt = [
         roleHint ? `【当前角色设定】\n${roleHint}` : '',
         sharedMemBlock ? sharedMemBlock.trim() : '',
+        heartHint,
         promptBody,
       ].filter(Boolean).join('\n\n');
 
       const timeoutMs = payload.timeoutMs || gCfg.replyTimeoutMs || 120000;
+      const content = [{ type: 'text', text: fullPrompt }];
+      if (payload.loadImage) {
+        try { content.push(await payload.loadImage()); }
+        catch {
+          payload.row.text = payload.row.text.replace('[图片]', '[图片加载失败]');
+          if (!safeText.replace('[图片]', '').trim()) return { ok:true, silent:true };
+          content[0].text += '\n图片不可用，仅回复文字，不猜测图片内容。';
+        }
+      }
       learnerCollectors.delete(sessionId);
       const waitP = waitLearnerTurn(sessionId, timeoutMs);
       let needStopTurn = true;
       let accepted;
       try {
+        if (payload.row) unsubscribe = watchBotTurn(api, sessionId, payload.row);
         accepted = await api.sessions.prompt({
           sessionId,
           mode: 'queue',
-          content: [{ type: 'text', text: fullPrompt }],
+          content,
           promptPreview: `[外部通道] ${safeSender}：${safeText}`,
         });
       } catch (promptErr) {
@@ -178,6 +220,7 @@ export function createCompanionAndSlowRuntime({
     } catch (err) {
       return { ok: false, status: 500, error: err?.message ?? String(err) };
     } finally {
+      unsubscribe?.();
       releaseLock();
       if (genericChannelLocks.get(sessionId) === chainEntry) {
         genericChannelLocks.delete(sessionId);
@@ -189,6 +232,33 @@ export function createCompanionAndSlowRuntime({
     getConfig: () => getCfg().genericChannel,
     onMessage: handleGenericChannelMessage,
     log,
+  });
+
+  const botQuotaFile = path.join(STATE_DIR, 'chat-bot-quota.json');
+  genericAdapter.bots = createChatBots({
+    currentOwner: () => getCfg().ownerQQ,
+    archive: botHistoryStore(STATE_DIR, atomicWriteJson),
+    stickers: botStickerShelf(STATE_DIR, atomicWriteJson),
+    transcribe: async audioBuffer => (await callSenseVoiceAsr({
+      audioBuffer, fileName:'voice.ogg', mimeType:'audio/ogg', config:getCfg().socialV2?.smartChime,
+    })).text,
+    synthesize: async (text, signal) => {
+      const config = getCfg().socialV2?.voice?.tts;
+      if (!config?.enabled) return;
+      const speech = await synthesizeSpeech({ text, config, signal, roleName:readRoleState()?.role,
+        cacheDir:path.join(STATE_DIR, 'voice-cache') });
+      try {
+        if (speech.bytes > 8388608 || speech.displayText.trim() !== text.trim()) return;
+        const ext = path.extname(speech.fileName);
+        return { buffer:await fs.promises.readFile(speech.filePath), name:'voice' + ext,
+          method:/^\.(ogg|mp3|m4a)$/i.test(ext) ? 'sendVoice' : 'sendDocument' };
+      } finally { await fs.promises.unlink(speech.filePath).catch(() => {}); }
+    },
+    loadQuota: () => fs.existsSync(botQuotaFile) ? JSON.parse(fs.readFileSync(botQuotaFile, 'utf8')) : {},
+    saveQuota: quota => atomicWriteJson(botQuotaFile, quota),
+    reply: handleGenericChannelMessage,
+    predict: args => getCfg().semanticAux?.enabled ? getSemanticAux()?.judgeSilenceWithLlm(args) : null,
+    redact: text => SENSITIVE_RE.test(text) || hasKnownTokenFragment(text) ? '[敏感内容已隐藏]' : redactKnownTokensOnly(text),
   });
 
   cfgInit.ncm = normalizeNcmConfig(cfgInit.ncm ?? DEFAULT_NCM_CONFIG);

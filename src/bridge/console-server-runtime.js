@@ -5,6 +5,7 @@ import { assembleConsoleTemplate } from '../console-template-assembler.js';
 import { readConsoleHtmlCached } from '../console-template-assembler.js';
 import { isAllowedDockerBridgeHostHeader, isWhaleProtocolPath } from '../whale-wechat-adapter.js';
 import { syncLiveFfmpegPathFromDisk } from '../voice-core.js';
+import { settings, platforms } from '../chat-bots.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
@@ -1798,6 +1799,15 @@ export function startConsoleServerRuntime(deps) {
       try { socket.destroy(); } catch {}
     }
   });
+  server.once('listening', () => {
+    for (const key of platforms) {
+      try {
+        const file = path.join(ROOT, 'state', key + '-bot.json');
+        if (fs.existsSync(file)) genericAdapter.bots.apply(key, settings(key, readConfigObject(file)));
+      } catch { log('[bots] ' + key + ' 配置读取失败，未启动'); }
+    }
+  });
+  server.once('close', () => genericAdapter.bots?.close());
   server.listen(port, '127.0.0.1', () => {
     const actual = server.address()?.port ?? port;
     deps.desktopPetRuntime?.bindServerPort?.(actual, (boundP) => {

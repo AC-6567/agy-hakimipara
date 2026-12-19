@@ -101,6 +101,9 @@ for (const sandbox of [true, false])
       const r = await run(true);
       assert.equal(r.find((x) => x.extensionId === 'hakimi-heart').text, 'only-heart');
       assert.equal(r.find((x) => x.extensionId === 'other-plugin').text, 'none');
+      const linked = await mgr.runHook('onBeforeWake', { sessionKey:scope, isOwnerSession:true },
+        { heartOnly:true, heartSnapshot:{ probe:'linked-owner' } });
+      assert.deepEqual(linked.extraPrompts.map(p => [p.extensionId,p.text]), [['hakimi-heart','linked-owner']]);
       assert.ok((await run(false)).every((x) => x.text === 'none'));
     } finally {
       await mgr.close();
