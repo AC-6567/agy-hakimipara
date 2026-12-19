@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -200,3 +201,65 @@ for (const sandbox of [true, false])
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+test('商店正式安装检查最低版本，在线升级保留旧手记和心愿', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'heart-market-'));
+  const dir = path.join(tmp, 'extensions');
+  const src = fileURLToPath(new URL('../mods/hakimi-heart/', import.meta.url));
+  const manifest = JSON.parse(fs.readFileSync(path.join(src, 'extension.json')));
+  const id = manifest.id;
+  const files = fs.readdirSync(src).sort().map(f => [f, fs.readFileSync(path.join(src, f))]);
+  const targetZip = process.env.HEART_TEST_ZIP ? fs.readFileSync(process.env.HEART_TEST_ZIP) : createZipBuffer(files);
+  const oldVersion = '1.9.0';
+  const oldZip = createZipBuffer(files.map(([name, value]) => [name, name === 'extension.json'
+    ? JSON.stringify({ ...manifest, version: oldVersion })
+    : value]));
+  let version = manifest.version;
+  let zip = targetZip;
+  const indexUrl = 'https://example.invalid/market/index.json';
+  const getConfig = () => ({ extensions: { market: { sourceMode: 'custom', registryUrl: indexUrl } } });
+  const fetcher = async url => String(url).endsWith('/index.json')
+    ? { ok: true, status: 200, json: async () => ({ schema: 1, modules: [{
+      ...manifest, version, path: 'heart.zip', sha256: crypto.createHash('sha256').update(zip).digest('hex'),
+    }] }) }
+    : { ok: true, status: 200, arrayBuffer: async () => zip };
+  const mgr = createExtensionManager({ extensionsDir: dir, stateDir: tmp, sandbox: true });
+  const marketFor = pluginVersion => createExtensionMarket({ extensionManager: mgr, getConfig, pluginVersion, fetcher, retryMs: 10 });
+  const ctx = { sessionKey: 'qq:private:123', kind: 'private', isOwner: true };
+  try {
+    await mgr.init();
+    const oldHost = await marketFor('4.1.14').list({ force: true });
+    assert.match(oldHost.list.find(x => x.id === id).blocked, /4\.2\.0/);
+    const market = marketFor('4.2.0');
+    version = oldVersion;
+    zip = oldZip;
+    const offer = await market.install(id);
+    assert.equal(offer.needConfirm, true, JSON.stringify(offer));
+    assert.ok((await market.install(id, { confirmCapabilities: true, approvalId: offer.approvalId })).ok);
+    assert.match((await mgr.runCommand('/心 开启', ctx)).reply, /已开启/);
+    const state = (await mgr.runAction(id, 'read', {})).result;
+    const persisted = path.join(dir, id, '.hakimi-cache', 'heart-v1.json');
+    const record = JSON.parse(fs.readFileSync(persisted, 'utf8'));
+    assert.ok(record[state.id]);
+    record[state.id].diary = [{ day: '2026-01-01', line: '商店升级前的手记' }];
+    record[state.id].wishes = ['摄影'];
+    fs.writeFileSync(persisted, JSON.stringify(record));
+    const other = path.join(path.dirname(persisted), 'discard.txt');
+    fs.writeFileSync(other, 'not migrated');
+    version = manifest.version;
+    zip = targetZip;
+    const updateOffer = await market.install(id);
+    assert.equal(updateOffer.needConfirm, true, JSON.stringify(updateOffer));
+    const upgrade = await market.install(id, { confirmCapabilities: true, approvalId: updateOffer.approvalId });
+    assert.ok(upgrade.ok, JSON.stringify(upgrade));
+    assert.equal(upgrade.version, manifest.version);
+    const view = (await mgr.runAction(id, 'read', {})).result.state;
+    assert.equal(view.diary[0].line, '商店升级前的手记');
+    assert.deepEqual(view.wishes, ['摄影']);
+    assert.equal(fs.existsSync(other), false);
+    assert.ok((await mgr.runAction(id, 'example', {})).result.state.dream);
+  } finally {
+    await mgr.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
