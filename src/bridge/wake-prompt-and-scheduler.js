@@ -638,7 +638,7 @@ export function createWakePromptAndScheduler(deps) {
       && lastIncomingMsg && scopedSt.unread?.some(m => m.seq === lastIncomingMsg.seq && !m.isSelf)
       && !['proactiveCheck', 'ownerEventAlarm', 'ownerMorningAlarm', 'timeout', 'replyCheck'].includes(reason)
       ? (sqliteMemory.privateInteractionHint?.(key, lastIncomingMsg)
-        || (checkOwnerChat(key) && sqliteMemory.growth?.hint(key, lastIncomingMsg.plain, Date.now(), lastIncomingMsg.time))) : '';
+        || ((checkOwnerChat(key) || isGroupSessionKey(key)) && sqliteMemory.growth?.hint(key, lastIncomingMsg.plain, Date.now(), lastIncomingMsg.time))) : '';
     const effSqliteMemLine = (sqliteSkipped ? '' : sqliteMemLine)
       + (interactionHint ? `【本次相处提示】${interactionHint}\n\n` : '');
     const effSharedMemLine = sharedSkipped ? '' : sharedMemLine;

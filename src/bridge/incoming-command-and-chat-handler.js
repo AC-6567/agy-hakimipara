@@ -988,7 +988,10 @@ export function createIncomingCommandAndChatHandler({
     }
 
     if (/^\/成长(?:\s|$)/u.test(plainContent)) {
-      if (kind !== 'private' || !isOwner || ownerContext?.isTargetKey?.(key)) return;
+      if (!isOwner || ownerContext?.isTargetKey?.(key) || !['private', 'group'].includes(kind)) return;
+      if (kind === 'group' && (!Array.isArray(event.message) || !event.message.length ||
+          !event.message.every(seg => seg?.type === 'text') ||
+          event.message.map(seg => seg.data?.text).join('').trim() !== plainContent.trim())) return;
       const [, action, item] = plainContent.trim().split(/\s+/);
       const disabled = cfg.socialV2?.memoryV2?.enabled === false;
       const reply = disabled && !['暂停','断开','清空'].includes(action)

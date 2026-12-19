@@ -1948,12 +1948,15 @@ async function renderGrowthProfiles(payload) {
         };
       };
       control(top,p.enabled ? '暂停' : '开启');
-      if (p.enabled) control(top,p.linked ? '断开' : '联动');
+      if (p.enabled) add(top,'small','当前语气 · '+p.tone,'meta');
+      if (p.group) add(top,'small','仅本群 · 不与私聊共享','meta');
+      if (p.pendingTopic) add(host,'div','未完话题 · '+p.pendingTopic+'，仅在已批准的候选中优先考虑','meta');
+      if (p.enabled && !p.group) control(top,p.linked ? '断开' : '联动');
       if (p.preview) add(host,'div','最近十分钟的成长提示预览 · '+p.preview.reason,'meta');
       for (const [k,days] of Object.entries(p.evidence)) {
         const row = add(host,'div','','row');
         add(row,'span', k+' · '+(p.interests.includes(k)?'兴趣':p.habits.includes(k)?'习惯':'观察中'));
-        add(row,'small',days.join(' / '),'meta'); control(row,'停用',k);
+        add(row,'small',days.join(' / '),'meta'); control(row,'撤销',k); control(row,'停用',k);
       }
       for (const k of p.blocked) control(add(host,'div',k+' · 已停用','row'),'恢复',k);
       for (const e of p.events.slice(0,6)) add(host,'div',new Date(e.at).toLocaleString()+' · '+e.why,'meta');
