@@ -1327,11 +1327,14 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
       return;
     }
 
-    if (info.action === 'noinject' || info.action === 'update' || info.action === 'topic') {
+    if (['noinject', 'update', 'topic', 'habit'].includes(info.action)) {
       const target = pubArr.find((x) => Number(x.id) === fid) || dmArr.find((x) => Number(x.id) === fid);
       const rowEl = info.rowEl?.isConnected ? info.rowEl : pane.querySelector(`[data-fact-id="${fid}"]`);
       if (target && rowEl && rowEl.parentElement) {
-        if (info.action === 'topic') {
+        if (info.action === 'habit') {
+          if (info.review === 'reset_feedback') target.topic_sent_at = target.topic_echo_at = 0;
+          else target.ending_approved = Number(info.review === 'allow_ending');
+        } else if (info.action === 'topic') {
           target.topic_approved = Number(info.enabled);
           target.topic_sent_at = target.topic_echo_at = 0;
         } else if (info.action === 'noinject') {

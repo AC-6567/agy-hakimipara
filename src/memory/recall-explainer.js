@@ -229,7 +229,8 @@ export function createRecallExplainerMethod({
             AND kind = 'episodic' AND archived = 0 AND no_inject = 0
           ORDER BY event_date DESC, id DESC LIMIT 2`).all(row.id, sc, cleanSpeaker, row.visibility);
         reasonCode = matched ? 'habit_review_match' : 'habit_review_unrelated';
-        reason = (matched ? '当前表达匹配' : '当前表达无关') + '，候选习惯仅供核对，不自动注入。'
+        reason = (matched ? '当前表达匹配' : '当前表达无关') + (row.ending_approved ? '，已允许同私聊句尾联想。'
+          : row.topic_approved ? '，已允许私聊主动话题。' : '，候选习惯仅供核对，不自动注入。')
           + sources.map(s => ` #${s.id}（${s.event_date}）`).join('');
       } else if (Number(row.no_inject) === 1) {
         reasonCode = 'no_inject_card';

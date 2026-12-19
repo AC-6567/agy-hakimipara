@@ -97,6 +97,7 @@ function renderFactRowHtml(f, { allowArchive = true } = {}) {
   const kindPill = `<span class="mem-kind-pill${isEpisodic ? ' is-episodic' : ''}">${isEpisodic ? '短期事件' : '长期特征'}</span>`;
   const canApprove = reviewOnly && !f.topic_blocked && f.visibility === 'dm' && /提到「[\p{L}\p{N}]{2,16}」/u.test(f.content);
   const sentAt = Number(f.topic_sent_at);
+  const canEcho = reviewOnly && !f.topic_blocked && f.visibility === 'dm' && /短句末尾使用「[咯喽啦哒]」/.test(f.content);
   const echoAt = Number(f.topic_echo_at);
   const topicHistory = f.topic_approved && sentAt > 0 ? [
     '上次提起 ' + formatMemTime(sentAt),
@@ -104,7 +105,7 @@ function renderFactRowHtml(f, { allowArchive = true } = {}) {
     Date.now() < sentAt + 2 * 3600_000 ? '两小时内暂缓重复'
       : echoAt > sentAt && Date.now() - echoAt < 7 * 86400_000 ? '七天内优先考虑' : '常规排序',
   ].join(' · ') : '';
-  const noInjectPill = reviewOnly ? `<span class="mem-kind-pill">${f.topic_blocked ? '用户已纠正' : f.topic_approved ? '已允许本私聊话题' : '仅审阅'}</span>` : isNoInject
+  const noInjectPill = reviewOnly ? `<span class="mem-kind-pill">${f.topic_blocked ? '用户已纠正' : f.ending_approved ? '已允许句尾联想' : f.topic_approved ? '已允许本私聊话题' : '仅审阅'}</span>` : isNoInject
     ? '<span class="mem-kind-pill apple-badge-indigo" title="永久保留、永不自动清理，且绝不自动注入对话上下文（0 Token）">📌 永久不注入</span>'
     : '';
   return `<div class="mem-fact-item" data-fact-id="${f.id}">
@@ -120,6 +121,8 @@ function renderFactRowHtml(f, { allowArchive = true } = {}) {
         <button type="button" class="small" data-fact-noinject="${f.id}" data-noinject="${isNoInject ? '1' : '0'}" title="${isNoInject ? '恢复允许按相关度自动注入上下文' : '设为永久记忆卡：永不清理且绝不自动注入（0 Token）'}">${isNoInject ? '📤 恢复注入' : '📌 不注入'}</button>
         <button type="button" class="small" data-fact-meta-toggle="${f.id}">元信息</button>` }
         ${canApprove ? `<button type="button" class="small" data-topic-id="${f.id}" data-enabled="${f.topic_approved ? '0' : '1'}" title="仅主人私聊主动搭话可使用主题词，不发送原话，不改变唤醒频率">${f.topic_approved ? '撤销话题' : '允许主动话题'}</button>` : ''}
+        ${canEcho ? `<button type="button" class="small" data-habit-id="${f.id}" data-review="${f.ending_approved ? 'revoke_ending' : 'allow_ending'}">${f.ending_approved ? '撤销句尾联想' : '允许句尾联想'}</button>` : ''}
+        ${topicHistory ? `<button type="button" class="small" data-habit-id="${f.id}" data-review="reset_feedback" title="保留话题授权，清除这项反馈及临时排序">清除反馈</button>` : ''}
         ${allowArchive ? `<button type="button" class="small is-subtle-danger" data-fact-archive="${f.id}">归档</button>` : ''}
       </div>
     </div>
@@ -186,6 +189,22 @@ function bindFactRowActions(root, onReload) {
       } else {
         showConsoleToast('⚠️ 更新失败：请检查内容长度 (4~500 字)');
       }
+    });
+  });
+  root.querySelectorAll('[data-habit-id]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (btn.disabled) return;
+      const id = Number(btn.dataset.habitId);
+      const action = btn.dataset.review;
+      btn.disabled = true;
+      try {
+        const result = await api('/api/memory-v2/habit-review', 'POST', { id, action });
+        if (!result?.ok) throw new Error();
+        invokeReload({ action: 'habit', review: action, id, rowEl: btn.closest('.mem-fact-item') });
+        showConsoleToast(action === 'reset_feedback' ? '已清除本项反馈' : '句尾联想设置已更新');
+      } catch {
+        showConsoleToast('更新失败，请刷新并核对来源经历');
+      } finally { btn.disabled = false; }
     });
   });
   root.querySelectorAll('[data-topic-id]').forEach((btn) => {
