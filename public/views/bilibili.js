@@ -147,8 +147,7 @@ function renderBiliStatusCard(data) {
   if (authSec) authSec.classList.toggle('is-connected-compact', Boolean(st.loggedIn && st.account));
   if (st.loggedIn && st.account) {
     card.classList.remove('is-offline');
-    const qrStage = document.getElementById('biliQrStage');
-    if (qrStage) qrStage.hidden = true;
+    // Only the QR workflow may close an active scan.
     const cookieDet = authSec?.querySelector?.('details.settings-group');
     if (cookieDet) cookieDet.open = false;
     const acc = st.account;
@@ -183,15 +182,16 @@ function renderBiliStatusCard(data) {
   } else {
     if (authSec) authSec.classList.remove('is-connected-compact');
     card.classList.add('is-offline');
-    nameEl.textContent = st.onlineError ? 'B站登录态已过期' : '尚未连接 B 站账号';
-    badgeEl.textContent = st.onlineError ? '需重登' : '未登录';
-    badgeEl.className = st.onlineError ? 'pill r' : 'pill';
+    const pending = st.credentials?.present && !st.expired;
+    nameEl.textContent = st.expired ? 'B站登录态已过期' : pending ? 'B站登录状态待验证' : '尚未连接 B 站账号';
+    badgeEl.textContent = st.expired ? '需重登' : pending ? '待验证' : '未登录';
+    badgeEl.className = st.expired ? 'pill r' : 'pill';
     relBadgeEl.hidden = true;
     avatarImg.hidden = true;
     avatarFallback.innerHTML = '<svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6.5" width="18" height="13" rx="2.4"/><path d="m8 2.8 4 3.7 4-3.7"/></svg>';
     qrStartBtn.textContent = '生成扫码二维码';
     logoutBtn.hidden = !st.credentials?.present;
-    metaEl.textContent = st.onlineError || '点击右侧「生成扫码二维码」，用手机哔哩哔哩 App 扫一扫即可连接（凭据仅存本机 state/，绝不外传）。';
+    metaEl.textContent = st.onlineError || (pending && '请点击验证登录状态') || '点击右侧「生成扫码二维码」，用手机哔哩哔哩 App 扫一扫即可连接（凭据仅存本机 state/，绝不外传）。';
   }
 
   if (diagEl) {
@@ -263,6 +263,7 @@ async function startBiliQrFlow() {
   const refreshBtn = document.getElementById('biliQrRefreshBtn');
   const metaEl = document.getElementById('biliAccountMeta');
   stopBiliQrPollLoop();
+  biliActiveQrId = '';
   const prevLabel = startBtn ? startBtn.textContent : '生成扫码二维码';
   if (startBtn) {
     startBtn.disabled = true;
@@ -277,6 +278,7 @@ async function startBiliQrFlow() {
       showConsoleToast('❌ ' + errMsg);
       return;
     }
+    const scanId = r.id;
     biliActiveQrId = r.id;
     img.src = r.image;
     title.textContent = '请使用手机哔哩哔哩 App 扫描二维码';
@@ -288,7 +290,8 @@ async function startBiliQrFlow() {
     biliQrPollTimer = setInterval(async () => {
       if (document.hidden || currentConsolePage !== 'bilibili' || !biliActiveQrId) return;
       try {
-        const p = await api('/api/bili/admin/qr/poll', 'POST', { id: biliActiveQrId });
+        const p = await api('/api/bili/admin/qr/poll', 'POST', { id: scanId });
+        if (scanId !== biliActiveQrId) return;
         if (!p.ok) {
           title.textContent = '扫码状态异常';
           hint.textContent = p.error || '请点击重新生成';
@@ -351,6 +354,7 @@ document.getElementById('biliLogoutBtn')?.addEventListener('click', async () => 
   const ok = await uiConfirm('确定要退出当前连接的 B 站账号并清除本机保存的登录凭据吗？');
   if (!ok) return;
   stopBiliQrPollLoop();
+  biliActiveQrId = '';
   document.getElementById('biliQrStage').hidden = true;
   await api('/api/bili/admin/logout', 'POST', {});
   await refreshBiliAdmin({ verify: false, fillForm: false });

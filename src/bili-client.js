@@ -721,7 +721,7 @@ export function createBiliClient({
       return navCache.data;
     }
     const j = await apiGetJson(`${API_ORIGIN}/x/web-interface/nav`, { cred, signal });
-    if (j?.code === 0 || j?.data?.wbi_img) {
+    if (j?.code === 0 || j?.code === -101 || j?.data?.wbi_img) {
       navCache = { at: now(), mid: credMidKey, data: j };
     }
     return j;
@@ -1069,11 +1069,16 @@ export function createBiliClient({
       level: cred.level || 0,
       savedAt: cred.savedAt || '',
     };
-    let onlineValid = true;
+    const cached = navCache.mid === cred.sessdata.slice(0, 12) && now() - navCache.at < NAV_TTL_MS ? navCache.data : null;
+    let onlineValid = false;
+    let expired = false;
     let onlineError = '';
 
-    if (verifyOnline || !account.mid || !account.uname) {
-      const nav = await getNav({ cred, force: verifyOnline });
+    if (verifyOnline || cached || !account.mid || !account.uname) {
+      const nav = verifyOnline || !cached
+        ? await getNav({ cred, force: verifyOnline }).catch(() => null) : cached;
+      onlineValid = nav?.code === 0 && nav?.data?.isLogin === true;
+      expired = nav?.code === -101 || (nav?.code === 0 && nav?.data?.isLogin === false);
       if (nav?.code === 0 && nav?.data?.isLogin) {
         account = {
           mid: String(nav.data.mid),
@@ -1084,11 +1089,11 @@ export function createBiliClient({
           vipLabel: String(nav.data.vip_label?.text ?? ''),
           savedAt: cred.savedAt || '',
         };
-      } else if (nav?.code === -101) {
-        onlineValid = false;
+      } else if (expired) {
         onlineError = 'B站 Cookie 已过期，请重新扫码登录';
-      } else if (nav?.code && nav.code !== 0) {
-        onlineError = nav.message || `校验异常 (${nav.code})`;
+      } else {
+        onlineError = '暂时无法验证 B 站登录状态，请稍后重试';
+        if (navCache.mid === cred.sessdata.slice(0, 12)) navCache.data = null;
       }
     }
 
@@ -1099,6 +1104,7 @@ export function createBiliClient({
 
     return {
       loggedIn: onlineValid && Boolean(account.mid),
+      expired,
       onlineValid,
       onlineError,
       credentials: {

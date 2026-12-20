@@ -951,7 +951,7 @@ export function createWakePromptAndScheduler(deps) {
         ? `【目标会话】${key}（本轮为免写工具极速直出回合，收尾请直接单轮输出 <cat-reply> / <cat-silent/> / <lookup/>。必要时可使用本轮可用的只读媒体工具，本会话身份已由 CLI 绑定，传 key 并省略 token）\n\n`
         : `【目标会话】${key}（本轮已锁定发消息写工具，请单轮直出标签响应；仅调用只读辅助工具时传 token="${st.agentToken}"）\n\n`)
       : tokenLine;
-    const effectiveAffectionGuideLine = (isReadOnlyFastTurn && affectionGuideLine)
+    const effectiveAffectionGuideLine = (fastTagEnabled && !preSleepEnabled && affectionGuideLine)
       ? '【好感度姿态(-20~100)】按画像关系分展现亲疏态度；若本轮对方明显暖心投缘(+1~+5)或无礼冒犯(-2~-8)，直接在 `<cat-reply affection="+2" target="对方昵称或QQ号" reason="简短原因">` 属性中附带（平淡日常无需填）。\n\n'
       : affectionGuideLine;
     const effPreSleepLine = directText || !useDiet
@@ -966,7 +966,9 @@ export function createWakePromptAndScheduler(deps) {
     const effLazyToolHintLine = useDiet || directText ? '' : lazyToolHintLine;
     const effReplyLine = !directText && (!useDiet || allowReplyWaitNow || lastMsgUnfinished) ? replyLine : '';
     const effWakeLine = useDiet ? '' : wakeLine;
-    const effAffectionGuideLine = useDiet ? '' : effectiveAffectionGuideLine;
+    const effAffectionGuideLine = !useDiet ? effectiveAffectionGuideLine
+      : fastTagEnabled && !preSleepEnabled && affectionGuideLine
+        ? '明显暖心或冒犯时可用 <cat-reply affection="+2" target="对方QQ号" reason="简短原因">，日常不填。\n' : '';
     const deltaSnapshotActive = Boolean(useDiet && cfg.socialV2?.fastPath?.deltaSnapshot !== false && dietCursor);
     const ambientContextBlock = companionLine + scheduleLine + groupStyleLine;
     const ambientContextSig = hashDietTextSig(ambientContextBlock);
