@@ -394,7 +394,7 @@ test('3. 插件商店升级：免安装选包直投 (rawInput)、零冲突纯源
         author: 'IssueAuthor',
         license: 'MIT',
         api: 1,
-        minPluginVersion: '3.1.5',
+        minPluginVersion: '4.1.6',
         requires: [],
         capabilities: [],
       }, null, 2), 'utf8')],
@@ -413,6 +413,8 @@ test('3. 插件商店升级：免安装选包直投 (rawInput)、零冲突纯源
     const imported = await importZipIntoRegistry(localZipFile, registryDir, { apply: true });
     assert.equal(imported.ok, true);
     assert.equal(imported.applied, true);
+    assert.equal(imported.sizeBytes, sampleZipBuf.length);
+    assert.equal(imported.sha256, (await import('node:crypto')).createHash('sha256').update(sampleZipBuf).digest('hex'));
     assert.equal(fs.existsSync(path.join(registryDir, 'packages', 'issue-bot-mod-v1.0.0.zip')), true);
     const builtIdx = JSON.parse(fs.readFileSync(path.join(registryDir, 'index.json'), 'utf8'));
     assert.equal(builtIdx.modules.length, 1);
