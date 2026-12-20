@@ -190,3 +190,22 @@ test('Assembled console HTML includes Small-Model Hub in Overview, decoupled Vec
   assert.ok(assembled.includes('/views/small-model-hub.js'), 'console.html should load small-model-hub.js');
   assert.ok(assembled.includes('/views/sidebar-customizer.js'), 'console.html should load sidebar-customizer.js');
 });
+
+test('小模型只展示目录返回的 ID，旧选择保留并标记，外部输入不被刷新覆盖', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const select = { value: 'off' };
+  const window = {};
+  const document = {readyState: 'loading', addEventListener() {}, getElementById: id => id === 'smhModelSelect' ? select : null};
+  runInNewContext(fs.readFileSync(new URL('../public/views/small-model-hub.js', import.meta.url), 'utf8'), {window, document});
+  window.updateSmallModelCatalog();
+  assert.doesNotMatch(select.innerHTML, /value="agy:/);
+  window.smhAgyCatalog = [{id: 'example-high'}, {id: 'example-high'}];
+  select.value = 'agy:retired';
+  window.updateSmallModelCatalog();
+  assert.match(select.innerHTML, /retired（已配置，当前列表未确认）/);
+  assert.equal(select.innerHTML.match(/value="agy:example-high"/g).length, 1);
+  assert.doesNotMatch(select.innerHTML, /example-low/);
+  select.value = 'custom-openai';
+  window.updateSmallModelCatalog();
+  assert.equal(select.value, 'custom-openai');
+});

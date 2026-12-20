@@ -979,6 +979,10 @@ function renderBotAgyHomePanel(agyInfo) {
 }
 
 const EXT_OPENAI_PRESETS = {
+  qwen: { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
+  glm: { baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4.7-flash' },
+  qianfan: { baseUrl: 'https://qianfan.baidubce.com/v2', model: 'ernie-4.5-turbo-128k' },
+
   deepseek: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
   openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
   siliconflow: { baseUrl: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3' },
@@ -1166,6 +1170,12 @@ document.querySelectorAll('[data-ext-preset]').forEach((btn) => {
     if (!preset) return;
     const urlInput = document.getElementById('obOpenaiBaseUrl');
     const modInput = document.getElementById('obOpenaiModel');
+    if (urlInput && urlInput.value !== preset.baseUrl) {
+      const key = document.getElementById('obOpenaiApiKey');
+      if (key) key.value = '';
+      const badge = document.getElementById('obOpenaiKeyBadge');
+      if (badge) badge.textContent = '切换服务商后请填写对应 API Key';
+    }
     if (urlInput) urlInput.value = preset.baseUrl;
     if (modInput) modInput.value = preset.model;
     const testMsg = document.getElementById('obExtApiTestMsg');

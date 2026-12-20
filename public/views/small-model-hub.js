@@ -16,11 +16,6 @@
     },
   };
 
-  var RECOMMENDED_LIGHT_MODELS = [
-    { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash · 极速轻量（推荐）' },
-    { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low) · 均衡省流' },
-  ];
-
   function esc(str) {
     return String(str == null ? '' : str)
       .replace(/&/g, '&amp;')
@@ -32,28 +27,12 @@
   function collectCatalogLightModels() {
     var seen = Object.create(null);
     var out = [];
-    RECOMMENDED_LIGHT_MODELS.forEach(function (m) {
-      seen[m.id] = true;
-      out.push({ id: m.id, label: m.label });
+    (window.smhAgyCatalog || []).forEach(function (item) {
+      var id = String(item.id || '').trim();
+      if (!id || seen[id]) return;
+      seen[id] = true;
+      out.push({ id: id, label: item.name && item.name !== id ? item.name + ' · ' + id : id });
     });
-    try {
-      if (typeof msFamilies !== 'undefined' && Array.isArray(msFamilies)) {
-        msFamilies.forEach(function (fam) {
-          var bid = String((fam && fam.baseId) || '').trim();
-          if (!bid) return;
-          var clean = String(fam.cleanName || bid).trim();
-          var variants = /hydrogen|neon|carbon|argon/i.test(bid) && !/-(?:low|medium|high|max)$/i.test(bid)
-            ? [bid + '-low', bid]
-            : [bid];
-          variants.forEach(function (vid) {
-            if (seen[vid]) return;
-            seen[vid] = true;
-            var tag = /flash|low|haiku|mini|lite/i.test(vid) ? ' · 轻量' : '';
-            out.push({ id: vid, label: (vid.endsWith('-low') ? clean + ' (Low)' : clean) + tag + ' · ' + vid });
-          });
-        });
-      }
-    } catch (_) {}
     return out;
   }
 
@@ -87,13 +66,13 @@
       var targetId = curVal.slice(4);
       hasCurAgy = catalog.some(function (x) { return x.id === targetId; });
       if (!hasCurAgy && targetId) {
-        catalog.unshift({ id: targetId, label: targetId + '（当前已配）' });
+        catalog.unshift({ id: targetId, label: targetId + '（已配置，当前列表未确认）' });
       }
     }
 
     var optsHtml = [];
     optsHtml.push('<option value="off">不使用小模型（纯 0-Token 本地规则）</option>');
-    optsHtml.push('<optgroup label="客户端内置轻量模型（免填 Key）">');
+    optsHtml.push('<optgroup label="AGY 账号模型（消耗配额）">');
     catalog.forEach(function (m) {
       optsHtml.push('<option value="agy:' + esc(m.id) + '">' + esc(m.label) + '</option>');
     });
@@ -236,11 +215,8 @@
       ? modelVal.slice(4)
       : ((hubState.semanticAux && hubState.semanticAux.antigravityModel) || 'gemini-4-hydrogen-low');
 
-    // 如果用户选了需要小模型的预判策略，但小模型选在 off，自动帮他切到默认推荐轻量模型！
     if (!semEnabled && (stratVal === 'hybrid_active' || stratVal === 'llm_all_active')) {
-      semEnabled = true;
-      backend = 'antigravity';
-      agyModel = 'gemini-3.8-flash';
+      throw new Error('请先选择可用的 AGY 模型或配置自定义 API');
     }
 
     var sjMode = 'active';
@@ -414,15 +390,15 @@
     });
   }
 
+  window.updateSmallModelCatalog = function () {
+    var value = document.getElementById('smhModelSelect')?.value || 'off';
+    populateModelDropdown({ enabled: value !== 'off', backend: value === 'custom-openai' ? 'openai-compatible' : 'antigravity', antigravityModel: value.slice(4) });
+  };
   window.refreshSmallModelHub = refreshSmallModelHub;
 
   function boot() {
     bindSmallModelHubEvents();
     void refreshSmallModelHub();
-    // 当主模型目录异步加载完后，补刷一次下拉列表以收录全部客户端轻量模型
-    setTimeout(function () {
-      if (hubState.loaded) populateModelDropdown(hubState.semanticAux);
-    }, 1600);
   }
 
   if (document.readyState === 'loading') {
