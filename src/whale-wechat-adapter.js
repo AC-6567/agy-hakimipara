@@ -8,6 +8,7 @@
  * - 入站同步/流式首泡推理、并发/直通多模态视觉、0-Token 海豹 TRPG + 短局桌游路由与专属隔离端口：本文件
  */
 
+import { hasSoupReveal } from './tabletop-games.js';
 import crypto, { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -1060,7 +1061,7 @@ export function createWhaleWeChatAdapter({
     }
 
     const maybeSettleTabletopSoup = (replyStr) => {
-      if (tabletopAiDirective && trpgStore?.tabletop && String(replyStr || '').includes('【汤底揭晓】')) {
+      if (tabletopAiDirective && trpgStore?.tabletop && hasSoupReveal(replyStr)) {
         try {
           const settled = trpgStore.tabletop.settleSolvedSoup?.(sessionKey);
           if (settled?.closingNotice) {

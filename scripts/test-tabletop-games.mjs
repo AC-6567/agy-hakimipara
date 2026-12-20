@@ -1,3 +1,4 @@
+import { sanitizeUntrustedText } from '../src/qq-model-view.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,6 +10,7 @@ import {
   BUILTIN_TURTLE_SOUPS,
   BUILTIN_UNDERCOVER_PAIRS,
   createTabletopGameManager,
+  hasSoupReveal,
   isOocRemark,
   normalizeTabletopConfig,
 } from '../src/tabletop-games.js';
@@ -287,7 +289,13 @@ test('海龟汤完整闭环：AI 汤主唤醒指令 + 【汤底揭晓】自动�
     assert.match(qRes.aiHostDirective, /【汤底揭晓】/);
 
     // 4. 当 AI 汤主回复包含【汤底揭晓】时，自动结算散桌并释放入座拦截
-    const settled = mgr.settleSolvedSoup(groupKey);
+    assert.equal(hasSoupReveal('未完汤底揭晓：不是答案'), false);
+    assert.equal(hasSoupReveal('【汤底揭晓]'), false);
+    assert.equal(hasSoupReveal('恭喜！【汤底揭晓】'), true);
+    assert.equal(hasSoupReveal('[ 汤底揭晓 ]'), true);
+    const marker = sanitizeUntrustedText('【汤底揭晓】');
+    assert.ok(sanitizeUntrustedText(qRes.aiHostDirective).includes(marker));
+    const settled = hasSoupReveal(marker) && mgr.settleSolvedSoup(groupKey);
     assert.equal(settled?.settled, true);
     assert.equal(countActiveTables(mgr), 0);
     assert.equal(isPlayerSeated(mgr, groupKey, '3001'), false);
@@ -693,7 +701,7 @@ test('Pillar 3: 本地题库骨架 — JSON 与 YAML 自定义题包热导入/�
       },
       lastSendSucceeded: (targetKey) => targetKey !== 'private:5002',
       recordSentMessagesV2: (targetKey, texts) => {
-        if (texts.join('\n').includes('【汤底揭晓】')) {
+        if (hasSoupReveal(texts.join('\n'))) {
           trpgStore.tabletop.settleSolvedSoup(targetKey);
         }
       },
