@@ -628,6 +628,8 @@ export function createBiliClient({
     const parts = [];
     if (cred && cred.sessdata) {
       parts.push(`SESSDATA=${cred.sessdata}`, `bili_jct=${cred.bili_jct}`);
+      const accountId = cred.mid || cred.dedeUserId;
+      if (SAFE_MID_RE.test(String(accountId))) parts.push(`DedeUserID=${accountId}`);
     }
     if (bundle.buvid3) parts.push(`buvid3=${bundle.buvid3}`);
     if (bundle.buvid4) parts.push(`buvid4=${bundle.buvid4}`);
@@ -1333,19 +1335,39 @@ export function createBiliClient({
 
   async function readComments(type, oid, { limit, query, picturesOnly, cacheImages, cred, referer } = {}) {
     if (![1, 11, 12, 17].includes(Number(type)) || !/^[1-9]\d{0,23}$/.test(oid)) throw new Error('动态评论类型或 ID 无效');
-    const ps = query || picturesOnly ? 30 : pageSize(limit);
-    const res = await apiGetJson(API_ORIGIN + '/x/v2/reply?type=' + Number(type) + '&oid=' + oid + '&sort=2&ps=' + ps + '&pn=1', { cred, referer });
+    const wanted = pageSize(limit);
+    // /x/v2/reply accepts at most 20 per page. Keep ps stable across pages.
+    const ps = query || picturesOnly ? 20 : Math.min(20, wanted);
+    const url = API_ORIGIN + '/x/v2/reply?type=' + Number(type) + '&oid=' + oid + '&sort=2&ps=' + ps;
+    const res = await apiGetJson(url + '&pn=1', { cred, referer });
     if (res?.code !== 0 || !res.data) throw new Error('B 站评论读取失败');
-    const comments = selectComments(res.data, { query, picturesOnly, limit: pageSize(limit) });
+    const options = { query, picturesOnly, limit: wanted };
+    let commentsPartial = false;
+    let comments = selectComments(res.data, options);
+    const rows = res.data.replies || [];
+    const total = res.data.page?.count;
+    if (comments.length < wanted && rows.length === ps && (total == null || Number(total) > ps)) {
+      const next = await apiGetJson(url + '&pn=2', { cred, referer }).catch(() => null);
+      if (next?.code === 0 && next.data) {
+        // Share the ID set across pinned and repeated replies on both pages.
+        comments = selectComments({ ...res.data, replies: rows.concat(next.data.replies || []) }, options);
+      } else {
+        commentsPartial = true;
+      }
+    }
     const pics = comments.flatMap(c => c.pictures || []);
     if (cacheImages) await cachePictures(getStateDir(), pics);
-    return { comments, ...(pics.some(p => p.localImagePath) && { commentImageHint: '用 read_file(Path=localImagePath) 查看缓存的评论配图' }) };
+    return { comments, ...(commentsPartial && { commentsPartial: true }), ...(pics.some(p => p.localImagePath) && { commentImageHint: '用 read_file(Path=localImagePath) 查看缓存的评论配图' }) };
   }
 
   async function getUserDynamics(mid, { limit, cacheImages } = {}) {
     if (!/^[1-9]\d{0,19}$/.test(mid)) throw new Error('B 站 UID 无效');
-    const res = await apiGetJson(API_ORIGIN + '/x/polymer/web-dynamic/v1/feed/space?host_mid=' + mid,
-      { referer: 'https://space.bilibili.com/' + mid + '/dynamic', useCache: true });
+    const cred = loadStoredCred();
+    const nav = await getNav({ cred });
+    if (!nav?.data?.wbi_img) throw new Error('无法获取 B 站动态 WBI 签名密钥');
+    const query = signWbi({ host_mid: mid, features: 'itemOpusStyle' }, nav.data.wbi_img, now());
+    const res = await apiGetJson(API_ORIGIN + '/x/polymer/web-dynamic/v1/feed/space?' + query,
+      { cred, referer: 'https://space.bilibili.com/' + mid + '/dynamic' });
     if (res?.code !== 0 || !Array.isArray(res.data?.items)) throw new Error('B 站动态读取失败');
     const dynamics = res.data.items.slice(0, pageSize(limit)).map(dynamicSummary);
     if (cacheImages) await cachePictures(getStateDir(), dynamics.flatMap(d => d.pictures));
