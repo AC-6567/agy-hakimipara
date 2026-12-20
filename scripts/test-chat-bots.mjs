@@ -4,6 +4,15 @@ import { setImmediate as tick } from 'node:timers/promises';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { botConfigStore } from '../src/bot-credentials.js';
+function fakeVault() {
+  const entries = new Map();
+  return file => ({
+    getPassword: () => entries.get(file) ?? null,
+    setPassword: value => entries.set(file, value),
+    deleteCredential: () => entries.delete(file),
+  });
+}
 import { settings, createChatBots, telegramMessage, discordMessage } from '../src/chat-bots.js';
 import { createSharedMemoryAndGenericRoutes } from '../src/routes/shared-memory.js';
 import { atomicWriteJson, readConfigObject } from '../src/bridge/bootstrap-fs-and-lock.js';
@@ -67,7 +76,7 @@ test('admin API persists settings without returning tokens and rejects agent acc
   let liveRates;
   const bots = { apply() {}, status: () => 'test', history: () => [{ sessionKey:scope, user:'3' }],
     setRates: (_, rates) => { liveRates = rates; } };
-  const route = createSharedMemoryAndGenericRoutes({ ROOT, getCfg: () => ({}), atomicWriteJson,
+  const route = createSharedMemoryAndGenericRoutes({ ROOT, botEntry: fakeVault(), getCfg: () => ({}), atomicWriteJson,
     readConfigObject, genericAdapter: { bots } });
   async function request(method, headers = {}, body = tg, suffix = '') {
     let result;
@@ -83,6 +92,7 @@ test('admin API persists settings without returning tokens and rejects agent acc
   const save = (scope, rate) => request('POST', {}, { scope, rate }, '/history');
   assert.equal((await save(scope+'/8', rate)).ok, false);
   assert.equal((await save(scope+'/3', rate)).ok, true);
+  assert.ok(!fs.readFileSync(path.join(ROOT, 'state', 'telegram-bot.json'), 'utf8').includes(token));
   assert.deepEqual(liveRates[scope+'/3'], rate);
   assert.deepEqual((await request('POST', {}, { ...tg, token:'' })).config.rates, liveRates);
   assert.deepEqual((await save(scope+'/3', null)).rates, {});
@@ -440,4 +450,36 @@ test('stickers stay within a session, support manual and keyword sending, reject
   assert.deepEqual(sent,['hello','sendPhoto','hello','sendPhoto']);
   assert.deepEqual(await manage('remove',id),[]);
   bots.close();
+});
+
+test('Bot credentials migrate, survive restart, roll back and clear per platform', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bots-secret-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const deps = { readConfigObject, atomicWriteJson, botEntry: fakeVault() };
+  for (const [key, initial] of [['telegram', tg], ['discord', dc]]) {
+    const file = path.join(dir, key + '-bot.json');
+    atomicWriteJson(file, initial);
+    const store = botConfigStore(deps);
+    const config = store.load(file, key);
+    assert.equal(config.token, initial.token);
+    assert.equal(readConfigObject(file).token, undefined);
+    const broken = botConfigStore({ ...deps, atomicWriteJson() { throw Error(); } });
+    assert.throws(() => broken.save(file, { ...config, token: initial.token + '1' }));
+    assert.equal(botConfigStore(deps).load(file, key).token, initial.token);
+    store.save(file, settings(key, { clearToken: true }, config));
+    assert.equal(deps.botEntry(file).getPassword(), null);
+    assert.equal(store.load(file, key).token, '');
+  }
+});
+
+test('unavailable credential store blocks saving without exposing secrets', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bots-offline-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'telegram-bot.json');
+  const store = botConfigStore({ readConfigObject, atomicWriteJson, botEntry() { throw Error(token); } });
+  assert.throws(() => store.save(file, tg), e => !e.message.includes(token));
+  assert.equal(fs.existsSync(file), false);
+  atomicWriteJson(file, tg);
+  assert.throws(() => store.load(file, 'telegram'), /凭据/);
+  assert.deepEqual(readConfigObject(file), tg);
 });
