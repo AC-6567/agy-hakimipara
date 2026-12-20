@@ -36,7 +36,7 @@ export async function executeCliTurnWithSlot(session, job, isRetryWithoutConvers
       job.clock.selectAt ??= Date.now();
       if (isRetryWithoutConversation) job.clock.retryCount++;
     }
-    const chosenBackend = await this._selectTurnBackend();
+    const chosenBackend = await this._selectTurnBackend(session.model || this.defaultModel);
     if (job.clock) {
       job.clock.selectedAt ??= Date.now();
       job.clock.backend = chosenBackend;

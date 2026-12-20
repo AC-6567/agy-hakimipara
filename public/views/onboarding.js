@@ -1025,6 +1025,10 @@ function syncExternalApiPanelVisibility({ animate = false } = {}) {
 function collectExternalApiFormPayload() {
   return {
     autoFallbackOnQuota: Boolean(document.getElementById('obAutoFallbackOnQuota')?.checked),
+    quotaThresholdPercent: (() => {
+      const raw = Number(document.getElementById('obQuotaThresholdPercent')?.value);
+      return Number.isFinite(raw) ? Math.min(99, Math.max(0, Math.round(raw))) : 0;
+    })(),
     fallbackProvider: document.getElementById('obFallbackProvider')?.value || 'openai-compat',
     openaiBaseUrl: document.getElementById('obOpenaiBaseUrl')?.value?.trim() || 'https://api.openai.com/v1',
     openaiApiKey: document.getElementById('obOpenaiApiKey')?.value?.trim() || '',
@@ -1042,8 +1046,22 @@ function renderExternalApiPanel(agyInfo) {
   const ext = agyInfo?.externalApi || {};
   const fbChk = document.getElementById('obAutoFallbackOnQuota');
   const fbSel = document.getElementById('obFallbackProvider');
+  const thInput = document.getElementById('obQuotaThresholdPercent');
+  const thHint = document.getElementById('obQuotaThresholdHint');
   if (fbChk) fbChk.checked = Boolean(ext.autoFallbackOnQuota);
   if (fbSel) fbSel.value = ext.fallbackProvider === 'gemini-api' ? 'gemini-api' : 'openai-compat';
+  const thVal = Number.isFinite(Number(ext.quotaThresholdPercent))
+    ? Math.min(99, Math.max(0, Math.round(Number(ext.quotaThresholdPercent))))
+    : 0;
+  if (thInput) thInput.value = String(thVal);
+  if (thHint) {
+    const qPct = typeof agyInfo?.quotaPercent === 'number' && Number.isFinite(agyInfo.quotaPercent)
+      ? `当前剩余 ${agyInfo.quotaPercent}% · `
+      : '';
+    thHint.textContent = thVal > 0
+      ? `${qPct}≤${thVal}% 主动切换备用 API`
+      : `${qPct}填 20 即 ≤20% 主动切；0 仅 429 兜底`;
+  }
 
   const oUrl = document.getElementById('obOpenaiBaseUrl');
   const oKey = document.getElementById('obOpenaiApiKey');
@@ -1094,10 +1112,16 @@ function renderAgyEngineBadge(agyInfo) {
   const mode = agyInfo.backendMode || 'auto';
   const ext = agyInfo.externalApi || {};
   const isoSuffix = (agyInfo.botAgyHomeEnabled || agyInfo.botAgyHome) ? ' · 🛡️ CLI 独立目录已隔离' : '';
+  const thVal = Number.isFinite(Number(ext.quotaThresholdPercent))
+    ? Math.min(99, Math.max(0, Math.round(Number(ext.quotaThresholdPercent))))
+    : 0;
+  const qPctText = typeof agyInfo.quotaPercent === 'number' && Number.isFinite(agyInfo.quotaPercent)
+    ? ` · 当前额度 ${agyInfo.quotaPercent}%`
+    : '';
   const fbSuffix = ext.autoFallbackOnQuota
     ? (ext.fallbackReady
-        ? ` · 🛡️ 429自动降级(${ext.effectiveFallbackProvider === 'gemini-api' ? 'Gemini API' : 'OpenAI API'})已开启`
-        : ' · ⚠️ 429自动降级待填密钥')
+        ? ` · 🛡️ 自动切换(${ext.effectiveFallbackProvider === 'gemini-api' ? 'Gemini API' : 'OpenAI API'}${thVal > 0 ? ` · ≤${thVal}%` : ' · 429'})已开启${qPctText}`
+        : ' · ⚠️ 自动切换待填密钥')
     : '';
 
   if (mode === 'openai-compat') {
@@ -1123,7 +1147,12 @@ function renderAgyEngineBadge(agyInfo) {
     return;
   }
   if (agyInfo.quotaFallbackActive) {
-    statusEl.textContent = `⚡ AGY 429 冷却中，当前已由备用 ${agyInfo.quotaFallbackBackend === 'gemini-api' ? 'Google Gemini API' : 'OpenAI 兼容 API'} 无感接管回复`;
+    const fbName = agyInfo.quotaFallbackBackend === 'gemini-api' ? 'Google Gemini API' : 'OpenAI 兼容 API';
+    if (agyInfo.quotaFallbackReason === 'threshold') {
+      statusEl.textContent = `⚡ AGY 剩余额度 ${agyInfo.quotaPercent ?? '?'}% ≤ 阈值 ${agyInfo.quotaThresholdPercent || thVal}%，当前已主动由备用 ${fbName} 接管回复`;
+    } else {
+      statusEl.textContent = `⚡ AGY 429 冷却中，当前已由备用 ${fbName} 无感接管回复`;
+    }
     statusEl.className = 'meta ok';
     renderObAgyChecklistItem(agyInfo);
     return;

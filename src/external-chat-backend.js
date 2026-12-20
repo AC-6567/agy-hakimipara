@@ -34,6 +34,7 @@ export const DEFAULT_EXTERNAL_API_CONFIG = Object.freeze({
   geminiApiKey: '',
   geminiModel: 'gemini-2.5-flash',
   autoFallbackOnQuota: false,
+  quotaThresholdPercent: 0,
   fallbackProvider: 'openai-compat',
   visionEnabled: true,
   temperature: null,
@@ -229,6 +230,16 @@ export function normalizeExternalApiConfig(raw = {}, prev = {}) {
     ? Boolean(src.autoFallbackOnQuota)
     : Boolean(base.autoFallbackOnQuota ?? DEFAULT_EXTERNAL_API_CONFIG.autoFallbackOnQuota);
 
+  let quotaThresholdPercent = Number(base.quotaThresholdPercent ?? DEFAULT_EXTERNAL_API_CONFIG.quotaThresholdPercent);
+  if (src.quotaThresholdPercent !== undefined) {
+    const q = Number(src.quotaThresholdPercent);
+    quotaThresholdPercent = Number.isFinite(q) ? Math.min(99, Math.max(0, Math.round(q))) : 0;
+  } else {
+    quotaThresholdPercent = Number.isFinite(quotaThresholdPercent)
+      ? Math.min(99, Math.max(0, Math.round(quotaThresholdPercent)))
+      : 0;
+  }
+
   const rawFbProv = String(src.fallbackProvider ?? base.fallbackProvider ?? DEFAULT_EXTERNAL_API_CONFIG.fallbackProvider).trim();
   const fallbackProvider = EXTERNAL_CHAT_PROVIDERS.includes(rawFbProv) ? rawFbProv : 'openai-compat';
 
@@ -265,6 +276,7 @@ export function normalizeExternalApiConfig(raw = {}, prev = {}) {
     geminiApiKey,
     geminiModel,
     autoFallbackOnQuota,
+    quotaThresholdPercent,
     fallbackProvider,
     visionEnabled,
     temperature,
@@ -313,6 +325,7 @@ export function maskExternalApiConfig(extCfg) {
     geminiModel: c.geminiModel,
     geminiReady,
     autoFallbackOnQuota: c.autoFallbackOnQuota,
+    quotaThresholdPercent: c.quotaThresholdPercent,
     fallbackProvider: c.fallbackProvider,
     fallbackReady: Boolean(effectiveFallback),
     effectiveFallbackProvider: effectiveFallback || '',
