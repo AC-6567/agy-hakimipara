@@ -300,7 +300,9 @@ export async function importZipIntoRegistry(zipSource, registryDir, {
     };
   }
 
-  const normalized = normalizeLocalExtensionInput(rawInput);
+  const { version: pluginVersion } = JSON.parse(fs.readFileSync(new URL('../plugin.json', import.meta.url), 'utf8'));
+  if (!SEMVER_RE.test(pluginVersion)) throw Error('主程序版本号无效，无法审核插件兼容性');
+  const normalized = normalizeLocalExtensionInput({ ...rawInput, pluginVersion });
   const sortedEntries = [...normalized.files.entries()].sort(([a], [b]) => (a < b ? -1 : (a > b ? 1 : 0)));
   const audit = auditExtensionFileEntries(normalized.id, sortedEntries, { rejectTestPlaceholder: true });
 
@@ -346,7 +348,10 @@ export async function importZipIntoRegistry(zipSource, registryDir, {
     built = auditAndBuildRegistryDir(registryDir, { repo, branch, onlyAudit: false });
   }
 
+  const archive = rawInput.zipBase64 ? Buffer.from(rawInput.zipBase64, 'base64') : createZipBuffer(sortedEntries);
   return {
+    sizeBytes: archive.length,
+    sha256: crypto.createHash('sha256').update(archive).digest('hex'),
     ok: audit.ok && (!apply || Boolean(built?.ok)),
     id: normalized.id,
     version: normalized.manifest.version,
@@ -376,7 +381,7 @@ function formatAuditReportMarkdown(reports, { heading = '🧩 AGY哈基米插件
       `| **归属模块 / 胶囊** | \`${e.module}\` / \`${e.capsuleLabel}\` |`,
       `| **权限声明** | ${e.capabilities?.length ? e.capabilities.map((c) => `\`${c}\``).join(', ') : '无敏感权限'} |`,
       `| **源码文件数 / 包体积** | ${r.fileCount} 个文件 · \`${e.sizeBytes} B\` |`,
-      `| **确定性 SHA-256** | \`${e.sha256}\` |`,
+      `| **SHA-256** | \`${e.sha256}\` |`,
       '',
     );
     if (r.audit.errors?.length) {
@@ -424,8 +429,8 @@ async function main() {
         module: res.audit.manifest?.module || 'ops',
         capsuleLabel: res.audit.manifest?.capsuleLabel || res.name,
         capabilities: res.capabilities,
-        sizeBytes: 0,
-        sha256: res.applied ? '已打包写入 mods-registry' : '预检通过（维护者回复 /publish 即可自动入库上架）',
+        sizeBytes: res.sizeBytes,
+        sha256: res.sha256,
       },
     }], {
       heading: res.applied
