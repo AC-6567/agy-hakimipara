@@ -743,3 +743,30 @@ test('QQ same-clock durations are valid zeros, later text cannot precede the fir
   assert.equal(single.stages.firstTextMs, undefined);
   assert.equal(single.stages.textToReadyMs, undefined);
 });
+
+test('慢会话积压时有界预读，多个等待者共享恢复信号', async () => {
+  const gate = Promise.withResolvers();
+  const seen = [];
+  const mux = createMuxQueue(async ({ payload }) => {
+    if (payload.n === 0) await gate.promise;
+    seen.push(payload.n);
+  }, { maxBacklog: 16, burstReserve: 128, onError: assert.fail });
+  const send = (n, sessionId = 'slow') => mux.enqueue({payload: { n, sessionId }});
+  for (let n = 0; n <= 160; n++) {
+    send(n);
+    if (n === 48) {
+      assert.equal(mux.waitForCapacity(), null);
+      await send(-1, 'fast').drainPromise;
+      assert.deepEqual(seen, [-1]);
+    }
+    const wait = mux.waitForCapacity();
+    if (n === 64) {
+      assert.ok(wait);
+      assert.equal(wait, mux.waitForCapacity());
+      gate.resolve();
+    }
+    if (wait) await wait;
+  }
+  await mux.flushAll();
+  assert.deepEqual(seen, [-1, ...Array.from({length: 161}, (_, i) => i)]);
+});

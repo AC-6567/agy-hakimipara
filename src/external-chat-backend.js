@@ -186,7 +186,9 @@ export function normalizeExternalApiConfig(raw = {}, prev = {}) {
     ? sanitizeExternalUrlBase(rawGeminiUrl, prevGeminiUrl)
     : prevGeminiUrl;
 
-  let openaiApiKey = sanitizeSecretKey(base.openaiApiKey);
+  // A blank field only preserves credentials for the same service.
+  let openaiApiKey = new URL(openaiBaseUrl).origin === new URL(prevOpenaiUrl).origin
+    ? sanitizeSecretKey(base.openaiApiKey) : '';
   if (src.clearOpenaiApiKey === true || (!flatTargetsGemini && src.clearApiKey === true)) {
     openaiApiKey = '';
   } else {

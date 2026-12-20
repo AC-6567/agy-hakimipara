@@ -140,6 +140,13 @@ try {
     assert.equal(masked.fallbackReady, true);
     assert.equal(masked.effectiveFallbackProvider, 'gemini-api');
 
+    for (const url of ['https://dashscope.aliyuncs.com/compatible-mode/v1',
+      'https://open.bigmodel.cn/api/paas/v4', 'https://qianfan.baidubce.com/v2']) {
+      assert.equal(buildOpenAiChatUrl(url), url + '/chat/completions');
+      const switched = normalizeExternalApiConfig({openaiBaseUrl: url, openaiApiKey: ''}, cfg1);
+      assert.equal(switched.openaiApiKey, '');
+      assert.equal(normalizeExternalApiConfig({openaiBaseUrl: url, openaiApiKey: 'new-key'}, cfg1).openaiApiKey, 'new-key');
+    }
     const cfgCleared = normalizeExternalApiConfig({ clearOpenaiApiKey: true }, cfgPreserved);
     assert.equal(cfgCleared.openaiApiKey, '');
   });

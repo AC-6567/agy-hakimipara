@@ -1357,6 +1357,10 @@ document.getElementById('msScopeResetGlobal')?.addEventListener('click', async f
 function populateDshModelSelect(models, currentModel, { stagger = false } = {}) {
   window.__msCatalogLoaded = true;
   msFamilies = buildModelFamilies(models, currentModel);
+  const familyIds = new Set(msFamilies.map(f => f.baseId));
+  window.smhAgyCatalog = isExternalEngineActive() || !Array.isArray(models) ? [] :
+    models.filter(item => item?.id && familyIds.has(splitModelAndEffort(item.id, item.name).baseId));
+  window.updateSmallModelCatalog?.();
   const sp = splitModelAndEffort(currentModel, currentModel);
   const hasMatchedBase = Boolean(sp.baseId && msFamilies.some((f) => f.baseId === sp.baseId));
   msSelectedBaseId = hasMatchedBase ? sp.baseId : (msFamilies[0]?.baseId || '');

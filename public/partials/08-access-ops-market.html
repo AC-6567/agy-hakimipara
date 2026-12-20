@@ -481,8 +481,6 @@
                 <label class="smh-label" for="smhModelSelect">小模型（唤醒预判 &amp; 轻量后台）</label>
                 <select id="smhModelSelect" data-no-autosave="1" aria-label="选择唤醒预判与后台轻量任务小模型">
                   <option value="off">不使用小模型（纯 0-Token 本地规则）</option>
-                  <option value="agy:gemini-3.8-flash">Gemini 3.8 Flash · 极速轻量（推荐）</option>
-                  <option value="agy:gemini-4-hydrogen-low">Gemini 4 Hydrogen (Low) · 均衡省流</option>
                   <option value="custom-openai">自定义 OpenAI 兼容 API / 免费 Flash 渠道…</option>
                 </select>
                 <div class="meta smh-subhint" id="smhCurrentModelHint">只输出 YES/NO 或极短 JSON，实测约 100 Token/次；选最便宜的 Flash/Low 档即可。</div>
@@ -605,11 +603,15 @@
                   <div class="row" style="flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px">
                     <span class="meta u-m-0">快捷预设：</span>
                     <button type="button" class="small" data-ext-preset="deepseek">DeepSeek</button>
+                    <button type="button" class="small" data-ext-preset="qwen">通义千问（北京）</button>
+                    <button type="button" class="small" data-ext-preset="glm">智谱 GLM</button>
+                    <button type="button" class="small" data-ext-preset="qianfan">百度千帆</button>
                     <button type="button" class="small" data-ext-preset="openai">OpenAI</button>
                     <button type="button" class="small" data-ext-preset="siliconflow">硅基流动</button>
                     <button type="button" class="small" data-ext-preset="openrouter">OpenRouter</button>
                     <button type="button" class="small" data-ext-preset="ollama">本地 Ollama</button>
                   </div>
+                  <div class="meta">官方接入文档　<a href="https://help.aliyun.com/zh/model-studio/model-calling-in-sub-workspace" target="_blank" rel="noopener noreferrer">通义千问（北京）</a>　<a href="https://docs.bigmodel.cn/" target="_blank" rel="noopener noreferrer">智谱 GLM</a>　<a href="https://cloud.baidu.com/doc/qianfan-api/s/wmwbl48n4" target="_blank" rel="noopener noreferrer">百度千帆</a>。切换服务商后请填写对应密钥，模型 ID 可按账号权限修改。</div>
                   <div class="row" style="flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:8px">
                     <label class="u-no-shrink" for="obOpenaiBaseUrl" style="min-width:86px">Base URL</label>
                     <input class="u-flex-1-min220" type="url" id="obOpenaiBaseUrl" placeholder="https://api.openai.com/v1（自动补齐 /chat/completions）">

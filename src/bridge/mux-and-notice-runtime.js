@@ -1457,6 +1457,7 @@ export function createMuxAndNoticeRuntime({
   function createMuxSessionDispatcher({ maxBacklog = DEFAULT_MAX_SESSION_LANE_BACKLOG } = {}) {
     return createMuxQueue(processMuxEnvelope, {
       maxBacklog,
+      burstReserve: 128,
       onError: (key, error) => log('会话事件处理异常 (' + key + '):', error?.message ?? error),
     });
   }
