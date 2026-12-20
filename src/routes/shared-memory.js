@@ -1,8 +1,8 @@
 /**
  * 跨端共享记忆账本与通用标准桥接管理路由模块 (src/routes/shared-memory.js)
  */
+import { botConfigStore } from '../bot-credentials.js';
 import { settings, probe, botRates } from '../chat-bots.js';
-import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 
@@ -11,6 +11,7 @@ import path from 'node:path';
  * @param {object} ctx
  */
 export function createSharedMemoryAndGenericRoutes(ctx) {
+  const botStore = botConfigStore(ctx);
   const {
     getCfg,
     ROOT,
@@ -268,7 +269,9 @@ export function createSharedMemoryAndGenericRoutes(ctx) {
         const key = history[1];
         const file = path.join(ROOT, 'state', key + '-bot.json');
         const body = req.method === 'POST' ? await readBody() : null;
-        const config = settings(key, fs.existsSync(file) ? readConfigObject(file) : {});
+        let config;
+        try { config = botStore.load(file, key); }
+        catch (e) { sendJson({ ok: false, error: e.message }, 400); return true; }
         const rows = genericAdapter.bots.history(key);
         if (body) {
           const { scope, rate } = body;
@@ -281,7 +284,8 @@ export function createSharedMemoryAndGenericRoutes(ctx) {
             try { Object.assign(config.rates, botRates({ [scope]: rate })); }
             catch { sendJson({ ok: false, error: '频率参数无效' }, 400); return true; }
           }
-          atomicWriteJson(file, config);
+          try { botStore.save(file, config); }
+          catch (e) { sendJson({ ok: false, error: e.message }, 500); return true; }
           genericAdapter.bots.setRates(key, config.rates);
         }
         sendJson({ ok: true, rows, rates: config.rates });
@@ -292,7 +296,9 @@ export function createSharedMemoryAndGenericRoutes(ctx) {
         const key = botRoute[1];
         const file = path.join(ROOT, 'state', key + '-bot.json');
         const body = req.method === 'POST' ? await readBody() : null;
-        let config = settings(key, fs.existsSync(file) ? readConfigObject(file) : {});
+        let config;
+        try { config = botStore.load(file, key, { replaceToken: !botRoute[2] && Boolean(body?.clearToken || String(body?.token || "").trim()) }); }
+        catch (e) { sendJson({ ok: false, error: e.message }, 400); return true; }
         if (body) {
           const next = { ...body, ownerQQ:cfg.ownerQQ };
           if (config.ownerUser && body.ownerUser === config.ownerUser && config.ownerQQ !== String(cfg.ownerQQ)) {
@@ -306,7 +312,8 @@ export function createSharedMemoryAndGenericRoutes(ctx) {
             catch { sendJson({ ok: false, error: '认证失败，请检查 Token 与网络' }, 400); }
             return true;
           }
-          atomicWriteJson(file, config);
+          try { botStore.save(file, config); }
+          catch (e) { sendJson({ ok: false, error: e.message }, 500); return true; }
           genericAdapter.bots.apply(key, config);
         }
         const { token, ...safe } = config;
