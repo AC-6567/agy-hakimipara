@@ -59,6 +59,7 @@ function showConsoleToast(message) {
 }
 // ── 全局界面卡片交错缓出级联弹出引擎（Staggered Card Cascade Engine）──────────────
 const __staggerTimers = new WeakMap();
+const pageCascadeCleanup = new WeakMap();
 const isStreamlinedMotionTheme = () => {
   const v = document.documentElement.dataset.themeVariant;
   return typeof v === 'string' && v.startsWith('google-');
@@ -232,6 +233,8 @@ function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 26, maxDelay = 1
         }
       } catch {}
     }
+    if (wasRunning) hadActiveAnim = true;
+    pageCascadeCleanup.get(el)?.();
     if (el.__appleSmoothWaapi) {
       try { el.__appleSmoothWaapi.cancel(); } catch {}
       el.__appleSmoothWaapi = null;
@@ -266,9 +269,11 @@ function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 26, maxDelay = 1
         if (el.__appleSmoothWaapi === waapi) {
           try { waapi.cancel(); } catch {}
           el.__appleSmoothWaapi = null;
+          el.style.removeProperty('--lg-page-shift-y');
+          pageCascadeCleanup.delete(el);
         }
-        el.style.removeProperty('--lg-page-shift-y');
       };
+      pageCascadeCleanup.set(el, clearWaapi);
       waapi.onfinish = clearWaapi;
       waapi.oncancel = clearWaapi;
       return;
@@ -283,6 +288,7 @@ function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 26, maxDelay = 1
       cleanup();
     };
     const cleanup = () => {
+      pageCascadeCleanup.delete(el);
       const t = __staggerTimers.get(el);
       if (t) {
         clearTimeout(t);
@@ -293,6 +299,7 @@ function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 26, maxDelay = 1
       el.style.removeProperty('--stagger-delay');
       el.style.removeProperty('--lg-page-shift-y');
     };
+    pageCascadeCleanup.set(el, cleanup);
     el.addEventListener('animationend', onAnimEnd);
     const fallbackMs = hasNativeCssAnim ? (delay + 390) : Math.min(285, delay + 205);
     __staggerTimers.set(el, setTimeout(cleanup, fallbackMs));
@@ -343,6 +350,16 @@ function collectPageInnerCascadeItems(page, visibleSections) {
     '.ob-status-card',
     '.ob-preset-card',
     '.bili-account-card',
+    '#section-onboarding-wechat-dual > .bili-section-head',
+    '#wxWhaleBridgeDetails',
+    '#section-onboarding-wechat-dual > details.settings-group',
+    '#wxDualDiscoveredBox',
+    '#section-whitelist-hub > .card-head-unified',
+    '#section-whitelist-hub > .setting-list',
+    '#section-whitelist-hub > details.settings-group',
+    '#section-sessions > .card-head-unified',
+    '#section-sessions > .sess-toolbar',
+    '#sessionList',
     '.market-toolbar',
     '.market-card',
     '.market-dev-card',
@@ -1391,6 +1408,11 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     if (el.id === 'onboardingQuickBanner') {
       el.hidden = page !== 'overview' || el.dataset?.shouldShow !== '1';
       return;
+    }
+    // Hidden pages have no live position to interpolate from on rapid re-entry.
+    if (!el.hidden && el.dataset.page === prevPage && prevPage !== page) {
+      pageCascadeCleanup.get(el)?.();
+      el.querySelectorAll?.('.is-stagger-pop').forEach(child => pageCascadeCleanup.get(child)?.());
     }
     el.hidden = isExtPage ? el.id !== 'extCapsulePage' : el.dataset.page !== page;
   });
