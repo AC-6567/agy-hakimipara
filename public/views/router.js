@@ -1191,7 +1191,7 @@ function ensurePageBootLoaded(page) {
     if (typeof refreshSqliteMemoryOverview === 'function') void refreshSqliteMemoryOverview();
     if (typeof refreshSharedMemory === 'function') void refreshSharedMemory({ fillForm: true });
   } else if (page === 'bilibili') {
-    if (typeof refreshBiliAdmin === 'function') void refreshBiliAdmin({ fillForm: true });
+    if (typeof refreshBiliAdmin === 'function') void refreshBiliAdmin({ verify: true, fillForm: true });
   } else if (page === 'telegram' || page === 'discord') {
     void loadChatBotSettings(page);
   } else if (page === 'wechat') {

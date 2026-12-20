@@ -285,6 +285,10 @@ export async function parseIncomingMessageSegments(segments, options = {}) {
     };
   }
   const list = Array.isArray(segments) ? segments : [];
+  const normalized = value => String(value ?? '').replace(/\s+/gu, ' ').trim();
+  const markdown = new Set(list.filter(s => s?.type === 'markdown')
+    .map(s => normalized(s.data?.text ?? s.data?.content)).filter(Boolean));
+  const emitted = new Set();
   const atMap = new Map();
   const replyMap = new Map();
   const tasks = [];
@@ -334,6 +338,7 @@ export async function parseIncomingMessageSegments(segments, options = {}) {
     switch (seg?.type) {
       case 'text': {
         const t = d.text ?? '';
+        if (markdown.size && markdown.has(normalized(t))) break;
         textOut.push(t);
         plainOut.push(t);
         break;
@@ -412,6 +417,9 @@ export async function parseIncomingMessageSegments(segments, options = {}) {
       }
       case 'markdown': {
         const piece = String(d.text ?? d.content ?? '[Markdown]');
+        const key = normalized(piece);
+        if (emitted.has(key)) break;
+        emitted.add(key);
         textOut.push(piece);
         plainOut.push(piece);
         break;

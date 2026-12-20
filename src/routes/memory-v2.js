@@ -1,6 +1,7 @@
 /**
  * SQLite 分层记忆、三维权限矩阵与沉默判官 HTTP 路由模块 (src/routes/memory-v2.js)
  */
+import { applyAffectionMood } from '../affection-mood.js';
 import path from 'node:path';
 import { normalizeAffectionConfig } from '../affection-system.js';
 import { extractPromisesFromText } from '../cat-memory-v20.js';
@@ -780,6 +781,7 @@ export function createMemoryV2Routes(ctx) {
           reason: evalOut.reason,
           source: 'llm_webui',
         });
+        applyAffectionMood(ctx.companionState, applied, evalOut.isFriendlyBanter);
         sendJson({ ok: true, evaluation: evalOut, result: applied });
       } catch (err) {
         sendJson({ ok: false, error: `AI 好感评估失败：${err?.message ?? err}` }, 502, { safeError: true });
