@@ -1,4 +1,4 @@
-import { archiveWriter, observePendingSubmit } from './client-ls-maintenance.js';
+import { archiveWriter, cleanupSemanticTurn, observePendingSubmit } from './client-ls-maintenance.js';
 import { performanceOptions } from './turn-performance.js';
 import { extractSafeSentencePrefix } from './v2-hybrid-speedup.js';
 /**
@@ -295,6 +295,7 @@ async function runClientTurn({
   customTitle = '',
   customTags = null,
   archiveConversation = true,
+  deleteCompletedSemanticTurn = false,
   onWaitingApproval = null,
   endpointOverride = null,
   log = () => {},
@@ -1399,6 +1400,14 @@ async function runClientTurn({
     throw new Error(lastSystemError);
   }
 
+  if (deleteCompletedSemanticTurn === true && shouldArchive && rawEnvelope && shouldRegisterSandbox
+    && sawPlannerSuccess && !lastSystemError && !unarchivedForApproval && !toolSteps) {
+    await cleanupSemanticTurn({
+      enabled: deleteCompletedSemanticTurn, fresh: wasCreatedFresh && !usedStandbyCascade,
+      sessionKey, id: convId, current: () => !turnState?.aborted && archive.current(),
+      rpc: (method, payload) => callClientLsRpc(endpoint, method, payload, 2500, fetchImpl),
+    });
+  }
   const finishedAt = Date.now();
   return {
     conversationId: convId,

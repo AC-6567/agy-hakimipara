@@ -128,6 +128,7 @@ export function createSemanticAndRolloverRuntime({
               workspaceDir: SEMANTIC_AUX_WS_DIR,
               stateDir: STATE_DIR,
               sessionKey: 'semantic-aux',
+              deleteCompletedSemanticTurn: cfg.semanticAux?.deleteCompletedSemanticTurn === true,
               model: targetModel,
               promptText: sandboxPrompt,
               rawEnvelope: true,
