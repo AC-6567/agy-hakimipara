@@ -1403,7 +1403,9 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   if (extPageEl && isExtPage) {
     extPageEl.dataset.page = page;
   }
-  ensurePageBootLoaded(page);
+  // Keep the first WeChat status/contact render out of the navigation animation.
+  const deferWechatBoot = page === 'wechat' && isInteractiveSwitch && (updateHash || focus);
+  if (!deferWechatBoot) ensurePageBootLoaded(page);
   document.querySelectorAll('[data-page]').forEach((el) => {
     if (el.id === 'onboardingQuickBanner') {
       el.hidden = page !== 'overview' || el.dataset?.shouldShow !== '1';
@@ -1539,6 +1541,7 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   const runPageHydration = () => {
     __pageSwitchHydrateTimer = 0;
     if (currentConsolePage !== page) return;
+    if (deferWechatBoot) ensurePageBootLoaded(page);
     if (page === 'overview') {
       if (typeof loadOnboardingConfig === 'function') void loadOnboardingConfig();
       void refreshOverviewCostMetric();
@@ -1600,7 +1603,7 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   if (isInteractiveSwitch && (updateHash || focus)) {
     const lastAt = Number(window.__pageLastHydratedAt[page]) || 0;
     const isFresh = lastAt > 0 && (Date.now() - lastAt) < 20000;
-    if (!isFresh) {
+    if (!isFresh || (deferWechatBoot && !__bootLoadedPages.has(page))) {
       __pageSwitchHydrateTimer = setTimeout(() => {
         window.__pageLastHydratedAt[page] = Date.now();
         runPageHydration();
@@ -1942,11 +1945,14 @@ window.setConsolePage = setConsolePage;
   };
   window.addEventListener?.('pointerup', finishDrag);
   window.addEventListener?.('pointercancel', finishDrag);
-  window.addEventListener?.('resize', () => sync({ immediate: true }));
+  // A page switch can change the scrollbar and sidebar width in the first frame.
+  // Re-measure the target without cancelling an in-flight spring.
+  const syncNavLayout = () => sync({ immediate: !st.raf });
+  window.addEventListener?.('resize', syncNavLayout);
   if (typeof ResizeObserver === 'function') {
-    try { new ResizeObserver(() => sync({ immediate: true })).observe(nav); } catch {}
+    try { new ResizeObserver(syncNavLayout).observe(nav); } catch {}
   }
-  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => sync({ immediate: true }));
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(syncNavLayout);
 })();
 
 document.querySelectorAll('[data-view]').forEach(button => {
