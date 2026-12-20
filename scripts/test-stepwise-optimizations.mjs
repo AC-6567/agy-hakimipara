@@ -411,7 +411,7 @@ test('Step 2A: 第 16 轮预洗触发 prepareStandbySession 预热，第 20 轮�
     client.closeAllWarmProcesses();
   } finally {
     for (const c of spawnedChildren) c.kill();
-    await fs.promises.rm(tmpDir, { recursive: true, force: true });
+    await fs.promises.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 

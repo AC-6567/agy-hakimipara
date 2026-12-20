@@ -10,3 +10,18 @@ export function applyAffectionMood(companion, result, friendly) {
     });
   } catch { /* A mood update must not invalidate an already committed score. */ }
 }
+
+export function applyFastAffection(sqliteMemory, companionState, fastEnv, groupId, tgtUserId, tgtNick) {
+  const applied = sqliteMemory.applyAffectionDelta({
+    groupId,
+    userId: tgtUserId,
+    nickname: tgtNick,
+    delta: fastEnv.affectionDelta !== undefined ? fastEnv.affectionDelta : 0,
+    trustDelta: fastEnv.affectionTrustDelta,
+    intimacyDelta: fastEnv.affectionIntimacyDelta,
+    reason: String(fastEnv.affectionReason || '极速单轮互动好感动态评估').slice(0, 100),
+    isFriendlyBanter: Boolean(fastEnv.affectionFriendlyBanter),
+    source: 'llm_turn',
+  });
+  applyAffectionMood(companionState, applied, fastEnv.affectionFriendlyBanter);
+}

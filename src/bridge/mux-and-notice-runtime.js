@@ -1,4 +1,4 @@
-import { applyAffectionMood } from '../affection-mood.js';
+import { applyFastAffection } from '../affection-mood.js';
 import { recordGenerated } from '../generated-preview.js';
 import { sessionSendConfig } from '../send-limits.js';
 import { buildAssistantStickerRecord, evaluateContinuationRateLimit, hasRecentCrossChannelEcho, raceAutoVoiceWithTimeout, resolveAutoVoiceTimeoutMs } from './outbound-reply-pipeline.js';
@@ -1222,18 +1222,7 @@ export function createMuxAndNoticeRuntime({
                                   const tgtUserId = matchedMsg?.userId ? String(matchedMsg.userId) : (!isGrp ? String(parsedTarget?.id || '') : '');
                                   const tgtNick = String(matchedMsg?.sender || wantTgt || tgtUserId || '').trim();
                                   if (tgtUserId || tgtNick) {
-                                    const applied = sqliteMemory.applyAffectionDelta({
-                                      groupId: isGrp ? grpId : '',
-                                      userId: tgtUserId,
-                                      nickname: tgtNick,
-                                      delta: fastEnv.affectionDelta !== undefined ? fastEnv.affectionDelta : 0,
-                                      trustDelta: fastEnv.affectionTrustDelta,
-                                      intimacyDelta: fastEnv.affectionIntimacyDelta,
-                                      reason: String(fastEnv.affectionReason || '极速单轮互动好感动态评估').slice(0, 100),
-                                      isFriendlyBanter: Boolean(fastEnv.affectionFriendlyBanter),
-                                      source: 'llm_turn',
-                                    });
-                                    applyAffectionMood(companionState, applied, fastEnv.affectionFriendlyBanter);
+                                    applyFastAffection(sqliteMemory, companionState, fastEnv, isGrp ? grpId : '', tgtUserId, tgtNick);
                                     stFast.lastAffectionEvalAt = nowFast;
                                   }
                                 } catch {}

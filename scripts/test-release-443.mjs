@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createBiliClient } from '../src/bili-client.js';
-import { applyAffectionMood } from '../src/affection-mood.js';
+import { applyFastAffection, applyAffectionMood } from '../src/affection-mood.js';
 import { parseIncomingMessageSegments as parse } from '../src/bridge/bootstrap-fs-and-lock.js';
 
 test('QQ Markdown wins over matching fallback segments in either order', async () => {
@@ -23,7 +23,12 @@ test('mood follows applied score and ignores friendly teasing or rejected update
   for (const appliedDelta of [0, 2, -2, 20, -20]) applyAffectionMood(companion, { appliedDelta });
   applyAffectionMood(companion, { appliedDelta: -1 }, true);
   applyAffectionMood(companion, { appliedDelta: 2, ok: false });
-  assert.deepEqual(values, [4, -5, 10, -14]);
+  applyFastAffection({ applyAffectionDelta: input => {
+    assert.equal(input.delta, 5);
+    assert.equal(input.source, 'llm_turn');
+    return { appliedDelta: 1 };
+  } }, companion, { affectionDelta: 5 }, '', '123', 'test');
+  assert.deepEqual(values, [4, -5, 10, -14, 2]);
 });
 
 test('stored Bili credentials cannot override expired login or network errors', async t => {
