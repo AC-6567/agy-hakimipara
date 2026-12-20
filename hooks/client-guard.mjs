@@ -33,7 +33,7 @@ export const CONSERVATIVE_AUTO_ALLOW_TOOLS = new Set([
   'update_steps',
 ]);
 
-// 宽松无感策略（默认）：在非猫猫的日常对话中无感放行文件读写、MCP、子代理与规划/任务工具，避免弹窗打断日常开发；命令执行与删文件仍返回 ask
+// 宽松无感策略（默认）：在非猫猫的日常对话中无感放行文件读写、MCP、内置浏览器、子代理与规划/任务工具，避免弹窗打断日常开发；命令执行与删文件仍返回 ask
 export const PERMISSIVE_AUTO_ALLOW_TOOLS = new Set([
   ...CONSERVATIVE_AUTO_ALLOW_TOOLS,
   'write_file',
@@ -61,6 +61,7 @@ export const PERMISSIVE_AUTO_ALLOW_TOOLS = new Set([
   'read_board',
   'post_message',
   'swarm_wait',
+  'webview_browser',
 ]);
 
 function getCandidateDataDirs() {

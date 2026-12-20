@@ -687,6 +687,7 @@ try {
       { name: 'mcp_agy-hakimipara_onebot_qq_status', args: {} },
       { name: 'call_mcp_tool', args: { ServerName: 'github', ToolName: 'list_issues' } },
       { name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Scout', Prompt: 'hi' } },
+      { name: 'webview_browser', args: { intention: 'Inspect local page', script: 'await page.goto("http://127.0.0.1:5000")' } },
       { name: 'exit_plan_mode', args: { plan: 'ok' } },
     ]) {
       assert.deepEqual(
@@ -739,6 +740,14 @@ try {
       evaluateClientHook({
         conversationId: 'user-coding-conv-999',
         cwd: 'D:\\my-coding-project',
+        toolCall: { name: 'webview_browser', args: { intention: 'Inspect local page', script: '' } },
+      }, [mockDataDir]),
+      { decision: 'ask' }
+    );
+    assert.deepEqual(
+      evaluateClientHook({
+        conversationId: 'user-coding-conv-999',
+        cwd: 'D:\\my-coding-project',
         toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } },
       }, [mockDataDir]),
       { decision: 'ask' }
@@ -760,14 +769,30 @@ try {
       }, [mockDataDir]).decision,
       'deny'
     );
+    assert.equal(
+      evaluateClientHook({
+        conversationId: 'cat-conv-uuid-1',
+        cwd: 'D:\\my-coding-project',
+        toolCall: { name: 'webview_browser', args: { intention: 'Inspect local page', script: '' } },
+      }, [mockDataDir]).decision,
+      'deny'
+    );
 
-    // 3. First-turn cat prompt with SANDBOX_PROMPT_MARKER -> blocks run_command even before registry read!
+    // 3. First-turn cat prompt with SANDBOX_PROMPT_MARKER -> blocks run_command & webview_browser even before registry read!
     const markerShell = evaluateClientHook({
       conversationId: 'brand-new-cat-conv',
       lastUserInput: `${SANDBOX_PROMPT_MARKER}\n群消息测试`,
       toolCall: { name: 'run_command', args: { CommandLine: 'dir' } },
     }, [mockDataDir]);
     assert.equal(markerShell.decision, 'deny');
+    assert.equal(
+      evaluateClientHook({
+        conversationId: 'brand-new-cat-conv',
+        lastUserInput: `${SANDBOX_PROMPT_MARKER}\n群消息测试`,
+        toolCall: { name: 'webview_browser', args: { intention: 'Inspect local page', script: '' } },
+      }, [mockDataDir]).decision,
+      'deny'
+    );
 
     // 4. Registered cat conversation calling agy-hakimipara_onebot -> allowed!
     const catMcp = evaluateClientHook({
