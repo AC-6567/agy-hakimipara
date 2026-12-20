@@ -29,6 +29,7 @@ import {
   MARKET_SCHEMA_VERSION,
   compareVersions,
   createZipBuffer,
+  readZipBuffer,
 } from '../src/extension-market.js';
 import {
   normalizeCapabilities,
@@ -137,11 +138,13 @@ export function auditAndBuildRegistryDir(registryDir, {
     modules: [],
     revoked: [],
   };
+  for (const target of [extBaseDir, pkgBaseDir, indexPath, readmePath]) {
+    if (fs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) throw Error('市场路径不可为符号链接');
+  }
   if (fs.existsSync(indexPath)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(indexPath, 'utf8').replace(/^\uFEFF/, ''));
-      if (parsed && typeof parsed === 'object') prevIndex = parsed;
-    } catch {}
+    const parsed = JSON.parse(fs.readFileSync(indexPath, 'utf8').replace(/^\uFEFF/, ''));
+    if (!Array.isArray(parsed?.modules)) throw Error('市场索引损坏，拒绝覆盖');
+    prevIndex = parsed;
   }
   const prevById = new Map(
     (Array.isArray(prevIndex.modules) ? prevIndex.modules : [])
@@ -156,6 +159,9 @@ export function auditAndBuildRegistryDir(registryDir, {
         .sort()
     : [];
 
+  if (fs.existsSync(extBaseDir) && fs.readdirSync(extBaseDir, { withFileTypes: true }).some(d => d.isSymbolicLink())) {
+    throw Error('插件目录不可为符号链接');
+  }
   const auditTargets = targetIds.length > 0
     ? allDirs.filter((id) => targetIds.includes(id))
     : allDirs;
@@ -163,7 +169,7 @@ export function auditAndBuildRegistryDir(registryDir, {
   const reports = [];
   let allOk = true;
   const builtModules = [];
-  const keepZipNames = new Set();
+
   const today = new Date().toISOString().slice(0, 10);
 
   const scanSet = onlyAudit ? auditTargets : allDirs;
@@ -180,9 +186,28 @@ export function auditAndBuildRegistryDir(registryDir, {
     const manifest = audit.manifest || {};
     const ver = SEMVER_RE.test(String(manifest.version || '')) ? String(manifest.version) : '1.0.0';
     const zipFileName = `${extId}-v${ver}.zip`;
-    const zipBuf = createZipBuffer(entries);
-    const sha256 = crypto.createHash('sha256').update(zipBuf).digest('hex');
     const prev = prevById.get(extId);
+    let zipBuf = createZipBuffer(entries);
+    if (prev && compareVersions(ver, prev.version) < 0) {
+      audit.ok = false;
+      audit.errors.push(`拒绝降级：已发布 v${prev.version}，源码为 v${ver}`);
+    }
+    if (prev?.version === ver) {
+      // Preserve published bytes even when the original packer used a different compression level.
+      const existing = path.join(pkgBaseDir, zipFileName);
+      try {
+        if (!fs.lstatSync(existing).isFile()) throw Error();
+        const buf = fs.readFileSync(existing);
+        const files = readZipBuffer(buf);
+        if (crypto.createHash('sha256').update(buf).digest('hex') !== prev.sha256 ||
+            files.size !== entries.length || !entries.every(([name, data]) => files.get(name)?.equals(data))) throw Error();
+        zipBuf = buf;
+      } catch {
+        audit.ok = false;
+        audit.errors.push('已发布包缺失、校验失败或与源码不一致，修改源码须升级版本');
+      }
+    }
+    const sha256 = crypto.createHash('sha256').update(zipBuf).digest('hex');
 
     const revokedHit = (Array.isArray(prevIndex.revoked) ? prevIndex.revoked : []).find(
       (r) => r && r.id === extId && Array.isArray(r.versions) && r.versions.includes(ver),
@@ -196,7 +221,7 @@ export function auditAndBuildRegistryDir(registryDir, {
 
     const modNorm = normalizeExtensionModule(manifest.module || prev?.module || 'ops');
     const unchanged = Boolean(prev && prev.version === ver && prev.sha256 === sha256);
-    const entry = {
+    const entry = unchanged ? prev : {
       id: extId,
       name: String(manifest.name || prev?.name || extId),
       version: ver,
@@ -220,21 +245,19 @@ export function auditAndBuildRegistryDir(registryDir, {
     };
 
     builtModules.push({ entry, zipBuf, zipFileName });
-    keepZipNames.add(zipFileName);
+
     if (!targetIds.length || targetIds.includes(extId)) {
       reports.push({ id: extId, entry, audit, fileCount: entries.length });
     }
   }
 
   if (!onlyAudit && allOk) {
+    if (!builtModules.length) throw Error('拒绝发布空市场');
     fs.mkdirSync(pkgBaseDir, { recursive: true });
     for (const item of builtModules) {
-      fs.writeFileSync(path.join(pkgBaseDir, item.zipFileName), item.zipBuf);
-    }
-    for (const f of fs.readdirSync(pkgBaseDir)) {
-      if (f.endsWith('.zip') && !keepZipNames.has(f)) {
-        fs.unlinkSync(path.join(pkgBaseDir, f));
-      }
+      const dest = path.join(pkgBaseDir, item.zipFileName);
+      if (fs.lstatSync(dest, { throwIfNoEntry: false })?.isSymbolicLink()) throw Error('安装包不可为符号链接');
+      fs.writeFileSync(dest, item.zipBuf);
     }
     const sortedEntries = builtModules
       .map((x) => x.entry)
@@ -343,7 +366,7 @@ function formatAuditReportMarkdown(reports, { heading = '🧩 AGY哈基米插件
   }
   for (const r of reports) {
     const e = r.entry;
-    const statusText = r.audit.ok ? '✅ 通过（合并后将由 Actions 自动打包 `.zip` 并更新 `index.json` 上架）' : '❌ 未通过（请根据下方错误项修正后重新推送）';
+    const statusText = r.audit.ok ? '✅ 静态审查通过（发布需合并源码 PR）' : '❌ 未通过（请根据下方错误项修正后重新推送）';
     lines.push(
       `#### \`${e.id}\` · ${e.name} (\`v${e.version}\`)`,
       '',

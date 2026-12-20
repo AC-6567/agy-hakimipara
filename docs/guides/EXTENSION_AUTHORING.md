@@ -348,8 +348,12 @@ export default {
 ### 方式二：通过 `[MOD投稿]` Issue 上传 `.zip` 投稿
 
 1. 在上游仓库新建标题以 `[MOD投稿]` 开头的 Issue，在正文中拖拽上传符合规范的 `.zip` 压缩包；
-2. Actions 机器人自动解包审计并在评论区输出检查报告；
-3. 维护者评论 `/publish` 或添加 `mod-approved` 标签后，机器人自动解包入库并更新 `index.json` 与 `README.md`。
+2. Actions 只读审查 GitHub 附件，在任务摘要中显示结果。附件名请使用英文字母、数字、点、下划线或短横线；
+3. 审查通过后仍需提交源码 PR。修改已上架插件时请提高版本号。合并后自动更新安装包、索引和说明。
+
+### 维护者部署
+
+先合并主分支构建器，再将相同的 `.github/workflows/mods-registry.yml` 同步到 `mods-registry`。如自动推送失败，可在主分支的 Actions 页面手动运行重建。发布任务需要仓库允许 Actions 向市场分支写入。
 
 ### 未合并 PR / 社区仓库零门槛试装
 

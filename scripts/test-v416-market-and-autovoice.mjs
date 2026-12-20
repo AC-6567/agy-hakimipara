@@ -421,7 +421,21 @@ test('3. 插件商店升级：免安装选包直投 (rawInput)、零冲突纯源
     const rebuild = auditAndBuildRegistryDir(registryDir, { onlyAudit: false });
     assert.equal(rebuild.ok, true);
 
+    const source = path.join(registryDir, 'extensions', 'issue-bot-mod');
+    fs.appendFileSync(path.join(source, 'README.md'), 'changed');
+    const changed = auditAndBuildRegistryDir(registryDir);
+    assert.equal(changed.ok, false);
+    assert.match(changed.reports[0].audit.errors.join(' '), /升级版本/);
+    const manifestFile = path.join(source, 'extension.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+    fs.writeFileSync(manifestFile, JSON.stringify({ ...manifest, version: '0.9.9' }));
+    const downgrade = auditAndBuildRegistryDir(registryDir);
+    assert.equal(downgrade.ok, false);
+    assert.match(downgrade.reports[0].audit.errors.join(' '), /拒绝降级/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(registryDir, 'index.json'), 'utf8')), builtIdx);
+
     const wfYml = fs.readFileSync(path.join(REPO_ROOT, 'docs/workflows/mods-registry.yml'), 'utf8');
+    assert.equal(wfYml, fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/mods-registry.yml'), 'utf8'));
     assert.ok(wfYml.includes('pr-audit:') && wfYml.includes('auto-build-registry:') && wfYml.includes('issue-zip-bot:'));
   } finally {
     await mgr.close?.();
