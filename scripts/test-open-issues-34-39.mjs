@@ -5467,7 +5467,7 @@ test('Test 57: 前端优化批次 A + B + C 全闭环（ext 路由 hashchange、
     for (const [modId, views] of [
       ['daily', ['overview', 'persona']],
       ['behavior', ['social-v2']],
-      ['channels', ['sessions']],
+      ['channels', ['sessions', 'wechat']],
       ['ops', ['operations', 'market']],
       ['installed', []],
     ]) {
@@ -5742,6 +5742,21 @@ test('Test 57: 前端优化批次 A + B + C 全闭环（ext 路由 hashchange、
   assert.equal(mainNavEl.classList.contains('is-nav-live'), true, 'Mid-flight #mainNav must enter .is-nav-live liquid droplet refraction state');
   h.stepFrames(60, 16);
   assert.ok(Math.abs(mainNavEl.__lgNav._state.y - 406) < 0.5, 'Spring flight must converge smoothly onto target capsule at y=406');
+  const wx = navGroups.channels.querySelectorAll('.nav-item').find(b => b.dataset.view === 'wechat');
+  wx.offsetParent = mainNavEl;
+  wx.offsetTop = 240;
+  for (const [page, target] of [['wechat', 240], ['market', 406]]) {
+    const state = mainNavEl.__lgNav._state;
+    const from = state.y;
+    h.window.setConsolePage(page, { focus: true });
+    h.stepFrames(1, 16);
+    h.window.dispatch('resize', {});
+    h.stepFrames(2, 16);
+    assert.ok(state.y > Math.min(from, target) && state.y < Math.max(from, target),
+      `resize interrupted transition to ${page} at ${state.y}`);
+    h.stepFrames(60, 16);
+    assert.equal(state.y, target);
+  }
 });
 
 test('Test 58: 模态弹窗打开与桌宠高频动画叠加时，顶部清透横幅 (.update-alert-banner / .onboarding-banner) 与底层被遮罩玻璃层剥离嵌套/跨瓦片 backdrop-filter 防阴影撕裂契约', () => {
