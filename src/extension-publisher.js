@@ -689,7 +689,7 @@ export function buildModsRegistryReadme(remoteIndex, repoSlug = DEFAULT_MOD_REPO
     '- **目录必填文件**：`extensions/<id>/` 下必须包含 `extension.json`、`index.mjs`（或 `index.js`）、`README.md`、`LICENSE`，且 `extension.json` 的 `id` 需匹配 `/^[a-z][a-z0-9-]{1,39}$/` 并与目录名一致（禁止软链接、代码混淆与硬编码密钥）。',
     '- **模块与能力对齐**：`module` 须填 `daily`（日常工作台）/ `behavior`（聊天行为）/ `channels`（接入与频道）/ `ops`（管理与运维）；`capabilities` 数组必须与源码用到的 `network` / `filesystem` / `process` / `dynamic-code` / `plugin-config` / `onebot` / `external-mcp` 严格对齐。',
     '- **v4.1.6+ 通用扩展原语**：支持通过 `setupGuide.panelAction` + `postMessage` 在控制台内嵌 `<iframe sandbox="allow-scripts">` 可视化面板（HTML ≤ 512KB，物理隔离 Token），以及在 `hooks.onBeforeWake` 中依据 `isOwnerSession` 与 `recentUserText` 按话题按需返回 `extraPrompt`（闲聊 0 额外 Token）。',
-    '- **零冲突投稿（推荐）**：在控制台「插件商店 → 发布到 GitHub MOD 仓库」免先安装直选源码或 `.zip` 提交纯源码 PR（仅改动 `extensions/<id>/*`，合并后由 Actions 自动打包更新 `packages/`、`index.json` 与本文件）；也支持提交标题以 `[MOD投稿]` 开头的 Issue 并上传 `.zip` 附件由机器人自动审计上架。',
+    '- **零冲突投稿（推荐）**：在控制台「插件商店 → 发布到 GitHub MOD 仓库」免先安装直选源码或 `.zip` 提交纯源码 PR（仅改动 `extensions/<id>/*`，合并后由 Actions 自动打包更新 `packages/`、`index.json` 与本文件）；也支持提交标题以 `[MOD投稿]` 开头的 Issue 并上传 `.zip` 附件由机器人只读审查，发布需合并源码 PR。',
     '',
   ].join('\n');
 }
