@@ -1,3 +1,4 @@
+import { hasSoupReveal } from '../tabletop-games.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -263,7 +264,7 @@ export function createSnapshotAndNoticesRuntime({
         pendingFactCheckByKey.delete(key);
       }
     }
-    if (joinedSent.includes('【汤底揭晓】') && trpgStore?.tabletop?.settleSolvedSoup) {
+    if (hasSoupReveal(joinedSent) && trpgStore?.tabletop?.settleSolvedSoup) {
       trpgStore.tabletop.settleSolvedSoup(key);
     }
     saveSocialV2State({ key });

@@ -865,7 +865,7 @@ describe('v4.1.3 消息端到端五刀提速与双端 0-Token 跑团/桌游同�
           },
           events: { follow: () => {} },
         }),
-        waitLearnerTurn: async () => '是！恭喜你猜中核心真相！【汤底揭晓】其实那碗汤是用海鸥肉做的。',
+        waitLearnerTurn: async () => '是！恭喜你猜中核心真相！[汤底揭晓]其实那碗汤是用海鸥肉做的。',
       });
 
       const stRes = await callAdapterHttp(adapter, {

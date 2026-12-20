@@ -79,6 +79,11 @@ export function isTabletopSessionAllowed(sessionKey, config = DEFAULT_TABLETOP_C
   return false;
 }
 
+export function hasSoupReveal(text) {
+  // The model snapshot converts full-width brackets to ASCII before the AI sees them.
+  return /(?:【\s*汤底揭晓\s*】|\[\s*汤底揭晓\s*\])/.test(String(text ?? ''));
+}
+
 export function isOocRemark(text = '') {
   const s = String(text || '').trim();
   if (!s) return false;

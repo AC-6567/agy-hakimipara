@@ -11,6 +11,7 @@
     { id: 'behavior', label: '聊天行为' },
     { id: 'channels', label: '接入与频道' },
     { id: 'ops', label: '管理与运维' },
+    { id: 'installed', label: '已安装插件' },
   ];
 
   var DEFAULT_VIEW_TO_MODULE = {
@@ -169,7 +170,7 @@
    * Unknown module IDs default to 'ops' (管理与运维).
    */
   function partitionPluginCapsules(plugins, hiddenIds) {
-    var visibleByModule = { daily: [], behavior: [], channels: [], ops: [] };
+    var visibleByModule = { daily: [], behavior: [], channels: [], ops: [], installed: [] };
     var hiddenList = [];
     var list = Array.isArray(plugins) ? plugins : [];
     var hiddenSet = hiddenIds instanceof Set
@@ -185,6 +186,8 @@
       var modId = (rawMod === 'daily' || rawMod === 'behavior' || rawMod === 'channels' || rawMod === 'ops')
         ? rawMod
         : 'ops';
+      // Store placement is a navigation concern only. Keep the manifest module unchanged.
+      if (p.source === 'market') modId = 'installed';
       var isHidden = p.enabled === false || p.loadFailed === true || hiddenSet.has(pid);
       var normalized = Object.assign({}, p, {
         id: pid,
@@ -272,7 +275,7 @@
 
   /**
    * Compute horizontal spatial direction (-1 left, 0 same, +1 right) when switching
-   * between the 4 drawer tabs (daily -> behavior -> channels -> ops).
+   * between drawer tabs in display order.
    */
   function resolveDrawerSwitchDirection(prevModuleId, nextModuleId) {
     var prevNorm = normalizeModuleId(prevModuleId);

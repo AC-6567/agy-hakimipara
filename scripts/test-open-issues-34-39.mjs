@@ -5447,7 +5447,7 @@ test('Test 57: 前端优化批次 A + B + C 全闭环（ext 路由 hashchange、
       height: 34,
       rect: { left: 10, top: 64, width: 216, height: 34 },
     }));
-    drawerTabs = ['daily', 'behavior', 'channels', 'ops'].map((modId, idx) => {
+    drawerTabs = ['daily', 'behavior', 'channels', 'ops', 'installed'].map((modId, idx) => {
       const tab = attach(makeElement('button', {
         classes: idx === 0 ? ['sidebar-drawer-tab', 'is-active'] : ['sidebar-drawer-tab'],
         dataset: { drawerModule: modId },
@@ -5469,6 +5469,7 @@ test('Test 57: 前端优化批次 A + B + C 全闭环（ext 路由 hashchange、
       ['behavior', ['social-v2']],
       ['channels', ['sessions']],
       ['ops', ['operations', 'market']],
+      ['installed', []],
     ]) {
       const grp = attach(makeElement('div', {
         classes: ['nav-module-group'],
@@ -5654,6 +5655,8 @@ test('Test 57: 前端优化批次 A + B + C 全闭环（ext 路由 hashchange、
   // B.2 & B.3) Semantic monochrome SF icons across sidebar, market cards & capsule page + #mktModuleChips liquid slider
   const musicCapsuleBtn = mainNavEl.querySelectorAll('.nav-item').find((b) => b.dataset?.extId === 'fluidsynth-composer');
   const localCapsuleBtn = mainNavEl.querySelectorAll('.nav-item').find((b) => b.dataset?.extId === 'local-shell-diag');
+  assert.ok(navGroups.installed.querySelectorAll('.nav-item').includes(musicCapsuleBtn));
+  assert.ok(!navGroups.installed.querySelectorAll('.nav-item').includes(localCapsuleBtn));
   assert.equal(musicCapsuleBtn?.dataset?.extIcon, 'music', 'Sidebar capsule for fluidsynth-composer must resolve semantic music icon');
   assert.equal(localCapsuleBtn?.dataset?.extIcon, 'terminal', 'Sidebar capsule for local extension must resolve semantic terminal icon');
 

@@ -213,3 +213,17 @@ test('resolvePluginIconKey and renderPluginIconSvg map semantic monochrome SF ic
 });
 
 
+
+test('market installs share a sidebar section without reclassifying local plugins', () => {
+  const downloaded = { id: 'piano', module: 'daily', source: 'market' };
+  const { visibleByModule, hiddenList } = logic.partitionPluginCapsules([
+    downloaded, { id: 'local', source: 'local', module: 'daily' },
+    { id: 'off', source: 'market', enabled: false }, { id: 'hide', source: 'market' },
+  ], ['hide']);
+  assert.deepEqual(visibleByModule.installed.map(x => x.id), ['piano']);
+  assert.deepEqual(visibleByModule.daily.map(x => x.id), ['local']);
+  assert.deepEqual(hiddenList.map(x => x.id), ['off', 'hide']);
+  assert.equal(downloaded.module, 'daily');
+  assert.equal(logic.resolveDrawerModuleForView('ext:piano', { 'ext:piano': 'installed' }), 'installed');
+  assert.equal(logic.resolveDrawerModuleForView('market'), 'ops');
+});
