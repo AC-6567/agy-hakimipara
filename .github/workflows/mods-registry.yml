@@ -35,7 +35,10 @@ jobs:
           fetch-depth: 2
       - name: Validate source-only changes and audit merged tree
         run: |
-          git -C registry diff --quiet HEAD^1 HEAD -- . ':(exclude)extensions/**' || { echo "Submit extension sources only"; exit 1; }
+          if ! git -C registry diff --quiet HEAD^1 HEAD -- .github/workflows/mods-registry.yml; then
+            cmp tools/.github/workflows/mods-registry.yml registry/.github/workflows/mods-registry.yml
+          fi
+          git -C registry diff --quiet HEAD^1 HEAD -- . ':(exclude)extensions/**' ':(exclude).github/workflows/mods-registry.yml' || { echo "Submit extension sources only"; exit 1; }
           node tools/scripts/mods-registry-build.mjs --audit --registry-dir registry --report-file audit.md
       - if: always()
         run: if test -f audit.md; then cat audit.md >> "$GITHUB_STEP_SUMMARY"; fi
