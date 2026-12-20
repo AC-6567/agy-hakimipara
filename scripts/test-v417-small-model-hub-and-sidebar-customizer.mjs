@@ -205,6 +205,12 @@ test('小模型只展示目录返回的 ID，旧选择保留并标记，外部�
   assert.match(select.innerHTML, /retired（已配置，当前列表未确认）/);
   assert.equal(select.innerHTML.match(/value="agy:example-high"/g).length, 1);
   assert.doesNotMatch(select.innerHTML, /example-low/);
+  window.smhAgyCatalog.push({id: 'gemini-3.8-flash-tiered'}, {id: 'example-low'});
+  select.value = 'agy:gemini-3.8-flash';
+  window.updateSmallModelCatalog();
+  assert.doesNotMatch(select.innerHTML, /3\.8-flash/);
+  assert.equal(select.value, 'reselect');
+  assert.match(select.innerHTML, /example-low（推荐）/);
   select.value = 'custom-openai';
   window.updateSmallModelCatalog();
   assert.equal(select.value, 'custom-openai');

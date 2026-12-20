@@ -24,15 +24,26 @@
       .replace(/"/g, '&quot;');
   }
 
+  function isLegacyFlash(value) {
+    return /(?:^|[\s:/_-])(?:gemini[- ]*)?3[._-]8[- ]*flash(?:$|[\s_-])/i.test(String(value || '').trim());
+  }
+
   function collectCatalogLightModels() {
     var seen = Object.create(null);
     var out = [];
     (window.smhAgyCatalog || []).forEach(function (item) {
       var id = String(item.id || '').trim();
-      if (!id || seen[id]) return;
+      if (!id || seen[id] || isLegacyFlash(id) || isLegacyFlash(item.name)) return;
       seen[id] = true;
       out.push({ id: id, label: item.name && item.name !== id ? item.name + ' · ' + id : id });
     });
+    var preferred = out.findIndex(function (item) { return item.id === 'gemini-4-hydrogen-low'; });
+    if (preferred < 0) preferred = out.findIndex(function (item) { return /-low$/i.test(item.id); });
+    if (preferred >= 0) {
+      var low = out.splice(preferred, 1)[0];
+      low.label += '（推荐）';
+      out.unshift(low);
+    }
     return out;
   }
 
@@ -40,7 +51,7 @@
     if (!sem || !sem.enabled) return 'off';
     if (sem.backend === 'openai-compatible') return 'custom-openai';
     var m = String(sem.antigravityModel || 'gemini-4-hydrogen-low').trim() || 'gemini-4-hydrogen-low';
-    return 'agy:' + m;
+    return isLegacyFlash(m) ? 'reselect' : 'agy:' + m;
   }
 
   function encodeStrategyValue(sj, sem) {
@@ -71,6 +82,9 @@
     }
 
     var optsHtml = [];
+    if (curVal === 'reselect') {
+      optsHtml.push('<option value="reselect" disabled>原模型已移除，请重新选择</option>');
+    }
     optsHtml.push('<option value="off">不使用小模型（纯 0-Token 本地规则）</option>');
     optsHtml.push('<optgroup label="AGY 账号模型（消耗配额）">');
     catalog.forEach(function (m) {
@@ -187,7 +201,9 @@
       } else if (hubState.semanticAux.backend === 'openai-compatible') {
         hintEl.textContent = '当前：外部小模型 ' + (hubState.semanticAux.openaiChatModel || 'gpt-4o-mini') + ' · 仅输出极短 JSON / YES-NO，实测约 100 Token/次。';
       } else {
-        hintEl.textContent = '当前：内置 ' + (hubState.semanticAux.antigravityModel || 'gemini-4-hydrogen-low') + ' · 免配 Key，单次预判仅约 100 Token。';
+        if (isLegacyFlash(hubState.semanticAux.antigravityModel)) {
+          hintEl.textContent = '旧配置仍在使用，请选择可用的 Low 档、自定义 API 或本地规则。';
+        } else hintEl.textContent = '当前：内置 ' + (hubState.semanticAux.antigravityModel || 'gemini-4-hydrogen-low') + ' · 免配 Key，单次预判仅约 100 Token。';
       }
     }
 
@@ -209,6 +225,7 @@
     var thPct = Number(document.getElementById('smhThresholdSlider')?.value || 45);
     var threshold = Math.min(0.85, Math.max(0.15, Number((thPct / 100).toFixed(2))));
 
+    if (modelVal === 'reselect') throw new Error('请先重新选择小模型或本地规则');
     var semEnabled = modelVal !== 'off';
     var backend = modelVal === 'custom-openai' ? 'openai-compatible' : 'antigravity';
     var agyModel = modelVal.indexOf('agy:') === 0
@@ -392,6 +409,7 @@
 
   window.updateSmallModelCatalog = function () {
     var value = document.getElementById('smhModelSelect')?.value || 'off';
+    if (value === 'reselect') return populateModelDropdown(hubState.semanticAux);
     populateModelDropdown({ enabled: value !== 'off', backend: value === 'custom-openai' ? 'openai-compatible' : 'antigravity', antigravityModel: value.slice(4) });
   };
   window.refreshSmallModelHub = refreshSmallModelHub;
