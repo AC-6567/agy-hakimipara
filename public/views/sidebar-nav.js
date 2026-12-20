@@ -321,6 +321,16 @@
     var candidateIds = collectAllCandidateViewIds();
     var sanitizedHidden = logic.sanitizeHiddenViews(state.hiddenViews, candidateIds);
     var userHiddenSet = new Set(sanitizedHidden);
+    var installedTab = drawerBarEl?.querySelector?.('[data-drawer-module="installed"]');
+    if (installedTab) {
+      var hasInstalled = getGroupCapsules(getGroupById('installed')).some(function (btn) {
+        return !isBaseHiddenCapsule(btn) && !userHiddenSet.has(getCapsuleId(btn));
+      });
+      installedTab.hidden = !hasInstalled;
+      if (!hasInstalled && state.activeDrawerModule === 'installed') {
+        state.activeDrawerModule = 'ops';
+      }
+    }
 
     groups.forEach(function (groupEl) {
       var modId = groupEl.dataset.navModule;
@@ -1127,7 +1137,7 @@
     });
     drawerBarEl.addEventListener('keydown', function (ev) {
       if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
-      var tabs = Array.from(drawerBarEl.querySelectorAll('.sidebar-drawer-tab[data-drawer-module]'));
+      var tabs = Array.from(drawerBarEl.querySelectorAll('.sidebar-drawer-tab[data-drawer-module]')).filter(tab => !tab.hidden);
       var cur = tabs.indexOf(document.activeElement);
       if (cur < 0) return;
       ev.preventDefault();

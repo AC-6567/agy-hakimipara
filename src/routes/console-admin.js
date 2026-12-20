@@ -144,7 +144,7 @@ function normalizeUiOptics(input = {}, base = DEFAULT_UI_OPTICS) {
   };
 }
 
-const VALID_UI_SIDEBAR_MODULES = Object.freeze(['daily', 'behavior', 'channels', 'ops']);
+const VALID_UI_SIDEBAR_MODULES = Object.freeze(['daily', 'behavior', 'channels', 'ops', 'installed']);
 export const DEFAULT_UI_SIDEBAR = Object.freeze({
   mode: 'list',
   activeDrawerModule: 'daily',
