@@ -11,6 +11,7 @@ import { DEFAULT_AGY_MODEL } from './agy-client.js';
 
 export const DEFAULT_SEMANTIC_AUX_CONFIG = Object.freeze({
   enabled: false,
+  deleteCompletedSemanticTurn: false,
   backend: 'antigravity', // 'antigravity' | 'openai-compatible'
   antigravityModel: DEFAULT_AGY_MODEL,
   openaiBaseUrl: '',
@@ -72,6 +73,7 @@ export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC
 
   return {
     enabled: src.enabled !== undefined ? Boolean(src.enabled) : Boolean(prev.enabled),
+    deleteCompletedSemanticTurn: (src.deleteCompletedSemanticTurn ?? prev.deleteCompletedSemanticTurn) === true,
     backend,
     antigravityModel: String(src.antigravityModel ?? prev.antigravityModel ?? DEFAULT_SEMANTIC_AUX_CONFIG.antigravityModel).trim().slice(0, 80) || DEFAULT_SEMANTIC_AUX_CONFIG.antigravityModel,
     openaiBaseUrl: src.openaiBaseUrl !== undefined ? sanitizeUrlBase(src.openaiBaseUrl) : sanitizeUrlBase(prev.openaiBaseUrl),
@@ -97,6 +99,7 @@ export function maskSemanticAuxConfig(cfg = DEFAULT_SEMANTIC_AUX_CONFIG) {
   const c = normalizeSemanticAuxConfig(cfg);
   return {
     enabled: c.enabled,
+    deleteCompletedSemanticTurn: c.deleteCompletedSemanticTurn,
     backend: c.backend,
     antigravityModel: c.antigravityModel,
     openaiBaseUrl: c.openaiBaseUrl,

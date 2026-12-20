@@ -4,7 +4,7 @@ import { installSplitSourceTestShim as __installSplitShim } from './helpers/spli
 __installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { archiveWriter, observePendingSubmit } from '../src/client-ls-maintenance.js';
+import { archiveWriter, cleanupSemanticTurn, observePendingSubmit } from '../src/client-ls-maintenance.js';
 import { setClientConversationArchived } from '../src/client-ls-runner.js';
 import { createRuntimeMetrics, beginTextReceipt, captureTextReceipt } from '../src/runtime-metrics.js';
 import { performanceOptions } from '../src/turn-performance.js';
@@ -12,6 +12,37 @@ import { replay, createSlots } from './fixtures/perf7-turn.mjs';
 
 const enabled = { archiveMerge: true, backgroundArchive: true, observeSubmission: true };
 const endpoint = { address: 'local.invalid' };
+
+
+import { maskSemanticAuxConfig } from '../src/semantic-backend.js';
+
+test('一次性语义会话只在显式开启、仍属本轮且已空闲归档时删除', async () => {
+  assert.equal(maskSemanticAuxConfig({}).deleteCompletedSemanticTurn, false);
+  assert.equal(maskSemanticAuxConfig({deleteCompletedSemanticTurn: 'true'}).deleteCompletedSemanticTurn, false);
+  assert.equal(maskSemanticAuxConfig({deleteCompletedSemanticTurn: true}).deleteCompletedSemanticTurn, true);
+  const calls = [];
+  const annotations = { archived: true, title: '[QQ猫猫] semantic-aux', tags: ['qq-cat', 'semantic-aux'] };
+  const info = {conversationId: 'test', state: {runState:'RUN_STATE_IDLE'}, annotations};
+  const run = (opts, data = info) => cleanupSemanticTurn({
+    enabled:true, fresh:true, sessionKey:'semantic-aux', id:'test', current:()=>true,
+    rpc: async (name, body) => {
+      if (name.endsWith('/GetConversation')) return {conversation:data};
+      calls.push([name,body]);
+    }, ...opts,
+  });
+  let checks = 0;
+  for (const opts of [{enabled:false},{fresh:false},{sessionKey:'qq:group:123'},{current:()=>++checks === 1},
+    {rpc:async()=>{throw Error('unsupported');}}]) assert.equal(await run(opts),false);
+  for (const patch of [{archived:false},{tags:['qq-cat']},{title:'project'},{tags:['qq-cat','semantic-aux','needs-approval']}]) {
+    assert.equal(await run({}, {...info,annotations:{...annotations,...patch}}),false);
+  }
+  for (const data of [{}, {...info,conversationId:'other'}, {...info,state:{runState:'RUN_STATE_RUNNING'}}]) {
+    assert.equal(await run({}, data),false);
+  }
+  assert.deepEqual(calls,[]);
+  assert.equal(await run({}),true);
+  assert.deepEqual(calls,[['exa.language_server_pb.LanguageServerService/DeleteCascadeTrajectory',{cascadeId:'test'}]]);
+});
 
 test('慢归档只发一次，普通续聊先释放名额，关闭或试点外仍等待确认', async () => {
   const fast = await replay('archive', enabled);

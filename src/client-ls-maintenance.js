@@ -121,3 +121,25 @@ export function observePendingSubmit({ baseline, read, watch, prompt, cancelled,
     timeline.observedLeadMs = confirmedAt - observedAt;
   };
 }
+
+// Only the turn that created the disposable session may remove it. Never
+// enumerate user history or infer ownership from a conversation title.
+export async function cleanupSemanticTurn({ enabled, fresh, sessionKey, id, current, rpc }) {
+  if (enabled !== true || !fresh || sessionKey !== 'semantic-aux' || !id || !current()) return false;
+  try {
+    const info = await rpc('product.v1.ConversationService/GetConversation', { conversationId: id });
+    const conv = info?.conversation ?? info;
+    const annotations = conv?.annotations;
+    const tags = annotations?.tags;
+    if ((conv?.conversationId ?? conv?.id ?? id) !== id
+      || (info?.state?.runState ?? conv?.state?.runState) !== 'RUN_STATE_IDLE'
+      || annotations?.archived !== true || annotations.title !== '[QQ猫猫] semantic-aux'
+      || !Array.isArray(tags) || tags.length !== 2
+      || !tags.includes('qq-cat') || !tags.includes('semantic-aux') || !current()) return false;
+    await rpc('exa.language_server_pb.LanguageServerService/DeleteCascadeTrajectory', { cascadeId: id });
+    return true;
+  } catch {
+    // Older clients may not expose conversation metadata. Keep the archive.
+    return false;
+  }
+}

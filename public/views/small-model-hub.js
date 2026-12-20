@@ -187,6 +187,8 @@
     if (thSlider && document.activeElement !== thSlider) thSlider.value = String(thPct);
     if (thLabel) thLabel.textContent = (thPct / 100).toFixed(2);
 
+    var cleanup = document.getElementById('smhCleanupSemantic');
+    if (cleanup) cleanup.checked = hubState.semanticAux.deleteCompletedSemanticTurn === true;
     var chkSleep = document.getElementById('smhTaskSleepChk');
     if (chkSleep) chkSleep.checked = Boolean(hubState.tasks.sleepLlmEnabled);
     var chkRoll = document.getElementById('smhTaskRolloverChk');
@@ -271,6 +273,7 @@
       backend: backend,
       antigravityModel: agyModel,
       llmSilenceJudgeEnabled: llmSilenceJudgeEnabled,
+      deleteCompletedSemanticTurn: document.getElementById('smhCleanupSemantic')?.checked === true,
       sleepLlmEnabled: sleepChk,
     };
     if (backend === 'openai-compatible') {
@@ -350,7 +353,7 @@
       void saveSmallModelHub('✅ 预判严格度已更新');
     });
 
-    ['smhTaskSleepChk', 'smhTaskRolloverChk', 'smhTaskAffectionChk'].forEach(function (cid) {
+    ['smhCleanupSemantic', 'smhTaskSleepChk', 'smhTaskRolloverChk', 'smhTaskAffectionChk'].forEach(function (cid) {
       document.getElementById(cid)?.addEventListener('change', function () {
         void saveSmallModelHub('✅ 小模型后台任务开关已同步');
       });
