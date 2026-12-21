@@ -1062,12 +1062,7 @@ export class AgyApiClient {
     const byFamily = this._quotaSnapshotsByFamily?.get(family) || null;
     const legacy = this._quotaSnapshot;
     const legacyFamily = legacy?.family || (legacy?.model ? resolveQuotaModelFamily(legacy.model) : '');
-    if (
-      legacy
-      && legacy.checkedAt > 0
-      && (!legacyFamily || legacyFamily === family)
-      && (!byFamily || legacy.checkedAt >= (byFamily.checkedAt || 0))
-    ) {
+    if (legacy?.checkedAt > 0 && (!legacyFamily || legacyFamily === family) && (!byFamily || legacy.checkedAt >= (byFamily.checkedAt || 0))) {
       return legacy;
     }
     return byFamily || { ok: false, remainingFraction: null, remainingPercent: null, source: '', resetTime: '', model: targetModel, family, checkedAt: 0 };
@@ -1075,9 +1070,7 @@ export class AgyApiClient {
 
   _storeQuotaSnapshot(family, snap) {
     this._quotaSnapshotsByFamily.set(family, snap);
-    if (family === resolveQuotaModelFamily(this.defaultModel || '') || !this._quotaSnapshot?.checkedAt) {
-      this._quotaSnapshot = snap;
-    }
+    if (family === resolveQuotaModelFamily(this.defaultModel || '') || !this._quotaSnapshot?.checkedAt) this._quotaSnapshot = snap;
     return snap;
   }
 
@@ -1089,17 +1082,15 @@ export class AgyApiClient {
       this._quotaThresholdActiveByFamily.set(family, false);
       return false;
     }
-    const effSnap = snapshot || this._getQuotaSnapshotForModel(targetModel);
-    const rawPct = effSnap?.remainingPercent;
+    const rawPct = (snapshot || this._getQuotaSnapshotForModel(targetModel))?.remainingPercent;
     if (typeof rawPct !== 'number' || !Number.isFinite(rawPct)) {
       this._quotaThresholdActiveByFamily.set(family, false);
       return false;
     }
-    // 统一按整数百分比口径比较，确保与控制台显示一致；切回增加 3% 滞回缓冲防临界点反复横跳重置会话
+    // 统一按整数百分比口径比较，切回增加 3% 滞回缓冲防临界值反复横跳重置会话
     const pct = Math.round(rawPct);
     const wasActive = Boolean(this._quotaThresholdActiveByFamily.get(family));
-    const exitThreshold = Math.min(100, threshold + 3);
-    const nextActive = wasActive ? pct < exitThreshold : pct <= threshold;
+    const nextActive = wasActive ? pct < Math.min(100, threshold + 3) : pct <= threshold;
     this._quotaThresholdActiveByFamily.set(family, nextActive);
     return nextActive;
   }
@@ -1108,42 +1099,25 @@ export class AgyApiClient {
     const targetModel = String(model || this.defaultModel || '').trim();
     const family = resolveQuotaModelFamily(targetModel);
     if (this._hasCustomSpawn) return this._getQuotaSnapshotForModel(targetModel);
-    const ttlMs = 60_000;
     const cached = this._getQuotaSnapshotForModel(targetModel);
-    const age = Date.now() - (cached?.checkedAt || 0);
-    if (!force && cached?.checkedAt > 0 && age < ttlMs) {
-      return cached;
-    }
+    if (!force && cached?.checkedAt > 0 && (Date.now() - cached.checkedAt) < 60_000) return cached;
     const inflight = this._quotaProbePromisesByFamily.get(family);
     if (inflight && !force) return inflight;
+    const mkEmpty = () => ({ ok: false, remainingFraction: null, remainingPercent: null, source: '', resetTime: '', model: targetModel, family, checkedAt: Date.now() });
     const run = (async () => {
       try {
-        const ep = await discoverClientLanguageServer({
-          force: false,
-          fetchImpl: this._fetch,
-          homeDir: this._homeDir,
-        });
-        if (!ep) {
-          return this._storeQuotaSnapshot(family, { ok: false, remainingFraction: null, remainingPercent: null, source: '', resetTime: '', model: targetModel, family, checkedAt: Date.now() });
-        }
+        const ep = await discoverClientLanguageServer({ force: false, fetchImpl: this._fetch, homeDir: this._homeDir });
+        if (!ep) return this._storeQuotaSnapshot(family, mkEmpty());
         const q = await fetchClientLsQuotaSummary(ep, { modelLabel: targetModel, fetchImpl: this._fetch });
         return this._storeQuotaSnapshot(family, {
-          ok: Boolean(q?.ok),
-          remainingFraction: q?.remainingFraction ?? null,
-          remainingPercent: q?.remainingPercent ?? null,
-          source: q?.source || '',
-          resetTime: q?.resetTime || '',
-          model: targetModel,
-          family,
-          checkedAt: Date.now(),
+          ok: Boolean(q?.ok), remainingFraction: q?.remainingFraction ?? null, remainingPercent: q?.remainingPercent ?? null,
+          source: q?.source || '', resetTime: q?.resetTime || '', model: targetModel, family, checkedAt: Date.now(),
         });
       } catch {
-        return this._storeQuotaSnapshot(family, { ok: false, remainingFraction: null, remainingPercent: null, source: '', resetTime: '', model: targetModel, family, checkedAt: Date.now() });
+        return this._storeQuotaSnapshot(family, mkEmpty());
       }
     })().finally(() => {
-      if (this._quotaProbePromisesByFamily.get(family) === run) {
-        this._quotaProbePromisesByFamily.delete(family);
-      }
+      if (this._quotaProbePromisesByFamily.get(family) === run) this._quotaProbePromisesByFamily.delete(family);
       if (this._quotaProbePromise === run) this._quotaProbePromise = null;
     });
     this._quotaProbePromisesByFamily.set(family, run);
