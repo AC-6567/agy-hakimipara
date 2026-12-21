@@ -179,9 +179,36 @@ export function parseV2FastEnvelope(rawText) {
     };
   }
 
+  const extractLookupTag = (text, lenient = true) => {
+    const m = new RegExp(`<(cat-lookup)(${attrPat})\\s*(?:\\/\\s*>|>\\s*<\\/cat-lookup\\s*>)`, 'i').exec(text)
+      || new RegExp(`(?:^|\\r?\\n)\\s*<(lookup)(${attrPat})\\s*(?:\\/\\s*>|>\\s*<\\/lookup\\s*>)(?=\\s*(?:\\r?\\n|$|[。]|<\\/?(?:cat-reply|reply|cat-silent|silent|cat-poke)\\b))`, 'i').exec(text)
+      || new RegExp(`(?:^|\\r?\\n)\\s*<(lookup)(${attrPat})\\s*>(?=\\s*(?:<\\/?(?:cat-reply|reply|cat-silent|silent|cat-poke)\\b|$))`, 'i').exec(text);
+    if (!m) return null;
+    const attrs = parseXmlAttrs(m[2]);
+    if (m[1].toLowerCase() === 'lookup' && !attrs.type && !attrs.query && !attrs.q) return null;
+    return {
+      kind: 'lookup',
+      tagName: m[1].toLowerCase(),
+      lookupType: String(attrs.type || 'memory').trim().toLowerCase(),
+      query: String(attrs.query || attrs.q || '').trim(),
+      attrs,
+      ...(lenient ? { recoveredLenient: true } : {}),
+    };
+  };
+  const extractPureNestedLookup = (bodyText) => {
+    const trimmed = String(bodyText ?? '').trim();
+    if (!trimmed || !trimmed.includes('<')) return null;
+    const nested = extractLookupTag(trimmed, true);
+    if (!nested) return null;
+    const rest = trimmed.replace(/<\/?(?:cat-lookup|lookup)\b[^>]*>/gi, '').trim();
+    return (!rest || /^[。\.…·\s]+$/.test(rest)) ? nested : null;
+  };
+
   // 3. 严格单块极速回复标签：<cat-reply ...>内容1||内容2</cat-reply>（若内部含多段连写 <cat-reply> 则交由下方 4a 逐块合并）
   const replyMatch = new RegExp(`^\\s*<(cat-reply|reply)(${attrPat})\\s*>([\\s\\S]*?)<\\/\\1\\s*>\\s*$`, 'i').exec(cleaned);
   if (replyMatch && !/<\/?(?:cat-reply|reply)\b/i.test(replyMatch[3])) {
+    const nestedLookup = extractPureNestedLookup(replyMatch[3]);
+    if (nestedLookup) return nestedLookup;
     return finalizeParsedReplyEnvelope(replyMatch[1], parseXmlAttrs(replyMatch[2]), replyMatch[3]);
   }
 
@@ -207,6 +234,13 @@ export function parseV2FastEnvelope(rawText) {
       Object.assign(mergedAttrs, parseXmlAttrs(m[2]));
       if (m[3] && m[3].trim()) bodyParts.push(m[3].trim());
     }
+    if (bodyParts.length === 0) {
+      const siblingLookup = extractLookupTag(unquoted, true);
+      if (siblingLookup) return siblingLookup;
+    } else {
+      const nestedLookup = extractPureNestedLookup(bodyParts.join(' '));
+      if (nestedLookup) return nestedLookup;
+    }
     return finalizeParsedReplyEnvelope(lastTag, mergedAttrs, bodyParts.join(' || '), { recoveredLenient: true });
   }
 
@@ -214,6 +248,8 @@ export function parseV2FastEnvelope(rawText) {
   const unclosedCatReply = new RegExp(`<(cat-reply)(${attrPat})\\s*>([\\s\\S]+)$`, 'i').exec(unquoted)
     || new RegExp(`^\\s*<(reply)(${attrPat})\\s*>([\\s\\S]+)$`, 'i').exec(unquoted);
   if (unclosedCatReply) {
+    const nestedLookup = extractPureNestedLookup(unclosedCatReply[3]);
+    if (nestedLookup) return nestedLookup;
     return finalizeParsedReplyEnvelope(
       unclosedCatReply[1],
       parseXmlAttrs(unclosedCatReply[2]),
@@ -222,20 +258,9 @@ export function parseV2FastEnvelope(rawText) {
     );
   }
 
-  // 4c. 内嵌 <cat-lookup .../> 或带查询属性的 <lookup .../>
-  const embeddedLookup = new RegExp(`<(cat-lookup)(${attrPat})\\s*(?:\\/\\s*>|>\\s*<\\/cat-lookup\\s*>)`, 'i').exec(unquoted)
-    || new RegExp(`(?:^|\\r?\\n)\\s*<(lookup)(${attrPat})\\s*(?:\\/\\s*>|>\\s*<\\/lookup\\s*>)\\s*(?:\\r?\\n|$|[。])`, 'i').exec(unquoted);
-  if (embeddedLookup) {
-    const attrs = parseXmlAttrs(embeddedLookup[2]);
-    return {
-      kind: 'lookup',
-      tagName: embeddedLookup[1].toLowerCase(),
-      lookupType: String(attrs.type || 'memory').trim().toLowerCase(),
-      query: String(attrs.query || attrs.q || '').trim(),
-      attrs,
-      recoveredLenient: true,
-    };
-  }
+  // 4c. 内嵌 <cat-lookup .../> 或带查询属性的 <lookup .../>（兼容与空/畸形回复标签同行混排）
+  const embeddedLookup = extractLookupTag(unquoted, true);
+  if (embeddedLookup) return embeddedLookup;
 
   // 4d. 内嵌 <cat-silent .../> 或 <cat-poke .../>（仅在无任何回复标签时生效）
   const embeddedSilent = new RegExp(`<(cat-silent|cat-poke)(${attrPat})\\s*(?:\\/\\s*>|>\\s*<\\/(?:cat-silent|cat-poke)\\s*>)`, 'i').exec(unquoted)
@@ -767,9 +792,16 @@ const INTERNAL_SUMMARY_OUTPUT_RE = /(?:^(?:已收尾|进入潜水|本轮唤醒|�
  * 判定未加 `<cat-reply>` 且未调用发送工具的纯文本是否属于 AI 内部收尾/工具排错独白。
  * 命中时在私聊兜底分支静默记入脱敏日志，不自动转发给好友，也不误触发聊天窗黄牌拦截警告。
  */
+const BARE_PROTOCOL_TAG_RE = /<\/?(?:cat-reply|cat-silent|cat-poke|cat-lookup|lookup-result|lookup)\b[^>]*>/gi;
+
 export function isDefaultInternalSummaryOutput(cleanedText) {
   const s = String(cleanedText ?? '');
   if (/^[。\.…·\s]+$/.test(s)) return true;
+  const trimmed = s.trim();
+  const stripped = trimmed.replace(BARE_PROTOCOL_TAG_RE, '').trim();
+  if (stripped.length !== trimmed.length && (!stripped || /^[。\.…·\s]+$/.test(stripped))) {
+    return true;
+  }
   return INTERNAL_SUMMARY_OUTPUT_RE.test(s);
 }
 
