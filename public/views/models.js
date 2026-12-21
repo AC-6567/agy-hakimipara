@@ -18,9 +18,53 @@ function getEffectiveEngineMode(status) {
   return fromStatus;
 }
 
+function getQuotaFallbackMeta(status) {
+  const s = status || lastKnownStatus;
+  const agy = s?.agy || {};
+  const isAgy = (s?.backend || currentBackend) === 'agy-cli';
+  const active = Boolean(isAgy && agy.quotaFallbackActive);
+  const backend = String(agy.quotaFallbackBackend || agy.backend || '').trim();
+  const reason = String(agy.quotaFallbackReason || '').trim();
+  const providerLabel = backend === 'gemini-api' ? 'Gemini API' : 'OpenAI API';
+  const ext = agy.externalApi || {};
+  const model = backend === 'gemini-api'
+    ? String(ext.geminiModel || agy.defaultModel || '').trim()
+    : String(ext.openaiModel || agy.defaultModel || '').trim();
+  const quotaPercent = agy.quotaPercent !== null && agy.quotaPercent !== undefined && Number.isFinite(Number(agy.quotaPercent))
+    ? Number(agy.quotaPercent)
+    : null;
+  const quotaThresholdPercent = Number.isFinite(Number(agy.quotaThresholdPercent))
+    ? Number(agy.quotaThresholdPercent)
+    : 0;
+  return { active, backend, reason, providerLabel, model, quotaPercent, quotaThresholdPercent };
+}
+
 function isExternalEngineActive(status) {
-  const mode = getEffectiveEngineMode(status);
+  const s = status || lastKnownStatus;
+  if (getQuotaFallbackMeta(s).active) return false;
+  const configured = String(s?.agy?.backendMode || '').trim();
+  if (configured === 'openai-compat' || configured === 'gemini-api') return true;
+  if (configured === 'auto' || configured === 'client-ls' || configured === 'agy-cli') return false;
+  const mode = getEffectiveEngineMode(s);
   return mode === 'openai-compat' || mode === 'gemini-api';
+}
+
+function syncQuotaFallbackBanner(status) {
+  const banner = document.getElementById('msQuotaFallbackBanner');
+  if (!banner) return;
+  const fb = getQuotaFallbackMeta(status);
+  if (!fb.active) {
+    banner.hidden = true;
+    banner.textContent = '';
+    return;
+  }
+  const modelPart = fb.model ? `（${fb.model}）` : '';
+  const reasonPart = fb.reason === 'threshold'
+    ? `AGY 剩余额度 ${fb.quotaPercent ?? '?'}% ≤ 阈值 ${fb.quotaThresholdPercent}%`
+    : 'AGY 429 限流冷却中';
+  const resumePart = fb.reason === 'threshold' ? '额度恢复后自动切回' : '冷却结束后自动切回';
+  banner.textContent = `⚡ 当前实际回复已由备用 ${fb.providerLabel}${modelPart}接管（${reasonPart}）；下方仍为你配置的 AGY 主模型，${resumePart}。`;
+  banner.hidden = false;
 }
 
 function formatModelBadge(model, effort) {
@@ -56,22 +100,27 @@ function applyBackendBranding(status) {
   const effStatus = status || lastKnownStatus;
   const isAgy = (effStatus?.backend || currentBackend) === 'agy-cli';
   const agyMode = getEffectiveEngineMode(effStatus);
-  const isOpenAi = isAgy && agyMode === 'openai-compat';
-  const isGeminiApi = isAgy && agyMode === 'gemini-api';
-  const quotaFallback = Boolean(isAgy && effStatus?.agy?.quotaFallbackActive);
-  const useClientLs = isAgy && agyMode === 'client-ls';
+  const fb = getQuotaFallbackMeta(effStatus);
+  const quotaFallback = fb.active;
+  const isDirectOpenAi = isAgy && !quotaFallback && agyMode === 'openai-compat';
+  const isDirectGeminiApi = isAgy && !quotaFallback && agyMode === 'gemini-api';
+  const useClientLs = isAgy && !quotaFallback && agyMode === 'client-ls';
   const brandSub = document.getElementById('brandSubtitle');
   const dshTitle = document.getElementById('engineSectionTitle');
   if (brandSub) {
-    brandSub.textContent = isOpenAi
+    brandSub.textContent = isDirectOpenAi
       ? 'By Bilibili 陆嘉静 · OpenAI API'
-      : (isGeminiApi
+      : (isDirectGeminiApi
         ? 'By Bilibili 陆嘉静 · Gemini API'
         : (quotaFallback
-          ? 'By Bilibili 陆嘉静 · API 兜底中'
+          ? (fb.reason === 'threshold' ? 'By Bilibili 陆嘉静 · 阈值接管中' : 'By Bilibili 陆嘉静 · API 兜底中')
           : (useClientLs ? 'By Bilibili 陆嘉静 · 内置引擎' : 'By Bilibili 陆嘉静 · AGY 引擎')));
   }
-  if (dshTitle) dshTitle.textContent = (isOpenAi || isGeminiApi) ? '主聊天模型选择' : '模型与思考强度';
+  if (dshTitle) dshTitle.textContent = (isDirectOpenAi || isDirectGeminiApi) ? '主聊天模型选择' : '模型与思考强度';
+  syncQuotaFallbackBanner(effStatus);
+  if (typeof syncResolvedModelInputs === 'function' && Array.isArray(msFamilies) && msFamilies.length > 0) {
+    syncResolvedModelInputs();
+  }
 }
 
 const MS_EFFORT_DEFS = [
@@ -270,9 +319,17 @@ function syncResolvedModelInputs() {
   if (hidModel) hidModel.value = finalModelId;
   if (hidEffort) hidEffort.value = finalEffort;
   if (prevEl) {
-    prevEl.textContent = finalModelId
-      ? (isExternalEngineActive() ? `${finalModelId} (API 直连)` : `${finalModelId} (effort=${finalEffort})`)
-      : '—';
+    const fb = getQuotaFallbackMeta();
+    if (fb.active) {
+      const activeTarget = fb.model || fb.providerLabel;
+      const modeLabel = fb.reason === 'threshold' ? `备用 ${fb.providerLabel} 阈值接管中` : `备用 ${fb.providerLabel} 兜底中`;
+      const agyPart = finalModelId ? `${finalModelId} (effort=${finalEffort})` : '—';
+      prevEl.textContent = `${activeTarget}（${modeLabel} · AGY 恢复后：${agyPart}）`;
+    } else {
+      prevEl.textContent = finalModelId
+        ? (isExternalEngineActive() ? `${finalModelId} (API 直连)` : `${finalModelId} (effort=${finalEffort})`)
+        : '—';
+    }
   }
 }
 
@@ -1379,7 +1436,11 @@ function populateDshModelSelect(models, currentModel, { stagger = false } = {}) 
 }
 
 function formatProviderDisplayLabel(provider, backend) {
-  if (typeof lastKnownStatus !== 'undefined' && lastKnownStatus?.agy?.quotaFallbackActive) return 'API 兜底';
+  const fb = getQuotaFallbackMeta();
+  if (fb.active) {
+    const tag = fb.reason === 'threshold' ? '阈值接管' : '429 兜底';
+    return fb.model ? `${tag} · ${fb.model}` : `${tag} · ${fb.providerLabel}`;
+  }
   const effMode = (typeof getEffectiveEngineMode === 'function' ? getEffectiveEngineMode() : '').toLowerCase();
   const p = String(provider || '').trim().toLowerCase();
   const b = String(backend || '').trim().toLowerCase();

@@ -2105,7 +2105,13 @@ function renderSidebarServiceMonitor(status) {
   const isOpenAi = isAgy && agyMode === 'openai-compat';
   const isGeminiApi = isAgy && agyMode === 'gemini-api';
   const quotaFallback = Boolean(isAgy && agy.quotaFallbackActive);
-  const useClientLs = isAgy && agyMode === 'client-ls';
+  const isDirectOpenAi = isOpenAi && !quotaFallback;
+  const isDirectGeminiApi = isGeminiApi && !quotaFallback;
+  const isThresholdFb = quotaFallback && String(agy.quotaFallbackReason || '') === 'threshold';
+  const fbPctSuffix = agy.quotaPercent !== null && agy.quotaPercent !== undefined && Number.isFinite(Number(agy.quotaPercent))
+    ? ` (${Number(agy.quotaPercent)}%)`
+    : '';
+  const useClientLs = isAgy && !quotaFallback && agyMode === 'client-ls';
   const ready = status.dshReady !== undefined ? Boolean(status.dshReady) : Boolean(status.dshConnected);
   const engineReady = isAgy
     ? (agy.engineReady !== undefined
@@ -2118,17 +2124,19 @@ function renderSidebarServiceMonitor(status) {
     : ready;
   const activeTurns = Number.isFinite(Number(agy.activeTurns)) ? Number(agy.activeTurns) : 0;
   const engName = isAgy
-    ? (isOpenAi
+    ? (isDirectOpenAi
       ? 'OpenAI API'
-      : (isGeminiApi
+      : (isDirectGeminiApi
         ? 'Gemini API'
-        : (quotaFallback ? 'API 兜底' : (useClientLs ? 'AGY 内置' : 'AGY CLI'))))
+        : (quotaFallback
+          ? (agy.quotaFallbackBackend === 'gemini-api' ? 'Gemini API' : 'OpenAI API')
+          : (useClientLs ? 'AGY 内置' : 'AGY CLI'))))
     : '推理引擎';
   const engState = engineReady ? 'ok' : 'err';
   const engVal = engineReady
     ? (activeTurns > 0
-      ? `${quotaFallback ? '兜底中' : '思考中'} (${activeTurns})`
-      : (quotaFallback ? '429 兜底中' : '运行中'))
+      ? `${quotaFallback ? (isThresholdFb ? '接管中' : '兜底中') : '思考中'} (${activeTurns})`
+      : (quotaFallback ? (isThresholdFb ? `阈值接管${fbPctSuffix}` : '429 兜底中') : '运行中'))
     : '未就绪';
   setSidebarMonitorRow('smRowEngine', 'smDotEngine', 'smNameEngine', 'smValEngine', engName, engState, engVal);
 
@@ -2233,7 +2241,10 @@ function updateOverview(status, modeLabel) {
     const isOpenAi = agyMode === 'openai-compat';
     const isGeminiApi = agyMode === 'gemini-api';
     const quotaFallback = Boolean(agy.quotaFallbackActive);
-    const useClientLs = agyMode === 'client-ls';
+    const isDirectOpenAi = isOpenAi && !quotaFallback;
+    const isDirectGeminiApi = isGeminiApi && !quotaFallback;
+    const isThresholdFb = quotaFallback && String(agy.quotaFallbackReason || '') === 'threshold';
+    const useClientLs = !quotaFallback && agyMode === 'client-ls';
     const extCfg = agy.externalApi || {};
     const activeModelDisplay = isOpenAi
       ? (extCfg.openaiModel || agy.defaultModel || currentLiveModel || 'OpenAI API')
@@ -2250,11 +2261,13 @@ function updateOverview(status, modeLabel) {
     const activeTurns = Number.isFinite(Number(agy.activeTurns)) ? Number(agy.activeTurns) : currentActiveTurns;
     updateLiveActiveBadge(activeTurns);
     if (activeModelDisplay) updateLiveModelChip(activeModelDisplay, (isOpenAi || isGeminiApi) ? 'none' : agy.defaultEffort);
-    const activeEngineShort = isOpenAi
+    const activeEngineShort = isDirectOpenAi
       ? 'OpenAI API'
-      : (isGeminiApi
+      : (isDirectGeminiApi
         ? 'Gemini API'
-        : (quotaFallback ? 'API 兜底' : (useClientLs ? '客户端引擎' : 'AGY CLI')));
+        : (quotaFallback
+          ? `${isThresholdFb ? '阈值接管' : '429 兜底'} · ${activeModelDisplay}`
+          : (useClientLs ? '客户端引擎' : 'AGY CLI')));
     const provEl = document.getElementById('dshProviderText');
     if (provEl) provEl.textContent = activeEngineShort;
     if (!agyReady) {
@@ -2268,12 +2281,15 @@ function updateOverview(status, modeLabel) {
       connection.textContent = `${activeEngineShort} 思考中 (${activeTurns})`;
       connection.className = 'status-badge online';
     } else {
-      connection.textContent = isOpenAi
+      const pctText = (agy.quotaPercent !== null && agy.quotaPercent !== undefined && Number.isFinite(Number(agy.quotaPercent)) && Number(agy.quotaThresholdPercent) > 0)
+        ? ` (${Number(agy.quotaPercent)}% ≤ ${Number(agy.quotaThresholdPercent)}%)`
+        : '';
+      connection.textContent = isDirectOpenAi
         ? 'OpenAI 兼容 API 就绪'
-        : (isGeminiApi
+        : (isDirectGeminiApi
           ? 'Gemini 官方 API 就绪'
           : (quotaFallback
-            ? '额度兜底 API 接管中'
+            ? (isThresholdFb ? `阈值接管中 · ${activeModelDisplay}${pctText}` : `额度兜底中 · ${activeModelDisplay}`)
             : (useClientLs ? '客户端引擎就绪' : 'AGY CLI (Ultra) 就绪')));
       connection.className = 'status-badge online';
     }
