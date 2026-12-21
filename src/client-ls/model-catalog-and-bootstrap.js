@@ -1386,14 +1386,20 @@ function clampQuotaFraction(value) {
   return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : null;
 }
 
+export function resolveQuotaModelFamily(modelLabel = '') {
+  const lower = String(modelLabel || '').trim().toLowerCase();
+  if (/claude|gpt|openai|anthropic/.test(lower)) return 'claude_third';
+  if (/argon/.test(lower)) return 'argon';
+  return 'gemini';
+}
+
 function selectQuotaBucketsForModel(buckets, modelLabel = '') {
-  const lower = String(modelLabel || '').toLowerCase();
-  const familyIsThirdParty = /claude|gpt|openai|anthropic/.test(lower);
+  const family = resolveQuotaModelFamily(modelLabel);
   const specific = buckets.filter((b) => {
     const group = String(b.group || '').toLowerCase();
     const id = String(b.id || '').toLowerCase();
-    if (familyIsThirdParty) return /claude|gpt|third/.test(group) || /claude|gpt|third/.test(id);
-    if (/argon/.test(lower)) return /argon/.test(group) || /argon/.test(id);
+    if (family === 'claude_third') return /claude|gpt|third/.test(group) || /claude|gpt|third/.test(id);
+    if (family === 'argon') return /argon/.test(group) || /argon/.test(id);
     return (/gemini/.test(group) || /gemini/.test(id)) && !/argon/.test(group) && !/argon/.test(id);
   });
   return specific.length > 0 ? specific : buckets;

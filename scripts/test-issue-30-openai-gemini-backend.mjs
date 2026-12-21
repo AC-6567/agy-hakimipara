@@ -742,6 +742,7 @@ process.stdin.on('end', () => {
     assert.equal(normalizeExternalApiConfig({ quotaThresholdPercent: 'bad' }).quotaThresholdPercent, 0);
     assert.equal(validateSafeAgyBinaryPath('C:\\missing\\agy.exe', { checkExists: false }).ok, true);
     assert.equal(validateSafeAgyBinaryPath('C:\\missing\\agy.exe', { checkExists: true }).ok, false);
+    assert.equal(validateSafeAgyBinaryPath('', { checkExists: true }).ok, true, 'empty binaryPath means auto-detect and must pass');
 
     const mockSummaryFetch = async () => makeJsonResponse({
       groups: [
@@ -781,17 +782,28 @@ process.stdin.on('end', () => {
           openaiModel: 'deepseek-chat',
         },
       });
-      cli._quotaSnapshot = { ok: true, remainingFraction: 0.1, remainingPercent: 10, source: 'RetrieveUserQuotaSummary', resetTime: '', model: 'gemini-helium-low', checkedAt: Date.now() };
+      cli._quotaSnapshot = { ok: true, remainingFraction: 0.1, remainingPercent: 10, source: 'RetrieveUserQuotaSummary', resetTime: '', model: 'gemini-helium-low', family: 'gemini', checkedAt: Date.now() };
       assert.equal(await cli._selectTurnBackend('gemini-helium-low'), 'openai-compat', `${mode} mode must honor quotaThresholdPercent`);
       assert.equal(cli.getLiveStatus().quotaFallbackActive, true);
       assert.equal(cli.getLiveStatus().quotaFallbackReason, 'threshold');
 
-      cli._quotaSnapshot = { ...cli._quotaSnapshot, remainingFraction: 0.5, remainingPercent: 50, checkedAt: Date.now() };
-      assert.equal(cli._isQuotaThresholdTriggered(), false);
+      // 滞回区间校验：20% 阈值进入后，反弹至 21%/22% 维持接管不频繁重置会话；达到 >= 23% 才切回
+      cli._quotaSnapshot = { ...cli._quotaSnapshot, remainingFraction: 0.21, remainingPercent: 21, checkedAt: Date.now() + 1 };
+      assert.equal(cli._isQuotaThresholdTriggered(null, 'gemini-helium-low'), true, 'hysteresis should keep fallback at 21% (< 20+3)');
+      cli._quotaSnapshot = { ...cli._quotaSnapshot, remainingFraction: 0.22, remainingPercent: 22, checkedAt: Date.now() + 2 };
+      assert.equal(cli._isQuotaThresholdTriggered(null, 'gemini-helium-low'), true, 'hysteresis should keep fallback at 22% (< 20+3)');
+      cli._quotaSnapshot = { ...cli._quotaSnapshot, remainingFraction: 0.23, remainingPercent: 23, checkedAt: Date.now() + 3 };
+      assert.equal(cli._isQuotaThresholdTriggered(null, 'gemini-helium-low'), false, 'should recover at 23% (>= 20+3)');
       assert.equal(cli.getLiveStatus().quotaFallbackActive, false);
 
+      // 按模型族隔离缓存校验：Gemini 低额度 10% 不应污染 Claude 满额度 85%
+      cli._storeQuotaSnapshot('gemini', { ok: true, remainingFraction: 0.1, remainingPercent: 10, source: 'RetrieveUserQuotaSummary', resetTime: '', model: 'gemini-helium-low', family: 'gemini', checkedAt: Date.now() + 10 });
+      cli._storeQuotaSnapshot('claude_third', { ok: true, remainingFraction: 0.85, remainingPercent: 85, source: 'RetrieveUserQuotaSummary', resetTime: '', model: 'claude-sonnet-5-5', family: 'claude_third', checkedAt: Date.now() + 10 });
+      assert.equal(await cli._selectTurnBackend('gemini-helium-low'), 'openai-compat');
+      assert.equal(cli._isQuotaThresholdTriggered(null, 'claude-sonnet-5-5'), false, 'claude_third family cache must stay isolated from gemini');
+
       cli.setExternalApiConfig({ quotaThresholdPercent: 0 });
-      cli._quotaSnapshot = { ...cli._quotaSnapshot, remainingFraction: 0.05, remainingPercent: 5, checkedAt: Date.now() };
+      cli._quotaSnapshot = { ...cli._quotaSnapshot, remainingFraction: 0.05, remainingPercent: 5, checkedAt: Date.now() + 20 };
       assert.equal(cli._isQuotaThresholdTriggered(), false);
     }
   });
