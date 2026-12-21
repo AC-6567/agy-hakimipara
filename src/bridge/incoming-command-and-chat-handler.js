@@ -1419,7 +1419,8 @@ export function createIncomingCommandAndChatHandler({
                 ? formatLocalIdiomReply(entry, { showDerivation: idiomCfg.showDerivation, prefix: idiomCfg.replyPrefix })
                 : formatIdiomNotFoundReply(idiomTrigger.word, { prefix: idiomCfg.replyPrefix });
               let sentOk = false;
-              try { sentOk = Boolean(await sendToQQ(key, replyText, { ai: false })); } catch { sentOk = false; }
+              const idiomForwardMode = idiomCfg.packAsForward ? 'force' : 'never';
+              try { sentOk = Boolean(await sendToQQ(key, replyText, { ai: false, forwardMode: idiomForwardMode })); } catch { sentOk = false; }
               if (sentOk && lastSendSucceeded(key)) {
                 recordSentMessagesV2(key, [replyText]);
                 acknowledgeMessagesV2(st, idiomSnapSeq);

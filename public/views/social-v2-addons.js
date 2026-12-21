@@ -988,6 +988,7 @@ function fillIdiomAnalyzerConfigForm(cfg = {}, dictCount = 0, dictMeta = null) {
     setChk('v2IdiomSlashLlm', cfg.ownerSlashUseLlm !== false);
     setChk('v2IdiomOnline', cfg.enableOnlineLookup !== false);
     setChk('v2IdiomDerivation', cfg.showDerivation !== false);
+    setChk('v2IdiomPackForward', Boolean(cfg.packAsForward));
     setVal('v2IdiomKeywords', Array.isArray(cfg.triggerKeywords) ? cfg.triggerKeywords.join(', ') : '查成语, 成语解析, 这个成语是什么意思');
     setVal('v2IdiomWhitelist', Array.isArray(cfg.llmWhitelist) ? cfg.llmWhitelist.join(', ') : '');
     setVal('v2IdiomAllowGroups', Array.isArray(cfg.allowGroups) ? cfg.allowGroups.join(', ') : '');
@@ -1074,6 +1075,7 @@ async function saveIdiomAnalyzerConfigFromUi({ silentToast = false } = {}) {
       ownerSlashUseLlm: Boolean(document.getElementById('v2IdiomSlashLlm')?.checked),
       enableOnlineLookup: Boolean(document.getElementById('v2IdiomOnline')?.checked),
       showDerivation: Boolean(document.getElementById('v2IdiomDerivation')?.checked),
+      packAsForward: Boolean(document.getElementById('v2IdiomPackForward')?.checked),
       triggerKeywords: document.getElementById('v2IdiomKeywords')?.value || '',
       llmWhitelist: document.getElementById('v2IdiomWhitelist')?.value || '',
       allowGroups: document.getElementById('v2IdiomAllowGroups')?.value || '',
@@ -1104,7 +1106,7 @@ document.getElementById('v2IdiomSaveBtn')?.addEventListener('click', function ()
   void saveIdiomAnalyzerConfigFromUi({ silentToast: false });
 });
 for (const id of [
-  'v2IdiomEnabled', 'v2IdiomOwnerLlm', 'v2IdiomSlashLlm', 'v2IdiomOnline', 'v2IdiomDerivation',
+  'v2IdiomEnabled', 'v2IdiomOwnerLlm', 'v2IdiomSlashLlm', 'v2IdiomOnline', 'v2IdiomDerivation', 'v2IdiomPackForward',
   'v2IdiomKeywords', 'v2IdiomWhitelist', 'v2IdiomAllowGroups', 'v2IdiomStyle', 'v2IdiomPrefix',
 ]) {
   document.getElementById(id)?.addEventListener('change', (ev) => {
@@ -1180,7 +1182,7 @@ document.getElementById('v2IdiomDictFileInput')?.addEventListener('change', asyn
     }
     let compactData = parsed;
     if (Array.isArray(parsed)) {
-      const compactMap = {};
+      const compactMap = Object.create(null);
       for (const item of parsed) {
         if (!item || typeof item !== 'object') continue;
         const w = String(item.word ?? item.idiom ?? item.term ?? item.name ?? '').trim();

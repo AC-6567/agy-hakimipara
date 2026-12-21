@@ -473,12 +473,17 @@ export function createBurstAndV2Sender({
       const useReply = i === 0 ? replyToMessageId : null;
       const useAt = i === 0 ? atUserId : null;
       assertSendAllowed();
+      const isQqGroup = kind === 'group' && partsV2.platform === 'qq';
+      const fwdMode = String(opts?.forwardMode || 'auto').trim().toLowerCase();
+      const shouldPackForward = fwdMode === 'force'
+        ? true
+        : (fwdMode === 'never' ? false : shouldPackLongForward(msg, cfg.socialV2?.longForward));
       if (
-        kind === 'group'
+        isQqGroup
         && !useReply
         && !useAt
         && messages.length === 1
-        && shouldPackLongForward(msg, cfg.socialV2?.longForward)
+        && shouldPackForward
       ) {
         const packed = await trySendGroupForward(id, redactKnownTokensOnly(msg), key);
         if (packed) return null;
