@@ -162,7 +162,7 @@ export function createMuxAndNoticeRuntime({
     if (!pt || pt.platform !== 'qq') return false;
     const prob = pt.kind === 'private' ? (Number(sc.privateAutoVoiceProb) || 0) : (Number(sc.groupAutoVoiceProb) || 0);
     if (!(prob > 0)) return false;
-    if (cfg?.socialV2?.voice?.enabled === false || cfg?.socialV2?.voice?.tts?.enabled !== true) return false;
+    if (cfg?.socialV2?.voice?.tts?.enabled !== true) return false;
     if (typeof speakVoiceV2 !== 'function') return false;
     if (pt.kind === 'group' && typeof botPermissions?.evaluate === 'function') {
       const perm = botPermissions.evaluate({

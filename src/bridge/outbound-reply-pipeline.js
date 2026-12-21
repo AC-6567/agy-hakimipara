@@ -179,6 +179,9 @@ export function resolveAutoVoiceTimeoutMs(smartChimeCfg, ttsCfg) {
   const ttsVal = Number(ttsCfg?.autoVoiceTimeoutMs);
   const hasCustomSc = Number.isFinite(scVal) && scVal > 0 && scVal !== DEFAULT_AUTO_VOICE_TIMEOUT_MS;
   const hasCustomTts = Number.isFinite(ttsVal) && ttsVal > 0 && ttsVal !== DEFAULT_AUTO_VOICE_TIMEOUT_MS;
+  if (!hasCustomSc && !hasCustomTts && String(ttsCfg?.engine || '').trim().toLowerCase() === 'gptsovits') {
+    return 15000;
+  }
   const picked = hasCustomSc ? scVal : (hasCustomTts ? ttsVal : (Number.isFinite(scVal) && scVal > 0 ? scVal : ttsVal));
   if (Number.isFinite(picked) && picked > 0) {
     return Math.min(20000, Math.max(500, Math.round(picked)));

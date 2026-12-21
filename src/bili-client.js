@@ -55,6 +55,7 @@ export const DEFAULT_BILI_CONFIG = Object.freeze({
   ownerMid: '',
   ownerName: '主人',
   allowMids: [],
+  memberBindings: [],
   listenDm: true,
   listenMentions: false,
   pollIntervalSec: 25,
@@ -151,15 +152,107 @@ export function isTimeInWindow(windowStr, dateObj = new Date()) {
   return curMin >= startMin || curMin <= endMin;
 }
 
-export function normalizeBiliConfig(raw = {}) {
+export function normalizeBiliMemberBindings(rawList, { ownerMid = '', ownerQQ = '', ownerWechat = '' } = {}) {
+  if (!Array.isArray(rawList)) return [];
+  const cleanOwnerMid = SAFE_MID_RE.test(String(ownerMid ?? '').trim()) ? String(ownerMid).trim() : '';
+  const cleanOwnerQQ = String(ownerQQ ?? '').trim();
+  const cleanOwnerWx = String(ownerWechat ?? '').trim();
+  const byMid = new Map();
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const mid = String(item.mid ?? '').trim();
+    if (!SAFE_MID_RE.test(mid)) continue;
+    if (cleanOwnerMid && mid === cleanOwnerMid) continue;
+    const rawGid = String(item.groupId ?? '').trim();
+    const platform = (String(item.platform ?? '').trim().toLowerCase() === 'wechat' || /^wechat:/i.test(rawGid))
+      ? 'wechat'
+      : 'qq';
+    const groupId = rawGid.replace(/^(?:(?:qq|wechat):)?(?:group:)?/i, '').trim();
+    if (!SAFE_MID_RE.test(groupId)) continue;
+    const userId = String(item.userId ?? '').trim();
+    const validUid = platform === 'wechat'
+      ? (SAFE_MID_RE.test(userId) || /^name:[^\r\n\0]{1,40}$/.test(userId))
+      : SAFE_MID_RE.test(userId);
+    if (!validUid) continue;
+    if (platform === 'qq' && cleanOwnerQQ && userId === cleanOwnerQQ) continue;
+    if (platform === 'wechat' && cleanOwnerWx && userId === cleanOwnerWx) continue;
+    const groupName = String(item.groupName ?? '').replace(/[\r\n\0]+/g, ' ').trim().slice(0, 48);
+    const nickname = String(item.nickname ?? '').replace(/[\r\n\0]+/g, ' ').trim().slice(0, 40);
+    byMid.set(mid, { mid, platform, groupId, groupName, userId, nickname });
+    if (byMid.size >= 200) break;
+  }
+  return [...byMid.values()];
+}
+
+export function findBiliMemberBindingByMid(biliCfg, mid) {
+  const cleanMid = String(mid ?? '').trim();
+  if (!SAFE_MID_RE.test(cleanMid)) return null;
+  const ownerMid = String(biliCfg?.ownerMid ?? '').trim();
+  if (ownerMid && cleanMid === ownerMid) return null;
+  const list = Array.isArray(biliCfg?.memberBindings) ? biliCfg.memberBindings : [];
+  return list.find((b) => b && String(b.mid) === cleanMid) || null;
+}
+
+export function findBiliMemberBindingByGroupUser(biliCfg, { platform = 'qq', groupId = '', userId = '' } = {}) {
+  const plat = String(platform || '').toLowerCase() === 'wechat' ? 'wechat' : 'qq';
+  const gid = String(groupId ?? '').replace(/^(?:(?:qq|wechat):)?(?:group:)?/i, '').trim();
+  const uid = String(userId ?? '').trim();
+  if (!gid || !uid) return null;
+  const list = Array.isArray(biliCfg?.memberBindings) ? biliCfg.memberBindings : [];
+  return list.find((b) => b && (b.platform || 'qq') === plat && String(b.groupId) === gid && String(b.userId) === uid) || null;
+}
+
+export function buildBoundGroupMemberBiliMemoryBlock(sqliteMemory, binding) {
+  if (!binding || typeof binding !== 'object') return '';
+  const platLabel = binding.platform === 'wechat' ? '微信' : 'QQ';
+  const grpLabel = binding.groupName ? `${binding.groupName} (${binding.groupId})` : binding.groupId;
+  const profileGroupId = binding.platform === 'wechat' ? `wechat:${binding.groupId}` : String(binding.groupId);
+  let detail = null;
+  try {
+    detail = sqliteMemory?.getMemberDetail?.({ groupId: profileGroupId, userId: String(binding.userId) }) || null;
+  } catch {}
+  if (detail?.linkedIdentity?.isOwner || detail?.profile?.isOwnerMerged) return '';
+  const prof = detail?.profile || null;
+  const displayNick = binding.nickname || prof?.nickname || binding.userId;
+  const lines = [
+    '【跨平台群友身份与公开记忆联动】',
+    `- 对方身份：B站 UID:${binding.mid} 已绑定为 ${platLabel}群「${grpLabel}」的群友「${displayNick}」（账号:${binding.userId}，非主人）。`,
+  ];
+  if (prof) {
+    const stageName = prof.affinityStage?.name || prof.affinityStage?.label || '';
+    lines.push(`- 群内好感度：${prof.affinity ?? 20}/100${stageName ? `（${stageName}）` : ''}`);
+    if (prof.summary) lines.push(`- 群内公开印象：${String(prof.summary).slice(0, 180)}`);
+    if (Array.isArray(prof.tags) && prof.tags.length) lines.push(`- 群内标签：${prof.tags.slice(0, 6).join('、')}`);
+    if (Array.isArray(prof.jokes) && prof.jokes.length) lines.push(`- 群内公开梗：${prof.jokes.slice(0, 4).join('；')}`);
+  }
+  const pubFacts = Array.isArray(detail?.publicFacts) ? detail.publicFacts : [];
+  const factTexts = pubFacts
+    .map((f) => String(f?.content || f?.fact || f?.summary || '').replace(/[\r\n]+/g, ' ').trim())
+    .filter(Boolean)
+    .slice(0, 6);
+  if (factTexts.length) {
+    lines.push(`- 群内公开记忆：${factTexts.join('；')}`);
+  }
+  lines.push('- 安全边界：仅可结合上述该群友在群内的公开互动记忆自然熟络聊天，严禁透露主人私密信息、主人日程或其他私聊隐私。');
+  return lines.join('\n');
+}
+
+export function normalizeBiliConfig(raw = {}, extra = {}) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-  const ownerMid = String(src.ownerMid ?? '').trim();
-  const cleanAllow = Array.isArray(src.allowMids)
+  const rawOwnerMid = String(src.ownerMid ?? '').trim();
+  const validOwnerMid = SAFE_MID_RE.test(rawOwnerMid) ? rawOwnerMid : '';
+  const rawAllow = Array.isArray(src.allowMids)
     ? [...new Set(src.allowMids.map((x) => String(x ?? '').trim()).filter((x) => SAFE_MID_RE.test(x)))]
     : String(src.allowMids ?? '')
         .split(/[\s,，;；]+/)
         .map((x) => x.trim())
         .filter((x) => SAFE_MID_RE.test(x));
+  const memberBindings = normalizeBiliMemberBindings(src.memberBindings, {
+    ownerMid: validOwnerMid,
+    ownerQQ: extra?.ownerQQ,
+    ownerWechat: extra?.ownerWechat,
+  });
+  const cleanAllow = [...new Set([...rawAllow, ...memberBindings.map((b) => b.mid)].filter((x) => SAFE_MID_RE.test(x) && x !== validOwnerMid))];
   const pollSecRaw = Number(src.pollIntervalSec);
   const pollIntervalSec = Number.isFinite(pollSecRaw)
     ? Math.min(600, Math.max(10, Math.round(pollSecRaw)))
@@ -189,9 +282,10 @@ export function normalizeBiliConfig(raw = {}) {
 
   return {
     enabled: Boolean(src.enabled),
-    ownerMid: SAFE_MID_RE.test(ownerMid) ? ownerMid : '',
+    ownerMid: validOwnerMid,
     ownerName: String(src.ownerName ?? '主人').trim().slice(0, 32) || '主人',
     allowMids: cleanAllow,
+    memberBindings,
     listenDm: src.listenDm !== undefined ? Boolean(src.listenDm) : true,
     listenMentions: Boolean(src.listenMentions),
     pollIntervalSec,

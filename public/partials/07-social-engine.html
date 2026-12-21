@@ -1082,6 +1082,10 @@
               <label class="u-flex-1">收藏备注最大字数</label><input class="u-w-80" type="number" id="v2StickerCollectRemarkMax" min="1" max="50">
               <span class="meta u-flex-2">AI 收藏别人表情时写的简短备注长度上限。</span>
             </div>
+            <div class="row">
+              <label class="u-flex-1">允许群聊偷来的表情跨群通用</label><input class="u-w-auto" type="checkbox" id="v2StickerCollectShareGroups">
+              <span class="meta u-flex-2">开启后同平台群聊偷来的表情可在其他群使用（自动隐去原群备注防串群，私聊表情始终隔离）。</span>
+            </div>
           </div>
         </details>
 
@@ -1452,7 +1456,7 @@
       </div>
 
       <div class="row" style="margin-top:8px;gap:10px;flex-wrap:wrap">
-        <input class="u-flex-1-min220" type="password" id="qzManualCookie" placeholder="可选：手动 Cookie（含 uin=o...; p_skey=...）作为主凭据或 OneBot 兜底">
+        <input class="u-flex-1-min220" type="password" id="qzManualCookie" autocomplete="new-password" data-1p-ignore="true" data-lpignore="true" placeholder="可选：手动 Cookie（含 uin=o...; p_skey=...）作为主凭据或 OneBot 兜底">
         <input class="u-flex-1-min220" type="text" id="qzWebhookUrl" placeholder="可选：Webhook 模式网关 URL（http/https）">
       </div>
 

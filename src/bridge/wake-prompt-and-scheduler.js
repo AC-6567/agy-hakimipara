@@ -20,6 +20,7 @@ import { DEFAULT_MESSAGE_MERGE_WAIT_MS, DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS, DEFAU
 import { describeAge, sanitizeUntrustedText } from '../qq-model-view.js';
 import { buildProviderMemoryBlock, buildProviderPersonaBlock } from '../owner-context.js';
 import { buildFactCheckDirective } from '../fact-check.js';
+import { findBiliMemberBindingByGroupUser } from '../bili-client.js';
 import { buildStickerContext, buildStickerStrategyHint, evaluateStickerTurnGate } from '../sticker-lib.js';
 import { evaluateKaomojiTurnGate, buildKaomojiPromptLine } from '../kaomoji-lib.js';
 import { buildRefImagePromptHint } from '../ref-image-lib.js';
@@ -667,14 +668,15 @@ export function createWakePromptAndScheduler(deps) {
             : `【表情包频控】本轮已按控制台表情包概率设置（${Math.round(stickerGate.probability * 100)}%）设为纯文字回合，请勿调用 qq_send_sticker 或在 qq_send_message 中传 stickerId。\n\n`))
         : (stickerCfg.includeInPrompt !== false
           ? (() => {
+              const shareCollectedAcrossGroups = stickerCfg.collect?.shareAcrossGroups === true;
               if (onDemandActive && !intentSniff.needsStickerOp && reason !== 'bootstrap') {
                 const compactMax = Math.min(4, Math.max(2, Number(stickerCfg.promptMaxStickers ?? 8)));
-                const ctxText = buildStickerContext(getVisibleStickerEntries(liveStickers, key), compactMax, key, { contextQuery, includeBuiltin: stickerCfg.includeBuiltinStickers !== false, disabledPacks: stickerCfg.disabledPacks ?? [] });
+                const ctxText = buildStickerContext(getVisibleStickerEntries(liveStickers, key), compactMax, key, { contextQuery, includeBuiltin: stickerCfg.includeBuiltinStickers !== false, disabledPacks: stickerCfg.disabledPacks ?? [], shareCollectedAcrossGroups });
                 return ctxText ? `${ctxText}\n\n` : '';
               }
               const ctxText = (specBundle && typeof specBundle.stickerCtxText === 'string')
                 ? specBundle.stickerCtxText
-                : buildStickerContext(getVisibleStickerEntries(liveStickers, key), stickerCfg.promptMaxStickers ?? 8, key, { contextQuery, includeBuiltin: stickerCfg.includeBuiltinStickers !== false, disabledPacks: stickerCfg.disabledPacks ?? [] });
+                : buildStickerContext(getVisibleStickerEntries(liveStickers, key), stickerCfg.promptMaxStickers ?? 8, key, { contextQuery, includeBuiltin: stickerCfg.includeBuiltinStickers !== false, disabledPacks: stickerCfg.disabledPacks ?? [], shareCollectedAcrossGroups });
               if (useDiet || onDemandActive) return ctxText ? `${ctxText}\n\n` : '';
               return `${buildStickerStrategyHint(stickerGate.probability)}\n${ctxText}\n\n`;
             })()
@@ -773,17 +775,22 @@ export function createWakePromptAndScheduler(deps) {
     const reminderLine = (intentSniff.needsReminder && v2ToolEnabled('reminders'))
       ? '【持久化闹钟/定时提醒】当对方让你「每天/工作日/某天几点叫起床或提醒某事」时，调用 `qq_reminder_add(key, token, scheduleType="daily|weekdays|once", time="HH:MM", message)`（配套 `qq_reminder_list` / `qq_reminder_remove`），写入跨会话持久化闹钟（重启、换窗均不丢失）。\n\n'
       : '';
-    const musicLine = (intentSniff.needsSongTools && v2ToolEnabled('music'))
+    const autoJoinedNcm = (st.lastAutoJoinedNcmRoom && (Date.now() - Number(st.lastAutoJoinedNcmRoom.at || 0)) < 120_000) ? st.lastAutoJoinedNcmRoom : null;
+    if (autoJoinedNcm) st.lastAutoJoinedNcmRoom = null;
+    const ncmAutoJoinLine = autoJoinedNcm ? `【网易云一起听已自动入房】系统后台刚刚已自动识别主人发来的一起听邀请并成功加入房间（roomId=${autoJoinedNcm.roomId}），严禁再次调用 ncm_room_join 重复进房！请直接自然回复主人，或按需调用 ncm_room_status 查看当前曲目。\n\n` : '';
+    const musicLine = ncmAutoJoinLine + ((intentSniff.needsSongTools && v2ToolEnabled('music'))
       ? '【听歌与点歌】当消息里出现网易云音乐 / QQ 音乐链接、短链或 `[音乐分享 | ...]` 卡片时，先调 `music_listen(target, audioUrl?, token)` 获取双语歌词、封面、热评与受控音轨 `audio.filePath`，若 `audio.available` 为 true 则紧接着调 `read_file(Path=audio.filePath)` 真用耳朵听旋律、唱腔和编曲后再聊；想主动推歌/点歌时直接调 `qq_share_music(key, token, target="歌名 歌手", comment?, throughSeq?)` 一步发出音乐卡片。\n\n'
-      : '';
+      : '');
     st.lastWakeOwnerCtx = resolveTurnComposerOwnerContext({ st, cfg, key, isOwnerSession: checkOwnerChat(key) });
     const composerReady = Boolean(intentSniff.needsCompose && v2ToolEnabled('composeMusic') && extensionManager?.list?.()?.some((e) => e?.id === 'fluidsynth-composer' && e.enabled !== false && !e.loadFailed));
     const composerLine = composerReady ? `【AI 编曲工坊】当对方要求作曲、编曲或弹一首曲子时，直接调用受控工具 \`qq_compose_music(key="${key}", token="${st.agentToken}", score={title, tempo, timeSignature:[4,4], tracks:[{instrument:"acoustic_grand_piano", volume:95, notes:[["E4",0,1,88]]}]}, replyText="简短自然回复", throughSeq)\` 提交结构化乐谱并后台渲染发曲（切勿把大段 JSON 乐谱直接发进聊天框）。\n\n` : '';
-    const biliLine = (intentSniff.needsBili && v2ToolEnabled('biliReadVideo'))
+    const boundBiliPeer = (isGroupSessionKey(key) && lastIncomingMsg?.userId) ? findBiliMemberBindingByGroupUser(cfg.bilibili, { platform: key.startsWith('wechat:') ? 'wechat' : 'qq', groupId: parsePlatformKey(key)?.id || '', userId: String(lastIncomingMsg.userId) }) : null;
+    const biliBindHint = boundBiliPeer ? `【跨端熟人识别】本轮发言群友「${boundBiliPeer.nickname || lastIncomingMsg?.sender || boundBiliPeer.userId}」对应已绑定的 B 站白名单好友 UID:${boundBiliPeer.mid}。\n\n` : '';
+    const biliLine = biliBindHint + ((intentSniff.needsBili && v2ToolEnabled('biliReadVideo'))
       ? (isCliProcessIdentityBound()
         ? '【看 B 站视频】当消息里出现 BV 号、av 号、`bilibili.com` / `b23.tv` / `bili2233.cn` 短链或哔哩哔哩小程序卡片时，先调用 `bili_read_video(target)` 读取标题、UP主、字幕/3×3 九宫格画面与热评；需要原生多模态看连续画面并听音轨时传 `visual="native"`，拿到 `filePath` 后立即调 `read_file(Path=filePath)` 观看，切勿直接说打不开视频。\n\n'
         : `【看 B 站视频】当消息里出现 BV 号、av 号、\`bilibili.com\` / \`b23.tv\` / \`bili2233.cn\` 短链或哔哩哔哩小程序卡片时，先调用 \`bili_read_video(target, token="${st.agentToken}")\` 读取标题、UP主、字幕/3×3 九宫格画面与热评；需要原生多模态看连续画面并听音轨时传 \`visual="native"\`，拿到 \`filePath\` 后立即调 \`read_file(Path=filePath)\` 观看，切勿直接说打不开视频。\n\n`)
-      : '';
+      : '');
     const lazyToolHintLine = providerActive ? '' : intentSniff.compactLazyHint || '';
     const preSleepEnabled = cfg.socialV2?.wake?.preSleepWaitEnabled === true && !isPrivateSessionKey(key);
     const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);

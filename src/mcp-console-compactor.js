@@ -177,7 +177,7 @@ export function compactHtmlPreservingBlocks(htmlText) {
   const compacted = masked.replace(/\r\n/g, '\n')
     .replace(/<!--[\s\S]*?-->/g, '')
     .split('\n')
-    .map((line) => line.replace(/^[ \t]+/, '').replace(/[ \t]+$/g, ''))
+    .map((line) => line.replace(/^[ \t]+/, '').replace(/[ \t]+$/g, '').replace(/[ \t]{2,}/g, ' '))
     .filter(Boolean)
     .join('\n')
     .replace(/>\n+</g, '><');

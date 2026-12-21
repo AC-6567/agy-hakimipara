@@ -530,6 +530,11 @@ async function loadV2Config(options = {}) {
     document.getElementById('v2StickerCollectPerMin').value = stkCollect.maxPerMinute ?? 2;
     document.getElementById('v2StickerCollectPerHour').value = stkCollect.maxPerHour ?? 10;
     document.getElementById('v2StickerCollectRemarkMax').value = stkCollect.maxRemarkChars ?? 20;
+    const shareGrpEl = document.getElementById('v2StickerCollectShareGroups');
+    if (shareGrpEl) {
+      shareGrpEl.checked = stkCollect.shareAcrossGroups === true;
+      if (typeof window !== 'undefined') window.__lgToggleEngine?.syncInput?.(shareGrpEl);
+    }
     const ctx = c.context || {};
     document.getElementById('v2ContextRecentLimit').value = ctx.recentLimit ?? 100;
     document.getElementById('v2ContextUnreadLimit').value = ctx.unreadLimit ?? 30;
@@ -714,6 +719,7 @@ async function saveV2Config(options = {}) {
       })(),
       collect: {
         enabled: document.getElementById('v2StickerCollectEnabled').checked,
+        shareAcrossGroups: Boolean(document.getElementById('v2StickerCollectShareGroups')?.checked),
         maxPerMinute: Math.max(0, Math.round(Number(document.getElementById('v2StickerCollectPerMin').value) || 0)),
         maxPerHour: Math.max(0, Math.round(Number(document.getElementById('v2StickerCollectPerHour').value) || 0)),
         maxRemarkChars: Math.min(50, Math.max(1, Math.round(Number(document.getElementById('v2StickerCollectRemarkMax').value) || 20)))

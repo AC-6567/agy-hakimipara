@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { summarizePromptForLivePreview } from '../agy-client.js';
-import { parseRoamShareTargets } from '../bili-client.js';
+import { buildBoundGroupMemberBiliMemoryBlock, findBiliMemberBindingByMid, normalizeBiliConfig, parseRoamShareTargets } from '../bili-client.js';
 import {
   parsePlatformKey,
   makePlatformKey,
@@ -430,10 +430,20 @@ export function createBiliAndReminderRuntime(deps) {
     const injectEvery = Math.max(1, Number(cfg.role?.injectEveryNWakes ?? 12) || 12);
     const needRole = isFreshConv || rot.rotated || Boolean(manualCarry) || count === 1 || (count - 1) % injectEvery === 0;
     const roleHint = needRole ? currentRoleHintV2() : '';
+    const isOwnerBili = isOwnerBiliSessionKey(sessionId);
     const sharedMemBlock = sharedMemory.buildPromptInjection({
-      isOwnerSession: isOwnerBiliSessionKey(sessionId),
+      isOwnerSession: isOwnerBili,
       isGroupSession: false,
     });
+    const boundPeerMemBlock = (() => {
+      if (isOwnerBili || cfg.socialV2?.memoryV2?.enabled === false) return '';
+      const m = /^bili-(?:dm|inbox):(\d{1,20})$/.exec(String(sessionId || '').trim());
+      if (!m) return '';
+      const bCfgNow = normalizeBiliConfig(cfg.bilibili, { ownerQQ: cfg.ownerQQ });
+      const binding = findBiliMemberBindingByMid(bCfgNow, m[1]);
+      if (!binding) return '';
+      return buildBoundGroupMemberBiliMemoryBlock(sqliteMemory, binding);
+    })();
     const biliSessionTokenLine = /^(?:bili-dm:\d{1,20}|bili-inbox:\d{1,20}|bili-roam(?:-comment)?)$/.test(sessionId)
       ? (() => {
           const tok = getBiliSessionToken(sessionId);
@@ -446,6 +456,7 @@ export function createBiliAndReminderRuntime(deps) {
     const fullPrompt = [
       roleHint ? `【当前角色设定】\n${roleHint}` : '',
       sharedMemBlock ? sharedMemBlock.trim() : '',
+      boundPeerMemBlock,
       biliSessionTokenLine,
       promptBody,
     ].filter(Boolean).join('\n\n');

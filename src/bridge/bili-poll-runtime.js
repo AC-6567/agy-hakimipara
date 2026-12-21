@@ -2,7 +2,7 @@ import { safeFetchBuffer } from '../safe-fetch.js';
 import { sniffImage } from '../media-normalize.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { normalizeBiliConfig } from '../bili-client.js';
+import { findBiliMemberBindingByMid, normalizeBiliConfig } from '../bili-client.js';
 import { loadStickerStore, findSticker } from '../sticker-lib.js';
 import { sanitizeUntrustedText } from '../qq-model-view.js';
 
@@ -121,7 +121,12 @@ export function createBiliPollRuntime({
         }
         for (const [mid, list] of byMid.entries()) {
           const isOwner = Boolean(bCfg.ownerMid && mid === bCfg.ownerMid);
-          const speakerLabel = isOwner ? `${bCfg.ownerName || '主人'} (UID:${mid})` : `B站白名单好友 (UID:${mid})`;
+          const boundMember = !isOwner ? findBiliMemberBindingByMid(bCfg, mid) : null;
+          const speakerLabel = isOwner
+            ? `${bCfg.ownerName || '主人'} (UID:${mid})`
+            : (boundMember
+              ? `B站白名单好友·${boundMember.platform === 'wechat' ? '微信' : 'QQ'}群「${boundMember.groupName || boundMember.groupId}」群友「${boundMember.nickname || boundMember.userId}」(UID:${mid})`
+              : `B站白名单好友 (UID:${mid})`);
           const msgLines = list.map((m) => `[${m.timeText || '刚刚'}] ${speakerLabel}：${sanitizeUntrustedText(m.text)}${m.localImagePath ? ` (图片：read_file(Path=${JSON.stringify(m.localImagePath)}))` : m.imageUrl ? ` (图片未缓存)` : ''}`).join('\n');
           log(`[bili] 收到来自 UID:${mid} 的 ${list.length} 条新 B 站私信，正在唤醒哈基米响应`);
           appendActivity(`B站私信 收到 UID:${mid} (${list.length} 条)：${list[list.length - 1].text.slice(0, 60)}`);
@@ -145,7 +150,11 @@ export function createBiliPollRuntime({
       if (mentions.length > 0) {
         for (const item of mentions) {
           const isOwner = Boolean(bCfg.ownerMid && item.mid === bCfg.ownerMid);
-          const who = `${sanitizeUntrustedText(item.uname || '用户')}${isOwner ? `（${bCfg.ownerName || '主人'}）` : ''} (UID:${item.mid})`;
+          const boundCommenter = !isOwner ? findBiliMemberBindingByMid(bCfg, item.mid) : null;
+          const boundTag = boundCommenter
+            ? `（已绑定${boundCommenter.platform === 'wechat' ? '微信' : 'QQ'}群「${boundCommenter.groupName || boundCommenter.groupId}」群友「${boundCommenter.nickname || boundCommenter.userId}」）`
+            : '';
+          const who = `${sanitizeUntrustedText(item.uname || '用户')}${isOwner ? `（${bCfg.ownerName || '主人'}）` : boundTag} (UID:${item.mid})`;
           log(`[bili] 收到 B 站收件箱(${item.kind}) 来自 ${item.mid}: ${item.content.slice(0, 50)}`);
           appendActivity(`B站通知(${item.kind}) UID:${item.mid}：${item.content.slice(0, 60)}`);
 

@@ -51,9 +51,118 @@ export function createBilibiliRoutes(ctx) {
         sendJson({ ok: false, error: '该 B 站管理接口仅控制台管理员可用' }, 403);
         return true;
       }
+      const ownerGuards = () => ({
+        ownerQQ: cfg?.ownerQQ ?? '',
+        ownerWechat: typeof ctx.resolveOwnerWechatUid === 'function' ? (ctx.resolveOwnerWechatUid() || '') : '',
+      });
+      if (req.method === 'GET' && url.pathname === '/api/bili/admin/joined-groups') {
+        try {
+          const groups = [];
+          const seen = new Set();
+          const pushGroup = (platformRaw, gidRaw, nameRaw) => {
+            const plat = String(platformRaw || '').toLowerCase() === 'wechat' ? 'wechat' : 'qq';
+            const gid = String(gidRaw ?? '').replace(/^(?:(?:qq|wechat):)?(?:group:)?/i, '').trim();
+            if (!/^[1-9]\d{0,19}$/.test(gid)) return;
+            const k = `${plat}:${gid}`;
+            if (seen.has(k)) return;
+            seen.add(k);
+            const cleanName = String(nameRaw ?? '').replace(/^\[微信\]\s*/, '').trim();
+            const platLabel = plat === 'wechat' ? '微信群' : 'QQ群';
+            groups.push({
+              platform: plat,
+              groupId: gid,
+              groupName: cleanName || gid,
+              sessionKey: plat === 'wechat' ? `wechat:group:${gid}` : `group:${gid}`,
+              label: cleanName && cleanName !== gid ? `${platLabel} · ${cleanName} (${gid})` : `${platLabel} · ${gid}`,
+            });
+          };
+          const cachedContacts = typeof ctx.getMemContactsCached === 'function' ? ctx.getMemContactsCached() : null;
+          for (const g of (Array.isArray(cachedContacts?.groups) ? cachedContacts.groups : [])) {
+            pushGroup(g.platform || 'qq', g.group_id ?? g.id, g.group_name ?? g.name);
+          }
+          for (const g of (ctx.whaleWechatAdapter?.listGroups?.() || [])) {
+            pushGroup('wechat', g.group_id ?? g.id, g.group_name ?? g.name);
+          }
+          for (const c of (typeof getBiliShareCandidates === 'function' ? getBiliShareCandidates() : [])) {
+            if (c?.kind === 'group') pushGroup(c.platform || 'qq', c.id, c.displayName);
+          }
+          for (const p of (ctx.sqliteMemory?.listProfiles?.({ limit: 250 }) || [])) {
+            const rawGid = String(p?.groupId || '').trim();
+            if (!rawGid || rawGid === 'private' || rawGid.endsWith(':private')) continue;
+            pushGroup(rawGid.startsWith('wechat:') ? 'wechat' : 'qq', rawGid, '');
+          }
+          sendJson({ ok: true, groups });
+        } catch (err) {
+          sendJson({ ok: false, error: err?.message ?? String(err) }, 500, { safeError: true });
+        }
+        return true;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/bili/admin/group-members') {
+        const plat = String(url.searchParams.get('platform') || 'qq').trim().toLowerCase() === 'wechat' ? 'wechat' : 'qq';
+        const gid = String(url.searchParams.get('groupId') || '').replace(/^(?:(?:qq|wechat):)?(?:group:)?/i, '').trim();
+        if (!/^[1-9]\d{0,19}$/.test(gid)) {
+          sendJson({ ok: false, error: '无效的群号 groupId' }, 400);
+          return true;
+        }
+        try {
+          const { ownerQQ, ownerWechat } = ownerGuards();
+          const byUid = new Map();
+          const putMember = (uidRaw, nickRaw, cardRaw = '', affinity = null) => {
+            const uid = String(uidRaw ?? '').trim();
+            if (!uid) return;
+            if (plat === 'qq' && (!/^[1-9]\d{0,19}$/.test(uid) || (ownerQQ && uid === String(ownerQQ).trim()))) return;
+            if (plat === 'wechat' && ownerWechat && uid === String(ownerWechat).trim()) return;
+            const prev = byUid.get(uid) || { userId: uid, nickname: '', card: '', affinity: null };
+            const nick = String(nickRaw ?? '').trim().slice(0, 40);
+            const card = String(cardRaw ?? '').trim().slice(0, 40);
+            if (nick && !prev.nickname) prev.nickname = nick;
+            if (card) prev.card = card;
+            if (affinity !== null && affinity !== undefined) prev.affinity = Number(affinity);
+            byUid.set(uid, prev);
+          };
+          const targetBot = plat === 'wechat'
+            ? (ctx.getBotForKey?.(`wechat:group:${gid}`) || null)
+            : ctx.bot;
+          if (targetBot && (typeof targetBot.request === 'function' || typeof targetBot.requestViaHttp === 'function')) {
+            try {
+              let resp;
+              try {
+                resp = await targetBot.request('get_group_member_list', { group_id: Number(gid) });
+              } catch {
+                if (typeof targetBot.requestViaHttp === 'function') {
+                  resp = await targetBot.requestViaHttp('get_group_member_list', { group_id: Number(gid) });
+                }
+              }
+              const payload = resp && typeof resp === 'object' && resp.data !== undefined ? resp.data : resp;
+              const rawArr = Array.isArray(payload) ? payload : (Array.isArray(payload?.data) ? payload.data : []);
+              for (const m of rawArr.slice(0, 600)) {
+                putMember(m?.user_id, m?.nickname, m?.card);
+              }
+            } catch {}
+          }
+          const profGid = plat === 'wechat' ? `wechat:${gid}` : gid;
+          for (const p of (ctx.sqliteMemory?.listProfiles?.({ groupId: profGid, limit: 300 }) || [])) {
+            if (p?.isOwnerMerged) continue;
+            putMember(p?.userId, p?.nickname, '', p?.affinity);
+          }
+          const members = [...byUid.values()].map((m) => {
+            const display = m.card || m.nickname || m.userId;
+            const affTag = Number.isFinite(m.affinity) ? ` · 好感 ${m.affinity}` : '';
+            return {
+              ...m,
+              displayName: display,
+              label: display !== m.userId ? `${display} (${m.userId})${affTag}` : `${m.userId}${affTag}`,
+            };
+          });
+          sendJson({ ok: true, platform: plat, groupId: gid, members });
+        } catch (err) {
+          sendJson({ ok: false, error: err?.message ?? String(err) }, 500, { safeError: true });
+        }
+        return true;
+      }
       if (req.method === 'GET' && url.pathname === '/api/bili/admin/status') {
         try {
-          const bCfg = normalizeBiliConfig(cfg.bilibili);
+          const bCfg = normalizeBiliConfig(cfg.bilibili, ownerGuards());
           const verifyOnline = url.searchParams.get('verify') === '1';
           const status = await biliClient.getStatus({
             verifyOnline,
@@ -82,8 +191,9 @@ export function createBilibiliRoutes(ctx) {
         const shareRawInput = incoming?.roamShareTargets !== undefined
           ? incoming.roamShareTargets
           : incoming?.roamShareTarget;
-        const prevBili = normalizeBiliConfig(cfg.bilibili);
-        const nextBili = normalizeBiliConfig({ ...cfg.bilibili, ...incoming });
+        const guards = ownerGuards();
+        const prevBili = normalizeBiliConfig(cfg.bilibili, guards);
+        const nextBili = normalizeBiliConfig({ ...cfg.bilibili, ...incoming }, guards);
         const configFile = path.join(ROOT, 'config.json');
         const file = readConfigObject(configFile);
         file.bilibili = nextBili;
@@ -100,6 +210,16 @@ export function createBilibiliRoutes(ctx) {
           dailyCommentLimit: nextBili.dailyCommentLimit,
         });
         const warnParts = [];
+        if (Array.isArray(incoming?.memberBindings)) {
+          const droppedOwner = incoming.memberBindings.some((b) => {
+            const m = String(b?.mid ?? '').trim();
+            const u = String(b?.userId ?? '').trim();
+            return (nextBili.ownerMid && m === nextBili.ownerMid) || (guards.ownerQQ && u === String(guards.ownerQQ).trim());
+          });
+          if (droppedOwner) {
+            warnParts.push('已自动忽略与主人 B 站 UID 或主人 QQ 号冲突的群友绑定条目（主人身份请直接在上方 ownerMid 填写）');
+          }
+        }
         if (status.loggedIn && nextBili.ownerMid && status.account?.mid === nextBili.ownerMid) {
           warnParts.push('你填写的主人 UID 与当前扫码登录的 B 站账号相同（B站不支持自己给自己发私信；如需私信互动请用猫猫小号扫码并在此填写你的大号 UID，仅在群聊看片则无需填主人 UID）。');
         }

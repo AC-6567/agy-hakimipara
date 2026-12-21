@@ -25,6 +25,7 @@ import {
   normalizeSlangScope,
   SLANG_STATUS,
 } from '../slang-learner.js';
+import { refreshClientLsOnebotMcp } from '../client-ls-runner.js';
 import { evaluateStickerTurnGate, filterStickerEntries, formatStickerList, stickerForScope } from '../sticker-lib.js';
 import {
   DEFAULT_TTS_CONFIG,
@@ -125,7 +126,9 @@ export function createSocialV2MediaRoutes(ctx) {
       if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('getStickerImage')) { sendJson({ ok: false, error: '工具未启用：qq_get_sticker_image' }, 403); return true; }
       try {
-        const entry = stickerForScope(await ctx.getStickerImageData(stickerId, key), key);
+        const entry = stickerForScope(await ctx.getStickerImageData(stickerId, key), key, {
+          shareCollectedAcrossGroups: ctx.cfg?.socialV2?.sticker?.collect?.shareAcrossGroups === true,
+        });
         if (!entry) {
           sendJson({ ok: false, error: `找不到表情 ${stickerId}` }, 404);
           return true;
@@ -861,9 +864,11 @@ export function createSocialV2MediaRoutes(ctx) {
       const maskFn = typeof ctx.maskTtsConfig === 'function' ? ctx.maskTtsConfig : maskTtsConfig;
       if (req.method === 'GET') {
         const cur = normFn(ctx.cfg?.socialV2?.voice?.tts ?? {});
+        const allowAiSpeakTool = ctx.cfg?.socialV2?.tools?.sendVoice === true;
         sendJson({
           ok: true,
-          config: maskFn(cur),
+          allowAiSpeakTool,
+          config: { ...maskFn(cur), allowAiSpeakTool },
           voices: ctx.EDGE_TTS_VOICES || EDGE_TTS_VOICES,
           doubaoVoices: ctx.DOUBAO_TTS_VOICES || DOUBAO_TTS_VOICES,
           googlecloudVoices: ctx.GOOGLECLOUD_TTS_VOICES || GOOGLECLOUD_TTS_VOICES,
@@ -873,21 +878,43 @@ export function createSocialV2MediaRoutes(ctx) {
       if (req.method === 'POST') {
         const body = await readBody();
         const incoming = (body && typeof body.config === 'object' && body.config) ? body.config : body;
+        const rawAllowTool = typeof body?.allowAiSpeakTool === 'boolean'
+          ? body.allowAiSpeakTool
+          : (typeof incoming?.allowAiSpeakTool === 'boolean' ? incoming.allowAiSpeakTool : undefined);
         const prev = normFn(ctx.cfg?.socialV2?.voice?.tts ?? {});
         const nextTts = normFn(incoming, prev);
+        const prevSendVoiceTool = ctx.cfg?.socialV2?.tools?.sendVoice === true;
         const configFile = path.join(ctx.ROOT, 'config.json');
         const file = ctx.readConfigObject(configFile);
         file.socialV2 = file.socialV2 && typeof file.socialV2 === 'object' ? file.socialV2 : {};
         file.socialV2.voice = file.socialV2.voice && typeof file.socialV2.voice === 'object' ? file.socialV2.voice : {};
+        if (nextTts.enabled === true) file.socialV2.voice.enabled = true;
         file.socialV2.voice.tts = nextTts;
+        if (typeof rawAllowTool === 'boolean') {
+          file.socialV2.tools = file.socialV2.tools && typeof file.socialV2.tools === 'object' ? file.socialV2.tools : {};
+          file.socialV2.tools.sendVoice = rawAllowTool;
+        }
         ctx.atomicWriteJson(configFile, file);
         ctx.cfg.socialV2 = ctx.cfg.socialV2 && typeof ctx.cfg.socialV2 === 'object' ? ctx.cfg.socialV2 : {};
         ctx.cfg.socialV2.voice = ctx.cfg.socialV2.voice && typeof ctx.cfg.socialV2.voice === 'object' ? ctx.cfg.socialV2.voice : {};
+        if (nextTts.enabled === true) ctx.cfg.socialV2.voice.enabled = true;
         ctx.cfg.socialV2.voice.tts = nextTts;
-        ctx.log?.(`控制台：已保存 TTS 语音配置 (enabled=${nextTts.enabled}, engine=${nextTts.engine}, voice=${nextTts.voice})`);
+        if (typeof rawAllowTool === 'boolean') {
+          ctx.cfg.socialV2.tools = ctx.cfg.socialV2.tools && typeof ctx.cfg.socialV2.tools === 'object' ? ctx.cfg.socialV2.tools : {};
+          ctx.cfg.socialV2.tools.sendVoice = rawAllowTool;
+        }
+        const nextSendVoiceTool = ctx.cfg?.socialV2?.tools?.sendVoice === true;
+        if (prevSendVoiceTool !== nextSendVoiceTool) {
+          void refreshClientLsOnebotMcp({
+            fetchImpl: ctx.fetchImpl || fetch,
+            log: ctx.log || (() => {}),
+          }).catch(() => {});
+        }
+        ctx.log?.(`控制台：已保存 TTS 语音配置 (enabled=${nextTts.enabled}, allowSpeakTool=${nextSendVoiceTool}, timeoutMs=${nextTts.autoVoiceTimeoutMs}, engine=${nextTts.engine}, voice=${nextTts.voice})`);
         sendJson({
           ok: true,
-          config: maskFn(nextTts),
+          allowAiSpeakTool: nextSendVoiceTool,
+          config: { ...maskFn(nextTts), allowAiSpeakTool: nextSendVoiceTool },
           voices: ctx.EDGE_TTS_VOICES || EDGE_TTS_VOICES,
           doubaoVoices: ctx.DOUBAO_TTS_VOICES || DOUBAO_TTS_VOICES,
           googlecloudVoices: ctx.GOOGLECLOUD_TTS_VOICES || GOOGLECLOUD_TTS_VOICES,
@@ -1248,10 +1275,11 @@ export function createSocialV2MediaRoutes(ctx) {
       if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('listStickers')) { sendJson({ ok: false, error: '工具未启用：qq_list_stickers' }, 403); return true; }
       try {
         const synced = await ctx.syncStickerLibrary(force);
+        const shareCollectedAcrossGroups = ctx.cfg.socialV2?.sticker?.collect?.shareAcrossGroups === true;
         const visible = typeof ctx.getVisibleStickerEntries === 'function'
           ? ctx.getVisibleStickerEntries(synced?.entries ?? ctx.stickerEntries, key)
-          : filterStickerEntries(synced?.entries ?? ctx.stickerEntries, { includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false, currentKey: key });
-        const list = formatStickerList(visible, query, count, key, compact ? { pack, compact: true, maxChars: 6000 } : { pack });
+          : filterStickerEntries(synced?.entries ?? ctx.stickerEntries, { includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false, currentKey: key, shareCollectedAcrossGroups });
+        const list = formatStickerList(visible, query, count, key, compact ? { pack, compact: true, maxChars: 6000, shareCollectedAcrossGroups } : { pack, shareCollectedAcrossGroups });
         sendJson({ ok: true, key, ...list, syncedAt: synced?.syncedAt ?? ctx.stickerSyncedAt, fromCache: synced?.fromCache ?? false });
       } catch (error) {
         sendJson({ ok: false, error: `获取表情列表失败：${error?.message ?? error}` }, 500);
@@ -1284,10 +1312,11 @@ export function createSocialV2MediaRoutes(ctx) {
       }
       try {
         const synced = await ctx.syncStickerLibrary(force);
+        const shareCollectedAcrossGroups = ctx.cfg.socialV2?.sticker?.collect?.shareAcrossGroups === true;
         const visible = typeof ctx.getVisibleStickerEntries === 'function'
           ? ctx.getVisibleStickerEntries(synced?.entries ?? ctx.stickerEntries, key)
-          : filterStickerEntries(synced?.entries ?? ctx.stickerEntries, { includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false, currentKey: key });
-        const list = formatStickerList(visible, query, count, key, compact ? { pack, compact: true, maxChars: 6000 } : { pack });
+          : filterStickerEntries(synced?.entries ?? ctx.stickerEntries, { includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false, currentKey: key, shareCollectedAcrossGroups });
+        const list = formatStickerList(visible, query, count, key, compact ? { pack, compact: true, maxChars: 6000, shareCollectedAcrossGroups } : { pack, shareCollectedAcrossGroups });
         sendJson({ ok: true, key, ...list, syncedAt: synced?.syncedAt ?? ctx.stickerSyncedAt, fromCache: synced?.fromCache ?? false });
       } catch (error) {
         sendJson({ ok: false, error: `获取表情列表失败：${error?.message ?? error}` }, 500);

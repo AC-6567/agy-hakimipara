@@ -9,6 +9,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { loadMonitor } from '../load-monitor.js';
 import { SANDBOX_PROMPT_MARKER } from '../../hooks/client-guard.mjs';
+import { CODE_ROOT, resolveDataDir } from '../runtime-paths.js';
 import { toWellFormedString } from '../md-to-plain.js';
 import {
   DAEMON_PRODUCT_DIRS,
@@ -908,6 +909,20 @@ export function ensureClientLsSlimMcpConfigSynced({
         if (!srvVal || typeof srvVal !== 'object' || Array.isArray(srvVal)) continue;
         const isOnebotKey = srvKey === 'onebot' || /(?:^|[_:/-])onebot$/i.test(srvKey);
         const argsArr = Array.isArray(srvVal.args) ? srvVal.args.map(String) : [];
+        const isFileBridgeKey = srvKey === 'qq-file-bridge' || /(?:^|[_:/-])qq-file-bridge$/i.test(srvKey);
+        if (isFileBridgeKey) {
+          const targetsRawBridge = argsArr.some((a) => /qq-file-bridge[\\/]mcp[\\/]mcp-server\.mjs$/i.test(a));
+          const shimScript = path.join(CODE_ROOT, 'src', 'mcp-qq-file-bridge-shim.mjs');
+          if (targetsRawBridge && fs.existsSync(shimScript)) {
+            srvVal.args = [shimScript];
+            const curFbEnv = (srvVal.env && typeof srvVal.env === 'object' && !Array.isArray(srvVal.env)) ? srvVal.env : {};
+            if (!String(curFbEnv.QQ_CAT_DATA_DIR || '').trim()) {
+              srvVal.env = { ...curFbEnv, QQ_CAT_DATA_DIR: resolveDataDir() };
+            }
+            dirty = true;
+          }
+          continue;
+        }
         const targetsOnebotSafe = argsArr.some((a) => /(?:^|[\\/])mcp-onebot-safe\.js$/i.test(a));
         if (!isOnebotKey || !targetsOnebotSafe) continue;
         const curEnv = (srvVal.env && typeof srvVal.env === 'object' && !Array.isArray(srvVal.env)) ? srvVal.env : {};

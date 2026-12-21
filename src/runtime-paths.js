@@ -426,25 +426,43 @@ export function ensureRuntimeInitialized(dataDir = resolveDataDir(), runtimeOpts
       QQ_CAT_DATA_DIR: dataDir,
       ...nodeRuntime.env,
     };
-    const mcpConfig = {
-      mcpServers: {
-        onebot: {
-          command: nodeRuntime.command,
-          args: [path.join(CODE_ROOT, 'src', 'mcp-onebot-safe.js')],
-          env: { ...mcpEnv },
-        },
-        'onebot-host': {
-          command: nodeRuntime.command,
-          args: [path.join(CODE_ROOT, 'src', 'mcp-host-server.js')],
-          env: { ...mcpEnv },
-        },
-        'web-search-safe': {
-          command: nodeRuntime.command,
-          args: [path.join(CODE_ROOT, 'src', 'mcp-web-search-safe.js')],
-          env: { ...mcpEnv },
-        },
+    const mcpServers = {
+      onebot: {
+        command: nodeRuntime.command,
+        args: [path.join(CODE_ROOT, 'src', 'mcp-onebot-safe.js')],
+        env: { ...mcpEnv },
+      },
+      'onebot-host': {
+        command: nodeRuntime.command,
+        args: [path.join(CODE_ROOT, 'src', 'mcp-host-server.js')],
+        env: { ...mcpEnv },
+      },
+      'web-search-safe': {
+        command: nodeRuntime.command,
+        args: [path.join(CODE_ROOT, 'src', 'mcp-web-search-safe.js')],
+        env: { ...mcpEnv },
       },
     };
+    const qqFbMcpEntry = path.join(dataDir, 'extensions', 'qq-file-bridge', 'mcp', 'mcp-server.mjs');
+    if (fs.existsSync(qqFbMcpEntry)) {
+      let qqFbEnabled = true;
+      try {
+        const extStateFile = path.join(dataDir, 'state', 'extensions-state.json');
+        if (fs.existsSync(extStateFile)) {
+          const extState = JSON.parse(fs.readFileSync(extStateFile, 'utf8').replace(/^\uFEFF/, ''));
+          const rec = extState?.extensions?.['qq-file-bridge'] ?? extState?.['qq-file-bridge'];
+          if (rec && rec.enabled === false) qqFbEnabled = false;
+        }
+      } catch {}
+      if (qqFbEnabled) {
+        mcpServers['qq-file-bridge'] = {
+          command: nodeRuntime.command,
+          args: [path.join(CODE_ROOT, 'src', 'mcp-qq-file-bridge-shim.mjs')],
+          env: { ...mcpEnv },
+        };
+      }
+    }
+    const mcpConfig = { mcpServers };
     const dstMcpCfg = path.join(dstPluginDir, 'mcp_config.json');
     syncRuntimeFileIfChanged(dstMcpCfg, `${JSON.stringify(mcpConfig, null, 2)}\n`);
   }

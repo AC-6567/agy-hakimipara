@@ -373,13 +373,16 @@ export function createStickerLibraryRuntime({
       includeDisabled: false,
       disabledPacks: cfg.socialV2?.sticker?.disabledPacks ?? [],
       currentKey,
+      shareCollectedAcrossGroups: cfg.socialV2?.sticker?.collect?.shareAcrossGroups === true,
     });
   }
 
   async function listStickersForV2(query = '', count = 48, force = false, currentKey = '') {
     const synced = await syncStickerLibrary(force);
     const entries = getVisibleStickerEntries(synced?.entries ?? getStickerEntries(), currentKey);
-    return formatStickerList(entries, query, count, currentKey);
+    return formatStickerList(entries, query, count, currentKey, {
+      shareCollectedAcrossGroups: cfg.socialV2?.sticker?.collect?.shareAcrossGroups === true,
+    });
   }
 
   async function getStickerImageData(stickerId, currentKey = '') {

@@ -77,6 +77,26 @@
             </div>
           </div>
 
+          <div id="biliMemberBindingsBox" class="lg-inset-box u-mt-8" style="padding:10px 12px">
+            <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <strong>B站白名单好友 ↔ 已加入群群友对应绑定</strong>
+              <button type="button" class="small" id="biliBindRefreshGroupsBtn">刷新群与群友列表</button>
+            </div>
+            <div class="meta u-mt-4">将 B 站白名单好友 UID 绑定到已加入群的群友后，B 站私信/评论互动会自动认出对方并同步该群友在群内的公开印象与好感度（自动并入上方白名单，严格隔离主人私密记忆）。</div>
+            <div class="row u-row-wrap-mt" style="gap:8px;align-items:center">
+              <select id="biliBindGroupSelect" class="u-flex-1-min180" aria-label="选择已加入的群">
+                <option value="">选择已加入的群…</option>
+              </select>
+              <select id="biliBindMemberSelect" class="u-flex-1-min180" aria-label="选择群友">
+                <option value="">先选择群后再选群友…</option>
+              </select>
+              <input type="text" id="biliBindMidInput" class="u-flex-1-min140" placeholder="B站数字 UID（如 123456）">
+              <input type="text" id="biliBindNickInput" class="u-flex-1-min140" placeholder="备注昵称（可选，默认取群昵称）">
+              <button type="button" class="small primary" id="biliBindAddBtn">添加/更新绑定</button>
+            </div>
+            <div id="biliMemberBindingsList" class="meta u-mt-6">当前尚未绑定 B 站好友与群友对应关系。</div>
+          </div>
+
           <div class="bili-switch-grid">
             <label class="bili-switch-item">
               <input type="checkbox" id="biliEnabled">

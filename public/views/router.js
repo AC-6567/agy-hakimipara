@@ -1231,6 +1231,7 @@ function ensurePageBootLoaded(page) {
     if (typeof loadV2Config === 'function') void loadV2Config();
     if (typeof refreshV2Activity === 'function') void refreshV2Activity();
     if (typeof loadV2ToolLog === 'function') void loadV2ToolLog();
+    if (typeof loadQzoneStatus === 'function') void loadQzoneStatus({ fillForm: true });
   } else if (page === 'slang') {
     if (typeof refreshSlang === 'function') void refreshSlang();
     if (typeof loadSlangConfig === 'function') void loadSlangConfig();
@@ -2465,6 +2466,7 @@ document.getElementById('refreshConsole').addEventListener('click', async functi
       if (currentConsolePage === 'bilibili' && typeof refreshBiliAdmin === 'function') tasks.push(refreshBiliAdmin({ verify: true, fillForm: false }));
       if (currentConsolePage === 'douyin' && typeof refreshDouyinAdmin === 'function') tasks.push(refreshDouyinAdmin({ fillForm: false }));
       if (currentConsolePage === 'live' && typeof refreshLiveStatus === 'function') tasks.push(refreshLiveStatus());
+      if (typeof loadQzoneStatus === 'function') tasks.push(loadQzoneStatus({ fillForm: true }));
       await Promise.allSettled(tasks);
       if (typeof showConsoleToast === 'function') {
         showConsoleToast('✅ 插件已重启完成');

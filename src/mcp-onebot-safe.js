@@ -193,7 +193,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '4.4.8' });
+const server = new McpServer({ name: 'onebot-safe', version: '4.4.9' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -290,6 +290,7 @@ const TOOL_ARGUMENT_ALIASES = {
   qq_send_sticker: { key: ['target'], stickerId: ['id', 'emojiId'], replyToMessageId: ['replyTo'] },
   qq_mark_read: { key: ['target'], throughSeq: ['readThroughSeq', 'seq'] },
   qq_compose_music: { key: ['target'], replyText: ['comment', 'message', 'text'], throughSeq: ['readThroughSeq', 'seq'] },
+  ncm_room_join: { input: ['url', 'link', 'inviteUrl', 'roomUrl', 'roomId', 'room_id', 'text'] },
 };
 
 function foldArgumentAliases(args, aliases, required = new Set()) {
@@ -540,6 +541,7 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   qq_schedule_view: '查看猫猫今日/明日/昨日的完整生活日程与穿搭安排。',
   qq_schedule_adjust: '临时调整猫猫今日/明日日程或穿搭。',
   qq_owner_proactive_control: '主人私聊专用：管理主动关怀与休眠。',
+  ncm_room_join: '创建或加入网易云一起听房间（参数 input 传邀请链接或 roomId，留空为自建房）。',
   bili_get_user_dynamics: '只读查询 B 站用户近期动态。',
   bili_read_dynamic_comments: '只读查询 B 站动态评论及楼中楼。',
   bili_read_video: '解析 B 站视频（BV/av/bilibili.com/b23.tv/bili2233.cn）标题、UP主、字幕、热评与九宫格/封面；visual="native" 返回受控 mp4 filePath 供 read_file 原生看画面与听音轨。',

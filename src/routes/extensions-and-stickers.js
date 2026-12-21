@@ -36,6 +36,7 @@ import {
   validateLocalComfyUiUrl,
 } from '../ref-image-lib.js';
 import { generateImageWithCodex } from '../codex-imagegen.js';
+import { syncQqFileBridgeMcpRegistration } from '../mcp-qq-file-bridge-shim.mjs';
 
 import { sendImageFile, sendChunkableImageJson, JSON_IMAGE_INLINE_MAX_BYTES } from './image-response.js';
 export { sendChunkableImageJson, JSON_IMAGE_INLINE_MAX_BYTES, JSON_IMAGE_CHUNK_BYTES } from './image-response.js';
@@ -241,8 +242,23 @@ export function createExtensionsAndStickersRoutes(ctx) {
         });
         return true;
       }
+      const maybeSyncQqFileBridgeMcp = (targetId = '') => {
+        if (targetId && targetId !== 'qq-file-bridge') return;
+        try {
+          const syncRes = syncQqFileBridgeMcpRegistration({ dataDir: ROOT, log });
+          if (syncRes.updatedPaths.length > 0 && typeof ctx?.discoverClientLanguageServer === 'function' && typeof ctx?.callClientLsRpc === 'function') {
+            Promise.resolve(ctx.discoverClientLanguageServer({ force: false })).then(async (ep) => {
+              if (!ep) return;
+              for (const srvName of ['qq-file-bridge', 'agy-hakimipara_qq-file-bridge']) {
+                await ctx.callClientLsRpc(ep, 'exa.language_server_pb.LanguageServerService/RefreshMcpServers', { serverName: srvName }, 3500).catch(() => {});
+              }
+            }).catch(() => {});
+          }
+        } catch {}
+      };
       if (req.method === 'POST' && url.pathname === '/api/extensions/reload') {
         const list = await extensionManager.reload();
+        maybeSyncQqFileBridgeMcp();
         log(`控制台：已热重载扩展目录 (${list.length} 个插件)`);
         sendJson({ ok: true, extensions: list, stats: extensionManager.getStats() });
         return true;
@@ -256,6 +272,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
           sendJson(res, 404);
           return true;
         }
+        maybeSyncQqFileBridgeMcp(id);
         log(`控制台：扩展 ${id} 已${enabled ? '启用' : '停用'}`);
         sendJson({ ok: true, ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() });
         return true;
@@ -379,6 +396,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
           const id = String(body?.id ?? '').trim();
           const confirmCapabilities = body?.confirmCapabilities === true;
           const res = await extensionMarket.install(id, { confirmCapabilities, approvalId: body?.approvalId });
+          if (res?.ok) maybeSyncQqFileBridgeMcp(id);
           sendJson(
             { ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() },
             res.ok || res.needConfirm ? 200 : (res.status || 400),
@@ -387,6 +405,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
         }
         if (req.method === 'POST' && url.pathname === '/api/extensions/market/update-all') {
           const res = await extensionMarket.updateAll();
+          if (res?.ok) maybeSyncQqFileBridgeMcp();
           sendJson(
             { ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() },
             res.ok ? 200 : (res.status || 500),
@@ -399,6 +418,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
           const purge = body?.purge === true;
           const allowLocal = body?.allowLocal === true;
           const res = await extensionMarket.remove(id, { purge, allowLocal });
+          if (res?.ok) maybeSyncQqFileBridgeMcp(id);
           sendJson(
             { ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() },
             res.ok ? 200 : (res.status || 400),
@@ -428,6 +448,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
                 overwrite: body?.overwrite === true,
               },
             );
+            if (res?.ok) maybeSyncQqFileBridgeMcp(res.id || '');
             sendJson(
               { ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() },
               res.ok || res.needConfirm || res.needOverwrite ? 200 : (res.status || 400),

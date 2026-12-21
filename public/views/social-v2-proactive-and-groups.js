@@ -950,6 +950,7 @@ function setV2MainTab(targetTab, { animate = true } = {}) {
     if (tabletopSec) tabletopSec.hidden = !(showAddons && activeAddon === 'section-v2-tabletop');
     if (qzoneSec) qzoneSec.hidden = !(showAddons && activeAddon === 'section-v2-qzone');
     if (idiomSec) idiomSec.hidden = !(showAddons && activeAddon === 'section-v2-idiom');
+    if (showAddons && activeAddon === 'section-v2-qzone' && typeof loadQzoneStatus === 'function') void loadQzoneStatus({ fillForm: true });
     if (nextTab === 'features') {
       const hubBody = document.getElementById('v2HubBody');
       const hasExistingCards = Boolean(hubBody && hubBody.children && hubBody.children.length > 0);
@@ -1807,6 +1808,7 @@ function setV2AddonTab(targetId, { animate = true } = {}) {
     const el = document.getElementById(id);
     if (el) el.hidden = !(onAddons && id === next);
   }
+  if (onAddons && next === 'section-v2-qzone' && typeof loadQzoneStatus === 'function') void loadQzoneStatus({ fillForm: true });
 }
 window.setV2AddonTab = setV2AddonTab;
 document.getElementById('v2AddonsSubTabs')?.addEventListener('click', (ev) => {
@@ -2020,6 +2022,8 @@ function collectTtsConfigFromForm() {
   const readTrim = (id) => document.getElementById(id)?.value?.trim() || '';
   return {
     enabled: document.getElementById('v2TtsEnabled')?.checked === true,
+    allowAiSpeakTool: document.getElementById('v2TtsAllowSpeakTool')?.checked === true,
+    autoVoiceTimeoutMs: Math.min(20000, Math.max(500, Math.round(Number(document.getElementById('v2TtsAutoVoiceTimeoutMs')?.value) || 4800))),
     engine: document.getElementById('v2TtsEngine')?.value || 'edge',
     voice: document.getElementById('v2TtsEdgeVoice')?.value || 'zh-CN-XiaoyiNeural',
     rate: formatTtsRate(document.getElementById('v2TtsRate')?.value),
@@ -2066,11 +2070,31 @@ function collectTtsConfigFromForm() {
   };
 }
 
-function fillTtsConfigForm(cfg) {
+function fillTtsConfigForm(cfg, extra = {}) {
   if (!cfg || typeof cfg !== 'object') return;
   const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
-  const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+  const setChk = (id, v) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.checked = Boolean(v);
+      if (typeof window !== 'undefined') window.__lgToggleEngine?.syncInput?.(el);
+    }
+  };
   setChk('v2TtsEnabled', cfg.enabled === true);
+  const allowSpeak = extra.allowAiSpeakTool !== undefined
+    ? Boolean(extra.allowAiSpeakTool)
+    : (cfg.allowAiSpeakTool !== undefined
+      ? Boolean(cfg.allowAiSpeakTool)
+      : Boolean(document.querySelector('#v2Tools [data-v2-tool="sendVoice"]')?.checked));
+  setChk('v2TtsAllowSpeakTool', allowSpeak);
+  const toolChk = document.querySelector('#v2Tools [data-v2-tool="sendVoice"]');
+  if (toolChk) {
+    toolChk.checked = allowSpeak;
+    if (typeof window !== 'undefined') window.__lgToggleEngine?.syncInput?.(toolChk);
+  }
+  const defaultTimeout = String(cfg.engine || '').toLowerCase() === 'gptsovits' ? 15000 : 4800;
+  const rawTimeout = Number(cfg.autoVoiceTimeoutMs);
+  setVal('v2TtsAutoVoiceTimeoutMs', (Number.isFinite(rawTimeout) && rawTimeout > 0 && !(rawTimeout === 4800 && defaultTimeout === 15000)) ? rawTimeout : defaultTimeout);
   setVal('v2TtsEngine', cfg.engine || 'edge');
   setVal('v2TtsEdgeVoice', cfg.voice || 'zh-CN-XiaoyiNeural');
   setVal('v2TtsRate', parseTtsSliderInt(cfg.rate, 0, -50, 100));
@@ -2157,12 +2181,27 @@ function fillTtsConfigForm(cfg) {
 async function loadTtsConfig() {
   try {
     const r = await api('/api/voice/tts/config');
-    if (r?.ok && r.config) fillTtsConfigForm(r.config);
+    if (r?.ok && r.config) fillTtsConfigForm(r.config, r);
   } catch {}
 }
 
-document.getElementById('v2TtsEnabled')?.addEventListener('change', syncTtsEnginePanels);
-document.getElementById('v2TtsEngine')?.addEventListener('change', syncTtsEnginePanels);
+document.getElementById('v2TtsEnabled')?.addEventListener('change', function () {
+  if (this.checked) {
+    const allowEl = document.getElementById('v2TtsAllowSpeakTool');
+    if (allowEl && !allowEl.checked) {
+      allowEl.checked = true;
+      if (typeof window !== 'undefined') window.__lgToggleEngine?.syncInput?.(allowEl);
+    }
+  }
+  syncTtsEnginePanels();
+});
+document.getElementById('v2TtsEngine')?.addEventListener('change', function () {
+  if (this.value === 'gptsovits') {
+    const tEl = document.getElementById('v2TtsAutoVoiceTimeoutMs');
+    if (tEl && (!tEl.value || Number(tEl.value) === 4800)) tEl.value = '15000';
+  }
+  syncTtsEnginePanels();
+});
 document.getElementById('v2TtsRate')?.addEventListener('input', syncTtsSliderLabels);
 document.getElementById('v2TtsPitch')?.addEventListener('input', syncTtsSliderLabels);
 if (typeof upgradeLgGlassSliders === 'function') upgradeLgGlassSliders();
@@ -2273,7 +2312,7 @@ document.getElementById('v2TtsSaveBtn')?.addEventListener('click', async functio
         const kel = document.getElementById(kid);
         if (kel) kel.value = '';
       }
-      fillTtsConfigForm(r.config);
+      fillTtsConfigForm(r.config, r);
       if (typeof renderV2FeatureHub === 'function') renderV2FeatureHub();
       if (msgEl) { msgEl.textContent = '✅ 语音合成设置已保存并热生效'; msgEl.className = 'meta ok'; }
       showConsoleToast('✅ 语音合成设置已保存');

@@ -17,6 +17,96 @@ function stopBiliQrPollLoop() {
 }
 
 var biliShareCandidatesCache = biliShareCandidatesCache || [];
+var biliMemberBindingsState = [];
+var biliJoinedGroupsCache = [];
+var biliGroupMembersCache = [];
+
+function renderBiliMemberBindingsList() {
+  const box = document.getElementById('biliMemberBindingsList');
+  if (!box) return;
+  if (!Array.isArray(biliMemberBindingsState) || biliMemberBindingsState.length === 0) {
+    box.textContent = '当前尚未绑定 B 站好友与群友对应关系。';
+    return;
+  }
+  box.innerHTML = '';
+  const wrap = document.createElement('div');
+  wrap.className = 'row';
+  wrap.style.cssText = 'gap:6px;flex-wrap:wrap';
+  biliMemberBindingsState.forEach((b, idx) => {
+    const chip = document.createElement('span');
+    chip.className = 'pill';
+    chip.style.cssText = 'display:inline-flex;align-items:center;gap:6px';
+    const plat = b.platform === 'wechat' ? '微信群' : 'QQ群';
+    const grp = b.groupName ? `${b.groupName}(${b.groupId})` : b.groupId;
+    const nick = b.nickname ? `${b.nickname}(${b.userId})` : b.userId;
+    const txt = document.createElement('span');
+    txt.textContent = `UID:${b.mid} ↔ [${plat} ${grp}] ${nick}`;
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'small';
+    delBtn.style.cssText = 'padding:0 6px;min-height:20px;line-height:18px';
+    delBtn.textContent = '解绑';
+    delBtn.addEventListener('click', () => {
+      biliMemberBindingsState.splice(idx, 1);
+      renderBiliMemberBindingsList();
+    });
+    chip.appendChild(txt);
+    chip.appendChild(delBtn);
+    wrap.appendChild(chip);
+  });
+  box.appendChild(wrap);
+}
+
+async function loadBiliJoinedGroupsForBinding() {
+  const sel = document.getElementById('biliBindGroupSelect');
+  if (!sel) return;
+  try {
+    const r = await api('/api/bili/admin/joined-groups');
+    if (!r?.ok || !Array.isArray(r.groups)) return;
+    biliJoinedGroupsCache = r.groups;
+    const prevVal = sel.value;
+    sel.innerHTML = '<option value="">选择已加入的群…</option>';
+    for (const g of r.groups) {
+      const opt = document.createElement('option');
+      opt.value = `${g.platform}:${g.groupId}`;
+      opt.textContent = g.label || `${g.groupName} (${g.groupId})`;
+      opt.dataset.groupName = g.groupName || '';
+      sel.appendChild(opt);
+    }
+    if (prevVal && Array.from(sel.options).some((o) => o.value === prevVal)) {
+      sel.value = prevVal;
+    }
+  } catch {}
+}
+
+async function loadBiliGroupMembersForBinding(compositeGroupVal) {
+  const memSel = document.getElementById('biliBindMemberSelect');
+  if (!memSel) return;
+  if (!compositeGroupVal || !compositeGroupVal.includes(':')) {
+    memSel.innerHTML = '<option value="">先选择群后再选群友…</option>';
+    biliGroupMembersCache = [];
+    return;
+  }
+  const [platform, groupId] = compositeGroupVal.split(':');
+  memSel.innerHTML = '<option value="">正在加载群友…</option>';
+  try {
+    const r = await api(`/api/bili/admin/group-members?platform=${encodeURIComponent(platform)}&groupId=${encodeURIComponent(groupId)}`);
+    const list = Array.isArray(r?.members) ? r.members : [];
+    biliGroupMembersCache = list;
+    memSel.innerHTML = list.length
+      ? '<option value="">选择对应群友…</option>'
+      : '<option value="">未读到在线群成员（确认 OneBot 在线或群内已有发言记录）</option>';
+    for (const m of list) {
+      const opt = document.createElement('option');
+      opt.value = m.userId;
+      opt.textContent = m.label || `${m.displayName || m.userId} (${m.userId})`;
+      opt.dataset.nickname = m.displayName || m.card || m.nickname || '';
+      memSel.appendChild(opt);
+    }
+  } catch {
+    memSel.innerHTML = '<option value="">加载群成员失败</option>';
+  }
+}
 
 function splitBiliRoamTargetInput(raw = '') {
   return String(raw || '')
@@ -217,6 +307,11 @@ function fillBiliConfigForm(cfg = {}) {
   document.getElementById('biliOwnerMid').value = cfg.ownerMid || '';
   document.getElementById('biliOwnerName').value = cfg.ownerName || '主人';
   document.getElementById('biliAllowMids').value = Array.isArray(cfg.allowMids) ? cfg.allowMids.join(', ') : '';
+  biliMemberBindingsState = Array.isArray(cfg.memberBindings)
+    ? cfg.memberBindings.map((b) => ({ ...b }))
+    : [];
+  renderBiliMemberBindingsList();
+  if (!biliJoinedGroupsCache.length) void loadBiliJoinedGroupsForBinding();
   document.getElementById('biliEnabled').checked = Boolean(cfg.enabled);
   document.getElementById('biliListenDm').checked = cfg.listenDm !== false;
   document.getElementById('biliListenMentions').checked = Boolean(cfg.listenMentions);
@@ -415,6 +510,7 @@ async function saveBiliConfig(msgEl) {
       ownerMid: document.getElementById('biliOwnerMid').value.trim(),
       ownerName: document.getElementById('biliOwnerName').value.trim() || '主人',
       allowMids: document.getElementById('biliAllowMids').value.trim(),
+      memberBindings: biliMemberBindingsState.map((b) => ({ ...b })),
       enabled: document.getElementById('biliEnabled').checked,
       listenDm: document.getElementById('biliListenDm').checked,
       listenMentions: document.getElementById('biliListenMentions').checked,
@@ -458,6 +554,69 @@ async function saveBiliConfig(msgEl) {
     }
   }
 }
+document.getElementById('biliBindGroupSelect')?.addEventListener('change', function () {
+  void loadBiliGroupMembersForBinding(this.value);
+});
+document.getElementById('biliBindRefreshGroupsBtn')?.addEventListener('click', async () => {
+  await loadBiliJoinedGroupsForBinding();
+  const curGrp = document.getElementById('biliBindGroupSelect')?.value || '';
+  if (curGrp) await loadBiliGroupMembersForBinding(curGrp);
+  if (typeof showConsoleToast === 'function') showConsoleToast('已刷新群与群友列表');
+});
+document.getElementById('biliBindMemberSelect')?.addEventListener('change', function () {
+  const nickInput = document.getElementById('biliBindNickInput');
+  const selOpt = this.options?.[this.selectedIndex];
+  if (nickInput && selOpt?.dataset?.nickname && !nickInput.value.trim()) {
+    nickInput.value = selOpt.dataset.nickname;
+  }
+});
+document.getElementById('biliBindAddBtn')?.addEventListener('click', () => {
+  const grpSel = document.getElementById('biliBindGroupSelect');
+  const memSel = document.getElementById('biliBindMemberSelect');
+  const midEl = document.getElementById('biliBindMidInput');
+  const nickEl = document.getElementById('biliBindNickInput');
+  const grpVal = String(grpSel?.value || '').trim();
+  const userId = String(memSel?.value || '').trim();
+  const mid = String(midEl?.value || '').trim();
+  const ownerMid = String(document.getElementById('biliOwnerMid')?.value || '').trim();
+  if (!grpVal || !grpVal.includes(':')) {
+    showConsoleToast('⚠️ 请先选择一个已加入的群');
+    return;
+  }
+  if (!userId) {
+    showConsoleToast('⚠️ 请选择要绑定的群友');
+    return;
+  }
+  if (!/^[1-9]\d{0,19}$/.test(mid)) {
+    showConsoleToast('⚠️ 请输入有效的 B 站数字 UID');
+    return;
+  }
+  if (ownerMid && mid === ownerMid) {
+    showConsoleToast('⚠️ 该 UID 与主人 B 站 UID 相同，无需作为普通群友绑定');
+    return;
+  }
+  const [platform, groupId] = grpVal.split(':');
+  const grpOpt = grpSel.options?.[grpSel.selectedIndex];
+  const memOpt = memSel.options?.[memSel.selectedIndex];
+  const groupName = String(grpOpt?.dataset?.groupName || '').trim();
+  const nickname = String(nickEl?.value || '').trim() || String(memOpt?.dataset?.nickname || '').trim() || userId;
+  const existingIdx = biliMemberBindingsState.findIndex((x) => String(x.mid) === mid);
+  const entry = { mid, platform, groupId, groupName, userId, nickname };
+  if (existingIdx >= 0) biliMemberBindingsState[existingIdx] = entry;
+  else biliMemberBindingsState.push(entry);
+  const allowEl = document.getElementById('biliAllowMids');
+  if (allowEl) {
+    const curMids = allowEl.value.split(/[\s,，;；]+/).map((s) => s.trim()).filter(Boolean);
+    if (!curMids.includes(mid)) {
+      curMids.push(mid);
+      allowEl.value = curMids.join(', ');
+    }
+  }
+  if (midEl) midEl.value = '';
+  if (nickEl) nickEl.value = '';
+  renderBiliMemberBindingsList();
+  void saveBiliConfig(document.getElementById('biliSaveConfigMsg'));
+});
 document.getElementById('biliSaveConfigBtn')?.addEventListener('click', () => {
   void saveBiliConfig(document.getElementById('biliSaveConfigMsg'));
 });

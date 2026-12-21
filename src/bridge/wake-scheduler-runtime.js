@@ -627,7 +627,12 @@ export function createWakeSchedulerRuntime({
           getVisibleStickerEntries(liveStickers, key),
           stickerCfg.promptMaxStickers ?? 8,
           key,
-          { contextQuery, includeBuiltin: stickerCfg.includeBuiltinStickers !== false, disabledPacks: stickerCfg.disabledPacks ?? [] },
+          {
+            contextQuery,
+            includeBuiltin: stickerCfg.includeBuiltinStickers !== false,
+            disabledPacks: stickerCfg.disabledPacks ?? [],
+            shareCollectedAcrossGroups: stickerCfg.collect?.shareAcrossGroups === true,
+          },
         )
       : '';
     const loreText = lorebookManager

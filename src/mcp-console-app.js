@@ -1061,7 +1061,7 @@ export function buildMcpConsoleHtml() {
 })();
 </script>`;
 
-  const compactedAdapter = adapterScript.replace(/<script>([\s\S]*?)<\/script>/i, (_m, js) => '<script>\n' + compactJsPreservingTemplates(js) + '\n</script>');
+  const compactedAdapter = adapterScript.replace(/<script>([\s\S]*?)<\/script>/gi, (_m, js) => '<script>\n' + compactJsPreservingTemplates(js) + '\n</script>');
   let outHtml = compactHtmlPreservingBlocks(rawHtml).replace(/<style>([\s\S]*?)<\/style>/gi, (_m, body) => '<style>\n' + compactCssPreservingStrings(body) + '\n</style>').replace('<head>', () => '<head>\n' + compactedAdapter);
   // 单文件内联打包兼容：将拆分后的 <link rel="stylesheet" href="/styles/*.css"> 与 <script src="/views/*.js"> 全部内联进单文件 HTML，保证 MCP App 零外链自包含。
   outHtml = outHtml.replace(/<link\s+rel="stylesheet"\s+href="\/styles\/([a-z0-9-]+\.css)(?:\?[^"]*)?"\s*\/?>/gi, (_m, fileName) => {
@@ -1086,6 +1086,7 @@ export function buildMcpConsoleHtml() {
     }
     if (!chunks.length) return '';
     const postBoot = [
+      '["is-light","is-dark"].forEach(function(c){var s=document.querySelector("img.feedback-qr-img."+c+":not([data-cat-qr-copy])");if(!s)return;document.querySelectorAll(\'img[data-cat-qr-copy="\'+c+\'"]\').forEach(function(t){t.src=s.src;t.removeAttribute("data-cat-qr-copy");});});',
       'if (typeof showConsoleToast === "function") window.showConsoleToast = showConsoleToast;',
       'window.__catMcpGetCurrentPage = function () { return typeof currentConsolePage === "string" ? currentConsolePage : ""; };',
       'if (window.__catMcpRestorePage && typeof setConsolePage === "function") { var __rp = window.__catMcpRestorePage; window.__catMcpRestorePage = ""; if (typeof obAutoRedirectDone !== "undefined") obAutoRedirectDone = true; setConsolePage(__rp, { updateHash: false }); }',
@@ -1100,12 +1101,22 @@ export function buildMcpConsoleHtml() {
   try {
     const qrLightBuf = fs.readFileSync(path.join(CODE_ROOT, 'assets', 'feedback-qq-group-qr-light.jpg'));
     const qrLightUri = `data:image/jpeg;base64,${qrLightBuf.toString('base64')}`;
-    outHtml = outHtml.replace(/\/feedback-qq-qr-light\.jpg(?:\?[^"'\s)]*)?/g, qrLightUri);
+    let lightCount = 0;
+    outHtml = outHtml.replace(/src="\/feedback-qq-qr-light\.jpg(?:\?[^"]*)?"/g, () => {
+      lightCount += 1;
+      if (lightCount === 1) return `src="${qrLightUri}"`;
+      return 'src="data:image/svg+xml,%3Csvg%20xmlns=%27http://www.w3.org/2000/svg%27/%3E" data-cat-qr-copy="is-light"';
+    });
   } catch {}
   try {
     const qrBuf = fs.readFileSync(path.join(CODE_ROOT, 'assets', 'feedback-qq-group-qr.jpg'));
     const qrUri = `data:image/jpeg;base64,${qrBuf.toString('base64')}`;
-    outHtml = outHtml.replace(/\/feedback-qq-qr\.jpg(?:\?[^"'\s)]*)?/g, qrUri);
+    let darkCount = 0;
+    outHtml = outHtml.replace(/src="\/feedback-qq-qr\.jpg(?:\?[^"]*)?"/g, () => {
+      darkCount += 1;
+      if (darkCount === 1) return `src="${qrUri}"`;
+      return 'src="data:image/svg+xml,%3Csvg%20xmlns=%27http://www.w3.org/2000/svg%27/%3E" data-cat-qr-copy="is-dark"';
+    });
   } catch {}
   cachedMcpHtmlKey = cacheKey;
   cachedMcpHtmlBody = outHtml;

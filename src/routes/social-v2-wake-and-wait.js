@@ -358,6 +358,7 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
         if (isPlainObj(body.sticker.collect)) {
           merged.sticker.collect = { ...(current.sticker?.collect ?? {}), ...body.sticker.collect };
           if (merged.sticker.collect.enabled !== undefined) merged.sticker.collect.enabled = merged.sticker.collect.enabled === true;
+          if (merged.sticker.collect.shareAcrossGroups !== undefined) merged.sticker.collect.shareAcrossGroups = merged.sticker.collect.shareAcrossGroups === true;
           for (const k of ['maxPerMinute', 'maxPerHour', 'maxRemarkChars']) {
             if (merged.sticker.collect[k] !== undefined) {
               const n = Number(merged.sticker.collect[k]);

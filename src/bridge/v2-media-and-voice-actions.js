@@ -565,7 +565,12 @@ export function createMediaAndVoiceActions(deps) {
     else stickerEntries = updated.entries;
     scheduleSaveStickerStoreDeferred();
     rememberSelfSentMessageId(key, data?.message_id);
-    return { entry: stickerForScope(updated.entry, key), messageId: data?.message_id ?? null };
+    return {
+      entry: stickerForScope(updated.entry, key, {
+        shareCollectedAcrossGroups: cfg.socialV2?.sticker?.collect?.shareAcrossGroups === true,
+      }),
+      messageId: data?.message_id ?? null,
+    };
   }
 
   const selfRefShownSessions = new Set();

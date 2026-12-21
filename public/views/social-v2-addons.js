@@ -1251,6 +1251,8 @@ void loadIdiomAnalyzerConfig();
 void refreshIdiomAnalyzerRecords();
 
 // ── QQ 空间物理级分组热插拔面板控制 ──────────────────────────────────────────
+let __qzFormHydrated = false;
+let __qzCookieDirty = false;
 function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
   const cfg = data.config || {};
   const cred = data.credential || {};
@@ -1276,7 +1278,13 @@ function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
   if (fillForm) {
     if (typeof window !== 'undefined') window.__qzHydratingForm = true;
     try {
-      const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+      const setChk = (id, v) => {
+        const el = document.getElementById(id);
+        if (el) {
+          el.checked = Boolean(v);
+          if (typeof window !== 'undefined') window.__lgToggleEngine?.syncInput?.(el);
+        }
+      };
       const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
       setChk('qzEnabled', cfg.enabled === true);
       setChk('qzAllowAutoSchedulePost', cfg.allowAutoSchedulePost === true);
@@ -1288,6 +1296,8 @@ function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
       setVal('qzAutoPostHour', cfg.autoPostHour ?? 20);
       setVal('qzManualCookie', cfg.manualCookie || '');
       setVal('qzWebhookUrl', cfg.webhookUrl || '');
+      __qzFormHydrated = true;
+      __qzCookieDirty = false;
     } finally {
       if (typeof window !== 'undefined') window.__qzHydratingForm = false;
     }
@@ -1303,10 +1313,14 @@ async function loadQzoneStatus({ fillForm = false, verify = false } = {}) {
 
 let __qzAutoSaveTimer = null;
 async function saveQzoneConfigFromUi({ silentToast = false } = {}) {
+  if (silentToast && (!__qzFormHydrated || document.getElementById('section-v2-qzone')?.hidden)) {
+    return;
+  }
   const saveBtn = document.getElementById('qzSaveConfigBtn');
   if (saveBtn) saveBtn.disabled = true;
   const msgEl = document.getElementById('qzStatusMsg');
   try {
+    const manualVal = document.getElementById('qzManualCookie')?.value ?? '';
     const payload = {
       enabled: Boolean(document.getElementById('qzEnabled')?.checked),
       allowAutoSchedulePost: Boolean(document.getElementById('qzAllowAutoSchedulePost')?.checked),
@@ -1316,9 +1330,11 @@ async function saveQzoneConfigFromUi({ silentToast = false } = {}) {
       minPostIntervalMin: Number(document.getElementById('qzMinPostIntervalMin')?.value ?? 30),
       dailyInteractLimit: Number(document.getElementById('qzDailyInteractLimit')?.value ?? 20),
       autoPostHour: Number(document.getElementById('qzAutoPostHour')?.value ?? 20),
-      manualCookie: document.getElementById('qzManualCookie')?.value ?? '',
       webhookUrl: document.getElementById('qzWebhookUrl')?.value?.trim() || '',
     };
+    if (!silentToast || __qzCookieDirty || manualVal === '******') {
+      payload.manualCookie = manualVal;
+    }
     const r = await api('/api/qzone/config', 'POST', { config: payload });
     if (!r?.ok) throw new Error(r?.error || '保存失败');
     renderQzoneSnapshot(r, { fillForm: true });
@@ -1334,6 +1350,11 @@ async function saveQzoneConfigFromUi({ silentToast = false } = {}) {
     if (saveBtn) saveBtn.disabled = false;
   }
 }
+document.getElementById('qzManualCookie')?.addEventListener('keydown', () => { __qzCookieDirty = true; });
+document.getElementById('qzManualCookie')?.addEventListener('paste', () => { __qzCookieDirty = true; });
+document.getElementById('qzManualCookie')?.addEventListener('input', function () {
+  if (typeof document !== 'undefined' && document.activeElement === this) __qzCookieDirty = true;
+});
 document.getElementById('qzSaveConfigBtn')?.addEventListener('click', function () {
   if (__qzAutoSaveTimer) { clearTimeout(__qzAutoSaveTimer); __qzAutoSaveTimer = null; }
   void saveQzoneConfigFromUi({ silentToast: false });
@@ -1342,6 +1363,8 @@ for (const id of ['qzEnabled', 'qzAllowAutoSchedulePost', 'qzLinkStudioSelfie', 
   document.getElementById(id)?.addEventListener('change', (ev) => {
     if (ev) ev.__v2AutoSaveHandled = true;
     if (typeof window !== 'undefined' && (window.__qzHydratingForm || window.__v2HydratingForm)) return;
+    if (!__qzFormHydrated || document.getElementById('section-v2-qzone')?.hidden) return;
+    if (id === 'qzManualCookie' && !__qzCookieDirty) return;
     if (__qzAutoSaveTimer) clearTimeout(__qzAutoSaveTimer);
     __qzAutoSaveTimer = setTimeout(() => {
       __qzAutoSaveTimer = null;
@@ -1419,6 +1442,7 @@ document.getElementById('qzAutoPostNowBtn')?.addEventListener('click', async fun
     this.disabled = false;
   }
 });
+void loadQzoneStatus({ fillForm: true });
 
 // ── 短局桌游（海龟汤 & 谁是卧底）状态机与本地题库管理 ─────────────────────────
 function fillTabletopConfigForm(cfg = {}) {

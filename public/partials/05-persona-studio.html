@@ -581,6 +581,18 @@
           </div>
           <div class="setting-row-ctrl"><input type="checkbox" id="v2TtsEnabled"></div>
         </label>
+        <label class="setting-row u-pointer">
+          <div class="setting-row-info">
+            <span class="setting-row-title">允许猫猫主动调用发语音工具（<code>qq_speak</code>）</span>
+            <div class="setting-row-desc">开启后联动勾选「AI 主动发语音」工具权限，主人让猫猫发语音条时可直接开口说话。</div>
+          </div>
+          <div class="setting-row-ctrl"><input type="checkbox" id="v2TtsAllowSpeakTool"></div>
+        </label>
+      </div>
+      <div class="row u-mt-8">
+        <label class="u-flex-1" for="v2TtsAutoVoiceTimeoutMs">自动转语音合成超时（毫秒）</label>
+        <input class="u-w-110" type="number" id="v2TtsAutoVoiceTimeoutMs" min="500" max="20000" step="500" value="4800">
+        <span class="meta u-flex-2">默认 4800ms；使用本地 GPT-SoVITS / HachiMic 合成 30~60 字回复建议设为 15000~20000。</span>
       </div>
       <div class="row u-mt-8">
         <label class="u-flex-1">语音引擎</label>

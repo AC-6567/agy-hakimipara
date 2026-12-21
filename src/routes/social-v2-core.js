@@ -308,9 +308,10 @@ export function createSocialV2CoreRoutes(ctx) {
               strategy: '本轮已按控制台表情包发送概率限制设为纯文字回合，请勿调用表情工具。',
             };
           }
+          const shareCollectedAcrossGroups = ctx.cfg.socialV2?.sticker?.collect?.shareAcrossGroups === true;
           const visibleEntries = typeof ctx.getVisibleStickerEntries === 'function'
             ? ctx.getVisibleStickerEntries(ctx.stickerEntries, key)
-            : filterStickerEntries(ctx.stickerEntries, { includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false, currentKey: key });
+            : filterStickerEntries(ctx.stickerEntries, { includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false, currentKey: key, shareCollectedAcrossGroups });
           return {
             enabled: stickerAllowed,
             probability: stickerGate.probability,
@@ -318,6 +319,7 @@ export function createSocialV2CoreRoutes(ctx) {
             context: ctx.cfg.socialV2?.sticker?.includeInPrompt !== false
               ? buildStickerContext(visibleEntries, ctx.cfg.socialV2?.sticker?.promptMaxStickers ?? 8, key, {
                 includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false,
+                shareCollectedAcrossGroups,
               })
               : '',
             strategy: ctx.cfg.socialV2?.sticker?.includeInPrompt !== false ? buildStickerStrategyHint(stickerGate.probability) : '',
@@ -818,7 +820,7 @@ export function createSocialV2CoreRoutes(ctx) {
         ) {
           const visibleStickers = typeof ctx.getVisibleStickerEntries === 'function'
             ? ctx.getVisibleStickerEntries(ctx.stickerEntries, key)
-            : filterStickerEntries(ctx.stickerEntries, { includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false, currentKey: key });
+            : filterStickerEntries(ctx.stickerEntries, { includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false, currentKey: key, shareCollectedAcrossGroups: ctx.cfg.socialV2?.sticker?.collect?.shareAcrossGroups === true });
           const pickedSticker = pickContextualAutoSticker({
             kind,
             config: ctx.cfg.socialV2.smartChime,
@@ -860,7 +862,6 @@ export function createSocialV2CoreRoutes(ctx) {
         let autoVoiceResult = null;
         if (isPlainObj(ctx.cfg.socialV2?.smartChime)) {
           const canAutoSpeak = platform === 'qq'
-            && ctx.cfg.socialV2?.voice?.enabled !== false
             && ctx.cfg.socialV2?.voice?.tts?.enabled === true
             && typeof ctx.speakVoiceV2 === 'function'
             && (kind !== 'group' || typeof ctx.botPermissions?.evaluate !== 'function' || ctx.botPermissions.evaluate({

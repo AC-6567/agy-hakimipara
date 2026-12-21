@@ -21,16 +21,30 @@ const ALLOWED_MCP_SERVERS = new Set([
   'onebot',
   'onebot-host',
   'web-search-safe',
+  'qq-file-bridge',
   'qq-cat-runtime_onebot',
   'qq-cat-runtime_onebot-host',
   'qq-cat-runtime_web-search-safe',
+  'qq-cat-runtime_qq-file-bridge',
   'agy-hakimipara_onebot',
   'agy-hakimipara_onebot-host',
   'agy-hakimipara_web-search-safe',
+  'agy-hakimipara_qq-file-bridge',
   'antigravity-qq-cat_onebot',
   'antigravity-qq-cat_onebot-host',
   'antigravity-qq-cat_web-search-safe',
+  'antigravity-qq-cat_qq-file-bridge',
 ]);
+
+const OWNER_ONLY_MCP_SERVERS = new Set([
+  'qq-file-bridge',
+  'qq-cat-runtime_qq-file-bridge',
+  'agy-hakimipara_qq-file-bridge',
+  'antigravity-qq-cat_qq-file-bridge',
+]);
+
+const QQ_FILE_BRIDGE_TOOL_RE = /(?:^|[_/])(qq_file_bridge_status|qq_list_recent_files|qq_download_file|qq_send_file)$/i;
+const QQ_FILE_BRIDGE_DENY_REASON = '安全边界：QQ 文件桥 (qq-file-bridge) 仅限主人 QQ 私聊会话调用，群聊及非主人会话禁止访问本机文件收发工具。';
 
 const ALLOWED_TOOL_PREFIXES = [
   'mcp_onebot_',
@@ -57,6 +71,14 @@ const ALLOWED_TOOL_PREFIXES = [
   'mcp__antigravity-qq-cat_onebot-host__',
   'mcp_antigravity-qq-cat_web-search-safe_',
   'mcp__antigravity-qq-cat_web-search-safe__',
+  'mcp_qq-file-bridge_',
+  'mcp__qq-file-bridge__',
+  'mcp_qq-cat-runtime_qq-file-bridge_',
+  'mcp__qq-cat-runtime_qq-file-bridge__',
+  'mcp_agy-hakimipara_qq-file-bridge_',
+  'mcp__agy-hakimipara_qq-file-bridge__',
+  'mcp_antigravity-qq-cat_qq-file-bridge_',
+  'mcp__antigravity-qq-cat_qq-file-bridge__',
   'qq_',
   'bili_',
   'douyin_',
@@ -284,7 +306,7 @@ const SCHEMA_READ_TOOLS = new Set([
   'read_file',
 ]);
 
-const ALLOWED_SCHEMA_REL_RE = /^(?:qq-cat-runtime_|agy-hakimipara_|antigravity-qq-cat_)?(onebot|onebot-host|web-search-safe)\/[^/\\]+\.(json|md)$/i;
+const ALLOWED_SCHEMA_REL_RE = /^(?:qq-cat-runtime_|agy-hakimipara_|antigravity-qq-cat_)?(onebot|onebot-host|web-search-safe|qq-file-bridge)\/[^/\\]+\.(json|md)$/i;
 
 function isAllowedMcpSchemaPath(rawPath) {
   const trimmed = normalizeLocalPathOrFileUrl(rawPath);
@@ -383,7 +405,7 @@ function isAllowedMcpServer(serverName) {
   return Boolean(name) && ALLOWED_MCP_SERVERS.has(name);
 }
 
-const DIRECT_MCP_SERVER_RE = /^mcp(?:__|_)((?:(?:qq-cat-runtime|agy-hakimipara|antigravity-qq-cat)_)?(?:onebot-host|onebot|web-search-safe))(?:__|_)(.+)$/;
+const DIRECT_MCP_SERVER_RE = /^mcp(?:__|_)((?:(?:qq-cat-runtime|agy-hakimipara|antigravity-qq-cat)_)?(?:onebot-host|onebot|web-search-safe|qq-file-bridge))(?:__|_)(.+)$/;
 
 function allowMcpWithOverrides(serverName, innerTool = '') {
   const srv = String(serverName || '').trim();
@@ -469,6 +491,83 @@ function loadRegisteredCatConversationMap() {
     } catch {}
   }
   return convToKey;
+}
+
+function loadConfiguredOwnerQQ() {
+  for (const dir of getCandidateDataDirs()) {
+    const cfgFile = path.join(dir, 'config.json');
+    try {
+      if (!fs.existsSync(cfgFile)) continue;
+      const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8').replace(/^\uFEFF/, ''));
+      if (cfg?.ownerQQ != null && String(cfg.ownerQQ).trim() !== '') {
+        return String(cfg.ownerQQ).trim();
+      }
+    } catch {}
+  }
+  return '';
+}
+
+function isQqOwnerPrivateConversation(currentConvId = '') {
+  const cid = String(currentConvId || '').trim().toLowerCase();
+  if (!cid) return false;
+  const ownerQQ = loadConfiguredOwnerQQ();
+  if (!ownerQQ) return false;
+  const convMap = loadRegisteredCatConversationMap();
+  const sk = convMap.get(cid) || '';
+  if (!sk) return false;
+  const ownerRe = new RegExp(`^qqb-p-${ownerQQ.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-[0-9a-f]{8,}$`, 'i');
+  return sk === `private:${ownerQQ}` || sk === `qq:private:${ownerQQ}` || ownerRe.test(sk);
+}
+
+function getQqFileBridgeDownloadDirs() {
+  const dirs = [];
+  for (const home of getCandidateHomes()) {
+    const baseDir = path.resolve(home, '.gemini', 'qq-file-bridge');
+    dirs.push(path.resolve(baseDir, 'downloads'));
+    try {
+      const cfgFile = path.join(baseDir, 'config.json');
+      if (fs.existsSync(cfgFile)) {
+        const parsed = JSON.parse(fs.readFileSync(cfgFile, 'utf8').replace(/^\uFEFF/, ''));
+        const customDl = String(parsed?.downloadsDir || '').trim();
+        if (customDl) {
+          const expanded = customDl.startsWith('~/') || customDl.startsWith('~\\')
+            ? path.resolve(home, customDl.slice(2))
+            : path.resolve(customDl);
+          if (isWithinDir(baseDir, expanded)) dirs.push(expanded);
+        }
+      }
+    } catch {}
+  }
+  const out = [];
+  for (const d of dirs) {
+    out.push(d);
+    try {
+      if (fs.existsSync(d)) out.push(fs.realpathSync(d));
+    } catch {}
+  }
+  return [...new Set(out)];
+}
+
+function isAllowedQqFileBridgeDownloadPath(rawPath, currentConvId = '') {
+  if (!isQqOwnerPrivateConversation(currentConvId)) return false;
+  const trimmed = normalizeLocalPathOrFileUrl(rawPath);
+  if (!trimmed) return false;
+  const resolved = path.resolve(trimmed);
+  const base = path.basename(resolved);
+  if (!base || base.startsWith('.') || base.toLowerCase() === 'config.json') return false;
+  const dlDirs = getQqFileBridgeDownloadDirs();
+  if (!isDirectChildInAnyDir(dlDirs, resolved)) return false;
+  try {
+    if (fs.existsSync(resolved)) {
+      const st = fs.lstatSync(resolved);
+      if (st.isSymbolicLink() || !st.isFile()) return false;
+      const real = fs.realpathSync(resolved);
+      if (!isDirectChildInAnyDir(dlDirs, real)) return false;
+    }
+  } catch {
+    return false;
+  }
+  return true;
 }
 
 function validateSubagentSendMessage(args, currentConvId = '') {
@@ -666,6 +765,11 @@ export function decide(payload) {
         reason: '安全边界：desktop_* 仅限非聊天桌面 IDE 编程窗口调用，所有 QQ/微信/B站 聊天沙箱（含主人私聊）禁止访问。严禁重试 desktop_*，请直接改调带当前会话 key 与 token 的 qq_shared_memory_list / qq_shared_memory_add。',
       };
     }
+    if (OWNER_ONLY_MCP_SERVERS.has(serverName) || QQ_FILE_BRIDGE_TOOL_RE.test(innerTool)) {
+      if (!isQqOwnerPrivateConversation(currentConvId)) {
+        return { decision: 'deny', reason: QQ_FILE_BRIDGE_DENY_REASON };
+      }
+    }
     if (isAllowedMcpServer(serverName)) {
       return allowMcpWithOverrides(serverName, innerTool);
     }
@@ -713,6 +817,7 @@ export function decide(payload) {
       || isAllowedOffloadedMediaPath(targetPath, currentConvId)
       || isAllowedNativeMediaCachePath(targetPath)
       || isAllowedStudioRefImagePath(targetPath)
+      || isAllowedQqFileBridgeDownloadPath(targetPath, currentConvId)
     ) {
       return { decision: 'allow' };
     }
@@ -728,10 +833,18 @@ export function decide(payload) {
     };
   }
 
+  if (QQ_FILE_BRIDGE_TOOL_RE.test(toolName)) {
+    if (!isQqOwnerPrivateConversation(currentConvId)) {
+      return { decision: 'deny', reason: QQ_FILE_BRIDGE_DENY_REASON };
+    }
+  }
   for (const prefix of ALLOWED_TOOL_PREFIXES) {
     if (toolName.startsWith(prefix)) {
       const m = DIRECT_MCP_SERVER_RE.exec(toolName);
       if (m && isAllowedMcpServer(m[1])) {
+        if (OWNER_ONLY_MCP_SERVERS.has(m[1]) && !isQqOwnerPrivateConversation(currentConvId)) {
+          return { decision: 'deny', reason: QQ_FILE_BRIDGE_DENY_REASON };
+        }
         return allowMcpWithOverrides(m[1], m[2]);
       }
       return { decision: 'allow' };

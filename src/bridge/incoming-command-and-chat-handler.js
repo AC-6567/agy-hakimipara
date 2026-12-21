@@ -533,15 +533,32 @@ export function createIncomingCommandAndChatHandler({
       }
     }
     if (kind === 'private' && isOwner && cfg.ncm?.enabled !== false && cfg.ncm?.autoReactOnLink !== false && plainContent && /(?:listen-together|一起听|roomId=|163cn\.tv\/)/i.test(plainContent)) {
-      void (async () => {
+      const autoJoinTask = (async () => {
         try {
           const info = await ncmTogether.resolveLinkFromText(plainContent);
           if (info?.type === 'room' && info.roomId) {
             const jr = await ncmTogether.createOrJoinRoom({ input: plainContent });
-            if (jr?.ok) log(`[ncm] 已自动识别主人私聊一起听链接并加入房间 ${jr.roomId || info.roomId}`);
+            if (jr?.ok) {
+              const joinedRoomId = String(jr.roomId || info.roomId);
+              log(`[ncm] 已自动识别主人私聊一起听链接并加入房间 ${joinedRoomId}`);
+              if (typeof getSocialV2State === 'function') {
+                const stNcm = getSocialV2State(key);
+                if (stNcm) {
+                  stNcm.lastAutoJoinedNcmRoom = {
+                    at: Date.now(),
+                    roomId: joinedRoomId,
+                    status: String(jr.status || 'joined'),
+                  };
+                }
+              }
+            }
           }
         } catch {}
       })();
+      await Promise.race([
+        autoJoinTask,
+        new Promise((resolve) => setTimeout(resolve, 2200)),
+      ]);
     }
     const roleState = readRoleState();
 

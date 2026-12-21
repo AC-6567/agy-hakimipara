@@ -2176,7 +2176,15 @@ export async function refreshConsoleMcpServer({
       { serverName: CONSOLE_MCP_SERVER_NAME },
       timeoutMs,
     );
-    log?.(`[updater] 已通知客户端宿主刷新 ${CONSOLE_MCP_SERVER_NAME} MCP 服务句柄`);
+    try {
+      await callClientLsRpc(
+        ep,
+        'exa.language_server_pb.LanguageServerService/RefreshMcpServers',
+        { serverName: 'agy-hakimipara_onebot' },
+        timeoutMs,
+      );
+    } catch {}
+    log?.(`[updater] 已通知客户端宿主刷新 ${CONSOLE_MCP_SERVER_NAME} 与 agy-hakimipara_onebot MCP 服务句柄`);
     return { ok: true, refreshed: true, serverName: CONSOLE_MCP_SERVER_NAME };
   } catch (err) {
     log?.(`[updater] 刷新 ${CONSOLE_MCP_SERVER_NAME} 警告（已忽略）: ${err?.message ?? err}`);

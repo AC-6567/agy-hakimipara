@@ -104,7 +104,15 @@ export function getStickerPrivacyScope(entry) {
   return 'global';
 }
 
-export function filterStickerEntries(entries, { includeBuiltin = true, includeDisabled = false, disabledPacks = [], currentKey = '' } = {}) {
+export function isSamePlatformGroupScope(scope, currentKey) {
+  const normScope = normalizeNoteScope(scope);
+  const normCur = normalizeNoteScope(currentKey);
+  if (normScope.startsWith('group:') && normCur.startsWith('group:')) return true;
+  if (normScope.startsWith('wechat:group:') && normCur.startsWith('wechat:group:')) return true;
+  return false;
+}
+
+export function filterStickerEntries(entries, { includeBuiltin = true, includeDisabled = false, disabledPacks = [], currentKey = '', shareCollectedAcrossGroups = false } = {}) {
   const list = (Array.isArray(entries) ? entries : []).map(normalizeStickerEntry).filter(Boolean);
   const disabledPackSet = new Set(normalizeDisabledPacks(disabledPacks));
   return list.filter((e) => {
@@ -114,7 +122,11 @@ export function filterStickerEntries(entries, { includeBuiltin = true, includeDi
       if (disabledPackSet.size > 0 && disabledPackSet.has(getStickerPack(e).toLowerCase())) return false;
       const scope = getStickerPrivacyScope(e);
       if (scope !== 'global') {
-        if (!currentKey || !noteScopeVisible(scope, currentKey)) return false;
+        const visible = Boolean(currentKey) && (
+          noteScopeVisible(scope, currentKey)
+          || (shareCollectedAcrossGroups === true && isSamePlatformGroupScope(scope, currentKey))
+        );
+        if (!visible) return false;
       }
     }
     return true;
@@ -483,9 +495,10 @@ export function findSticker(entries, ref) {
 }
 
 /** QQ 收藏元数据共享；会话专属收藏或带有历史 noteScope 的收藏在跨会话读取时一并保护。 */
-export function stickerForScope(entry, currentKey = '') {
+export function stickerForScope(entry, currentKey = '', options = {}) {
   const sticker = normalizeStickerEntry(entry);
   if (!sticker) return null;
+  const shareCollectedAcrossGroups = options?.shareCollectedAcrossGroups === true;
   const privScope = getStickerPrivacyScope(sticker);
   if (!currentKey) {
     if (privScope !== 'global') return null;
@@ -495,7 +508,10 @@ export function stickerForScope(entry, currentKey = '') {
     return { ...sticker, lastContext: '' };
   }
   if (privScope !== 'global' && !noteScopeVisible(privScope, currentKey)) {
-    return null;
+    if (!(shareCollectedAcrossGroups && isSamePlatformGroupScope(privScope, currentKey))) {
+      return null;
+    }
+    return { ...sticker, desc: '', localNote: '', tags: [], usage: '', lastContext: '', noteScope: 'global' };
   }
   // 使用语境没有独立 scope 元数据，不能因为备注恰好可见就公开最近一次使用的群聊内容。
   if (noteScopeVisible(sticker.noteScope, currentKey)) return { ...sticker, lastContext: '' };
@@ -547,8 +563,9 @@ export function formatStickerList(entries, query = '', limit = 120, currentKey =
   const compact = opts.compact === true;
   const maxChars = Math.max(0, Number(opts.maxChars) || 0);
   const packFilter = String(opts.pack ?? '').trim().toLowerCase();
+  const shareCollectedAcrossGroups = opts.shareCollectedAcrossGroups === true;
 
-  const list = (Array.isArray(entries) ? entries : []).map((e) => stickerForScope(e, currentKey)).filter(Boolean);
+  const list = (Array.isArray(entries) ? entries : []).map((e) => stickerForScope(e, currentKey, { shareCollectedAcrossGroups })).filter(Boolean);
   const packs = {};
   for (const e of list) {
     const p = getStickerPack(e).toLowerCase() || 'custom';
@@ -674,13 +691,14 @@ export function buildStickerContext(entries, max = 8, currentKey = '', options =
     cooldownMs = 10 * 60 * 1000,
     includeBuiltin = true,
     disabledPacks = [],
+    shareCollectedAcrossGroups = false,
     rng = Math.random,
   } = options && typeof options === 'object' ? options : {};
 
-  const filteredByOrigin = filterStickerEntries(entries, { includeBuiltin, includeDisabled: false, disabledPacks, currentKey });
+  const filteredByOrigin = filterStickerEntries(entries, { includeBuiltin, includeDisabled: false, disabledPacks, currentKey, shareCollectedAcrossGroups });
   if (!filteredByOrigin.length) return '';
   // 对公共表情保留本体与主备注 desc，仅对其私有 noteScope（localNote/tags/usage）做跨会话隔离脱敏
-  const visible = filteredByOrigin.map((e) => stickerForScope(e, currentKey)).filter(Boolean);
+  const visible = filteredByOrigin.map((e) => stickerForScope(e, currentKey, { shareCollectedAcrossGroups })).filter(Boolean);
   if (!visible.length) return '';
   const targetMax = Math.max(1, Math.min(30, Number(max) || 8));
 
