@@ -231,7 +231,7 @@ export function createSendChainAndPromptQueue(deps) {
     }
   }
 
-  function sendToQQ(key, msg, { ai = false, segments = null, checkCurrentTarget = null } = {}) {
+  function sendToQQ(key, msg, { ai = false, segments = null, checkCurrentTarget = null, forwardMode = 'auto' } = {}) {
     const safeMsg = redactKnownTokensOnly(msg);
     const parsedTarget = typeof parsePlatformKey === 'function' ? parsePlatformKey(key) : null;
     const kind = parsedTarget ? parsedTarget.kind : key.split(':')[0];
@@ -296,7 +296,15 @@ export function createSendChainAndPromptQueue(deps) {
         });
       return finishSend(sendChain);
     }
-    const useForward = kind === 'group' && shouldPackLongForward(safeMsg, cfg.socialV2?.longForward);
+    const isQqGroup = kind === 'group'
+      && (!parsedTarget || parsedTarget.platform === 'qq')
+      && !String(key).startsWith('wechat:');
+    const fwdMode = String(forwardMode || 'auto').trim().toLowerCase();
+    const useForward = isQqGroup && (
+      fwdMode === 'force'
+        ? true
+        : (fwdMode === 'never' ? false : shouldPackLongForward(safeMsg, cfg.socialV2?.longForward))
+    );
     const parts = splitForQQ(safeMsg);
     lastSendFailed.delete(key);
     if (useForward) {

@@ -1203,6 +1203,7 @@
       <button type="button" class="v2-main-tab" data-v2-addon-tab="section-v2-qzone" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.2 14.7 8.7l6.1.9-4.4 4.3 1 6.1L12 17.1 6.6 20l1-6.1-4.4-4.3 6.1-.9Z"/></svg>QQ 空间</button>
       <button type="button" class="v2-main-tab" data-v2-addon-tab="section-v2-trpg" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="1.2" fill="currentColor"/><circle cx="15" cy="9" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="9" cy="15" r="1.2" fill="currentColor"/><circle cx="15" cy="15" r="1.2" fill="currentColor"/></svg>TRPG 跑团</button>
       <button type="button" class="v2-main-tab" data-v2-addon-tab="section-v2-tabletop" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 12h4M8 10v4M15 11h.01M18 13h.01"/><rect x="3" y="6.5" width="18" height="11" rx="4"/></svg>短局桌游</button>
+      <button type="button" class="v2-main-tab" data-v2-addon-tab="section-v2-idiom" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5Z"/><path d="M8 7.5h8M8 11.5h6M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/></svg>成语解析</button>
     </div>
 
     <section id="section-v2-factcheck" data-page="social-v2" class="card span-all">
@@ -1261,6 +1262,124 @@
         <summary class="u-summary-title"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h11a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M8.5 9h7M8.5 13h7M8.5 17h4.5"/></svg>近期辟谣记录与 24h 缓存库</summary>
         <div id="v2FcRecordsList" class="tool-log-table" style="margin-top:8px;max-height:240px;overflow:auto">
           <span class="meta">暂无辟谣记录。</span>
+        </div>
+      </details>
+    </section>
+
+    <section id="section-v2-idiom" data-page="social-v2" class="card span-all" hidden>
+      <div class="bili-section-head">
+        <h2><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5Z"/><path d="M8 7.5h8M8 11.5h6M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/></svg>成语解析</h2>
+        <div style="display:flex;align-items:center;gap:6px">
+          <span class="pill" id="v2IdiomDictBadge">词典 30,895 条</span>
+          <span class="pill" id="v2IdiomStatusPill">未启用</span>
+        </div>
+      </div>
+      <div class="meta">支持 <code>/成语 自作多情</code>、自然语言触发词或引用消息提问；主人/白名单用户直唤大模型润色（未收录自动引导联网核实），其余用户 0-Token 离线词典 + 汉典补充秒回。<span class="apple-help-tip" tabindex="0" role="note" aria-label="查看成语解析机制" data-tip="主人可在群聊中直接发送 /成语加白 @某人 或 /成语移白 @某人，会自动提取真实 QQ 号并同步写回下方白名单输入框，热生效且重启保留。">?</span></div>
+
+      <div class="bili-switch-grid u-mt-10">
+        <label class="bili-switch-item">
+          <input type="checkbox" id="v2IdiomEnabled" checked>
+          <div>
+            <strong>启用成语解析功能</strong>
+            <div class="meta">开启后免 @ 支持 <code>/成语</code>、触发词及纯词典自然问句（如「画蛇添足是什么意思」）。</div>
+          </div>
+        </label>
+        <label class="bili-switch-item">
+          <input type="checkbox" id="v2IdiomOwnerLlm" checked>
+          <div>
+            <strong>主人默认走大模型润色</strong>
+            <div class="meta">开启后主人无需填入白名单，自动输出口语化释义与现代样句。</div>
+          </div>
+        </label>
+        <label class="bili-switch-item">
+          <input type="checkbox" id="v2IdiomSlashLlm" checked>
+          <div>
+            <strong>白名单/主人发 /成语 走大模型</strong>
+            <div class="meta">关闭后 <code>/成语</code> 统一走 0-Token 离线词典 + 汉典秒回，仅触发词走大模型。</div>
+          </div>
+        </label>
+        <label class="bili-switch-item">
+          <input type="checkbox" id="v2IdiomOnline" checked>
+          <div>
+            <strong>启用汉典在线补充</strong>
+            <div class="meta">本地未收录或例句偏古文时，自动查汉典（zdic.net，2.3s 超时保护）。</div>
+          </div>
+        </label>
+        <label class="bili-switch-item">
+          <input type="checkbox" id="v2IdiomDerivation" checked>
+          <div>
+            <strong>回复附带出处</strong>
+            <div class="meta">有可靠典故出处时展示【出处】段落。</div>
+          </div>
+        </label>
+        <label class="bili-switch-item">
+          <input type="checkbox" id="v2IdiomPackForward">
+          <div>
+            <strong>群聊打包为合并转发卡片</strong>
+            <div class="meta">关闭=单条普通气泡完整直发（不拆段、不折叠）；开启=统一打包成聊天记录卡片防刷屏。</div>
+          </div>
+        </label>
+      </div>
+
+      <div class="row" style="margin-top:10px;gap:10px;flex-wrap:wrap">
+        <div class="u-flex-1-min220">
+          <label for="v2IdiomKeywords">触发词（逗号分隔，免同步群唤醒词）</label>
+          <input type="text" id="v2IdiomKeywords" value="查成语, 成语解析, 这个成语是什么意思" placeholder="查成语, 成语解析, 这个成语是什么意思">
+        </div>
+        <div class="u-flex-1-min220">
+          <label for="v2IdiomWhitelist">大模型润色白名单（QQ 号，逗号分隔，支持 <code>/成语加白 @某人</code> 回显）</label>
+          <input type="text" id="v2IdiomWhitelist" placeholder="例如：123456789, 987654321">
+        </div>
+        <div class="u-flex-1-min220">
+          <label for="v2IdiomAllowGroups">限定生效群号（留空=所有白名单群）</label>
+          <input type="text" id="v2IdiomAllowGroups" placeholder="例如：123456789, 987654321">
+        </div>
+      </div>
+
+      <div class="row" style="margin-top:10px;gap:10px;flex-wrap:wrap">
+        <div class="u-flex-1-min220">
+          <label for="v2IdiomStyle">大模型释义风格提示</label>
+          <input type="text" id="v2IdiomStyle" placeholder="用自然口语化、接地气的方式解释，像给朋友聊天一样…">
+        </div>
+        <div style="flex:0 0 180px">
+          <label for="v2IdiomPrefix">回复前缀（可选）</label>
+          <input type="text" id="v2IdiomPrefix" placeholder="留空不加前缀">
+        </div>
+      </div>
+
+      <div class="lg-inset-box u-mt-10" style="padding:10px 12px">
+        <div class="row" style="margin-top:0;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between">
+          <div class="meta u-m-0">
+            内置离线词典来源：<a href="https://github.com/pwxcoo/chinese-xinhua" target="_blank" rel="noopener noreferrer">pwxcoo/chinese-xinhua</a>（MIT License，30,895 条）· 在线补充：汉典 (zdic.net)
+          </div>
+          <span class="meta u-m-0" id="v2IdiomDictSourceStatus">当前使用：内置词典（30,895 条）</span>
+        </div>
+        <div class="row u-row-wrap-mt" style="gap:8px;align-items:center">
+          <select id="v2IdiomDictMode" data-no-autosave="1" style="min-width:210px" aria-label="自定义词典生效方式">
+            <option value="merge">合并叠加（同词优先自定义）</option>
+            <option value="replace">仅用自定义词典替换内置</option>
+          </select>
+          <input type="file" id="v2IdiomDictFileInput" data-no-autosave="1" accept=".json,application/json" hidden>
+          <button type="button" class="small" id="v2IdiomDictUploadBtn">上传自定义数据源 (.json)</button>
+          <button type="button" class="small is-subtle-danger" id="v2IdiomDictResetBtn" hidden>恢复仅用内置词典</button>
+        </div>
+        <div class="meta" style="margin-top:6px">支持 <code>chinese-xinhua</code> 数组（<code>[{ word, pinyin, explanation, derivation, example }]</code>）或 <code>{ "成语": [...] }</code> 映射 JSON（≤24MB，存放在用户数据目录，升级不丢）。</div>
+      </div>
+
+      <div class="row u-row-wrap-mt">
+        <button type="button" class="small" id="v2IdiomSaveBtn" hidden>保存成语解析设置</button>
+        <input class="u-flex-1-min220" type="text" id="v2IdiomTestInput" placeholder="输入成语或测试文案（如：/成语 自作多情 或 画蛇添足是什么意思）">
+        <button type="button" class="small" id="v2IdiomTestBtn">试测解析</button>
+        <button type="button" class="small" id="v2IdiomRefreshBtn">刷新记录</button>
+        <button type="button" class="small is-subtle-danger" id="v2IdiomClearBtn">清空记录</button>
+        <span class="meta" id="v2IdiomMsg" role="status">自动保存 · 热生效</span>
+      </div>
+      <pre id="v2IdiomTestPreview" class="meta" style="margin-top:8px;white-space:pre-wrap;padding:10px 12px;border-radius:10px;background:rgba(128,128,128,0.08)" hidden></pre>
+
+      <details class="u-mt-10">
+        <summary class="u-summary-title"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h11a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M8.5 9h7M8.5 13h7M8.5 17h4.5"/></svg>近期成语解析记录</summary>
+        <div id="v2IdiomRecordsList" class="tool-log-table" style="margin-top:8px;max-height:240px;overflow:auto">
+          <span class="meta">暂无解析记录。</span>
         </div>
       </details>
     </section>

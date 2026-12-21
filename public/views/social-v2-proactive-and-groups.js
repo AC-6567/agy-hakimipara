@@ -902,6 +902,7 @@ function setV2MainTab(targetTab, { animate = true } = {}) {
   const trpgSec = document.getElementById('section-v2-trpg');
   const tabletopSec = document.getElementById('section-v2-tabletop');
   const qzoneSec = document.getElementById('section-v2-qzone');
+  const idiomSec = document.getElementById('section-v2-idiom');
   const prevPanels = [];
   document.querySelectorAll('#section-social-v2 [data-v2-panel]').forEach((p) => {
     if (!p.hidden) prevPanels.push(p);
@@ -910,6 +911,7 @@ function setV2MainTab(targetTab, { animate = true } = {}) {
   if (trpgSec && !trpgSec.hidden) prevPanels.push(trpgSec);
   if (tabletopSec && !tabletopSec.hidden) prevPanels.push(tabletopSec);
   if (qzoneSec && !qzoneSec.hidden) prevPanels.push(qzoneSec);
+  if (idiomSec && !idiomSec.hidden) prevPanels.push(idiomSec);
 
   let shownPanel = null;
   const showAddons = onV2Page && nextTab === 'addons';
@@ -947,6 +949,7 @@ function setV2MainTab(targetTab, { animate = true } = {}) {
     if (trpgSec) trpgSec.hidden = !(showAddons && activeAddon === 'section-v2-trpg');
     if (tabletopSec) tabletopSec.hidden = !(showAddons && activeAddon === 'section-v2-tabletop');
     if (qzoneSec) qzoneSec.hidden = !(showAddons && activeAddon === 'section-v2-qzone');
+    if (idiomSec) idiomSec.hidden = !(showAddons && activeAddon === 'section-v2-idiom');
     if (nextTab === 'features') {
       const hubBody = document.getElementById('v2HubBody');
       const hasExistingCards = Boolean(hubBody && hubBody.children && hubBody.children.length > 0);
@@ -967,7 +970,7 @@ function setV2MainTab(targetTab, { animate = true } = {}) {
   if (shouldAnim) {
     window.transitionSubTabPanels({
       prevEls: prevPanels,
-      nextEls: () => (showAddons ? [factSec, qzoneSec, trpgSec, tabletopSec].filter(Boolean) : [shownPanel].filter(Boolean)),
+      nextEls: () => (showAddons ? [factSec, qzoneSec, trpgSec, tabletopSec, idiomSec].filter(Boolean) : [shownPanel].filter(Boolean)),
       dir: motion.dir,
       span: motion.span,
       hostCard: null,
@@ -1763,7 +1766,7 @@ window.revealSectionInSubTabs = function (page, sectionOrTargetId) {
     return;
   }
   if (page === 'social-v2') {
-    if (sectionOrTargetId === 'section-v2-factcheck' || sectionOrTargetId === 'section-v2-trpg' || sectionOrTargetId === 'section-v2-tabletop' || sectionOrTargetId === 'section-v2-qzone') {
+    if (sectionOrTargetId === 'section-v2-factcheck' || sectionOrTargetId === 'section-v2-trpg' || sectionOrTargetId === 'section-v2-tabletop' || sectionOrTargetId === 'section-v2-qzone' || sectionOrTargetId === 'section-v2-idiom') {
       currentV2AddonTab = sectionOrTargetId;
       setV2MainTab('addons', { animate: false });
     }
@@ -1787,7 +1790,7 @@ window.setV2MainTab = setV2MainTab;
 
 var currentV2AddonTab = currentV2AddonTab || 'section-v2-factcheck';
 function setV2AddonTab(targetId, { animate = true } = {}) {
-  const valid = ['section-v2-factcheck', 'section-v2-qzone', 'section-v2-trpg', 'section-v2-tabletop'];
+  const valid = ['section-v2-factcheck', 'section-v2-qzone', 'section-v2-trpg', 'section-v2-tabletop', 'section-v2-idiom'];
   const next = valid.includes(targetId) ? targetId : 'section-v2-factcheck';
   currentV2AddonTab = next;
   const bar = document.getElementById('v2AddonsSubTabs');

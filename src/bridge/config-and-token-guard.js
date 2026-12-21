@@ -52,6 +52,7 @@ import { normalizeUpdaterConfig } from '../self-updater.js';
 import { normalizeTrpgConfig } from '../trpg-dice.js';
 import { normalizeTabletopConfig } from '../tabletop-games.js';
 import { normalizeFactCheckConfig } from '../fact-check.js';
+import { normalizeIdiomAnalyzerConfig } from '../idiom-analyzer.js';
 import { normalizeSemanticAuxConfig } from '../semantic-backend.js';
 import { normalizeDesktopPetConfig } from '../desktop-pet.js';
 import { cleanWechatAccountRef, normalizeIdentityLinks } from '../identity-links.js';
@@ -652,6 +653,7 @@ export function createConfigAndTokenGuard({
     cfg.socialV2.trpg = normalizeTrpgConfig(cfg.socialV2?.trpg ?? {});
     cfg.socialV2.tabletop = normalizeTabletopConfig(cfg.socialV2?.tabletop ?? {});
     cfg.socialV2.factCheck = normalizeFactCheckConfig(cfg.socialV2?.factCheck ?? {});
+    cfg.socialV2.idiomAnalyzer = normalizeIdiomAnalyzerConfig(cfg.socialV2?.idiomAnalyzer ?? {});
     cfg.socialV2.smartChime = normalizeSmartChimeConfig(cfg.socialV2?.smartChime ?? DEFAULT_SMART_CHIME_CONFIG);
     const isPlainCfgObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
     const rawFileV2 = isPlainCfgObj(file.socialV2) ? file.socialV2 : null;

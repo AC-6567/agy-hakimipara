@@ -67,6 +67,7 @@ import {
 } from './tts-engine.js';
 import { createTrpgStore } from './trpg-dice.js';
 import { createFactCheckStore } from './fact-check.js';
+import { createIdiomHistoryStore, initCustomIdiomDict } from './idiom-analyzer.js';
 import { createReminderStore } from './reminders.js';
 import { createBridgeRouter } from './routes/index.js';
 import { attachOneBotEventDispatch } from './events/onebot-dispatch.js';
@@ -604,11 +605,14 @@ async function main() {
   const groupWelcomeTracker = createGroupWelcomeTracker();
   const trpgStore = createTrpgStore(STATE_DIR);
   const factCheckStore = createFactCheckStore(STATE_DIR);
+  const idiomHistoryStore = createIdiomHistoryStore(path.join(STATE_DIR, 'idiom-analyzer.json'));
+  initCustomIdiomDict(path.join(STATE_DIR, 'idiom-custom-dict.json'));
   const reminderStore = createReminderStore({ filePath: path.join(STATE_DIR, 'reminders.json'), log });
 
   const factCheckAutoCooldown = new Map();
   const pendingFactCheckPrevCooldown = new Map();
   const pendingFactCheckByKey = new Map();
+  const pendingIdiomByKey = new Map();
   function rollbackFactCheckAutoCooldown(key, reason) {
     if (String(reason ?? '').split(':')[0] !== 'fact_check_auto') return;
     if (!pendingFactCheckPrevCooldown.has(key)) return;
@@ -635,7 +639,7 @@ async function main() {
       { store: pendingWakeLeaseTimers, isTimerMap: true },
       { store: activeWaits, isWaitMap: true },
       { store: sessionTransportMap, isTransport: true },
-      factCheckAutoCooldown, pendingFactCheckPrevCooldown, pendingFactCheckByKey,
+      factCheckAutoCooldown, pendingFactCheckPrevCooldown, pendingFactCheckByKey, pendingIdiomByKey,
       social.states, social.recentMessages, social.pendingSummaries, social.silentContext,
     ],
     byKeySets: [pendingWakeKeys, hostLookupUsedKeys, wakeConfigUpdatedKeys, markReadCalledKeys],
@@ -648,6 +652,7 @@ async function main() {
       { name: 'factCheckAutoCooldown', store: factCheckAutoCooldown, maxEntries: 2000 },
       { name: 'pendingFactCheckPrevCooldown', store: pendingFactCheckPrevCooldown, maxEntries: 1000 },
       { name: 'pendingFactCheckByKey', store: pendingFactCheckByKey, maxEntries: 1000 },
+      { name: 'pendingIdiomByKey', store: pendingIdiomByKey, maxEntries: 1000 },
       { name: 'slangExtractionCooldowns', store: slangExtractionCooldowns, maxEntries: 2000 },
       { name: 'slangSubmitTimes', store: slangSubmitTimes, maxEntries: 2000 },
       { name: 'wakeConfigMissCount', store: wakeConfigMissCount, maxEntries: 2000 },
@@ -1317,7 +1322,7 @@ async function main() {
     STATE_DIR, TURN_BUSY_LEASE_MS, MAX_SEEN_MESSAGE_IDS, cfg, socialV2, sqliteMemory, runtimeDb, observeIncomingSlangReactionV2,
     sharedMemory, refImageStore, companionState, agyDailySchedule, groupStyleManager,
     ncmTogether, semanticAux, extensionManager, ownerProactiveScheduler, seenMessageIds,
-    selfRefShownSessions, activeTurnReadOnlyLeases, hostLookupUsedKeys, activeWaits, ACTIVE_WAIT_LEASE_MS, pendingFactCheckByKey, sessionRegistry,
+    selfRefShownSessions, activeTurnReadOnlyLeases, hostLookupUsedKeys, activeWaits, ACTIVE_WAIT_LEASE_MS, pendingFactCheckByKey, pendingIdiomByKey, sessionRegistry,
     pendingNcmEventByKey, pendingWakeKeys, wakeConfigUpdatedKeys, markReadCalledKeys,
     wakeConfigMissCount, messageMediaStore, promptQueues, v2TurnStartAt, collectors,
     turnLeaseNoted,
@@ -1483,7 +1488,7 @@ async function main() {
         getClosedAgentPreset: () => closedAgentPreset, setClosedAgentPreset: (v) => { closedAgentPreset = v; }, getSessionEpoch: () => sessionEpoch, setSessionEpoch: (v) => { sessionEpoch = v; }, getModelSelectionEpoch: () => modelSelectionEpoch, setModelSelectionEpoch: (v) => { modelSelectionEpoch = v; }, getRoleInjectMaxChars: () => roleInjectMaxChars, setRoleInjectMaxChars: (v) => { roleInjectMaxChars = v; }, getSelfDisplayName: () => selfDisplayName, setSelfDisplayName: (v) => { selfDisplayName = v; }, getSelfNickname: () => selfNickname, setSelfNickname: (v) => { selfNickname = v; }, getSelfUserId: () => selfUserId, setSelfUserId: (v) => { selfUserId = v; },
         getStickerEntries: () => stickerEntries, setStickerEntries: (v) => { stickerEntries = Array.isArray(v) ? v : []; }, getStickerStoreWritable: () => stickerStoreWritable, setStickerStoreWritable: (v) => { stickerStoreWritable = v; }, getStickerSyncedAt, setStickerSyncedAt, getSlangEntries: () => slangEntries, setSlangEntries: (v) => { slangEntries = v; }, getSlangStoreWritable: () => slangStoreWritable, setSlangStoreWritable: (v) => { slangStoreWritable = v; }, getInitialPromptsWritable, setInitialPromptsWritable, getPending: () => pending, setPending: (v) => { pending = v; }, setConsoleServerRef: (s) => { consoleServerRef = s; },
         social, socialV2, biliRuntime, activeWaits, sessionTransportMap, qqEntityIds, wechatEntityIds, collectors, feedbackTimes, forwardMediaRefs, initialPrompts, markReadCalledKeys, memContactsCache, messageMediaStore, modelAppliedSessions, pendingCarryoverReasons, pendingSendToolCalls, pendingWakeKeys, activeTurnReadOnlyLeases, queued, queuedHintAt, reverse, seenForwardIds, sendToolSucceededSessions, sessionModels, sessionPromises, slangExtractionCooldowns, slangResearchingIds, slangSubmitTimes, slangWindows, toolCallNames, turnLeaseNoted, v2TurnStartAt, wakeConfigMissCount, wakeConfigUpdatedKeys, selfRefShownSessions,
-        ownerContext, botPermissions, silenceJudge, sqliteMemory, semanticAux, sharedMemory, genericAdapter, whaleWechatAdapter, biliClient, BiliAuthError, companionState, agyDailySchedule, groupStyleManager, douyinCdp, douyinWatch, qzoneClient, runAutonomousQzonePost, syncQzoneAutoScheduler, tokenLedger, runtimeDb, slowWorkerPool, elasticRollover, promptAudit, runtimeMetrics, onebotLauncher, priceTable, extensionManager, extensionMarket, refImageStore, trpgStore, factCheckStore, reminderStore, musicClient, ncmTogether, autoHealWatchdog,
+        ownerContext, botPermissions, silenceJudge, sqliteMemory, semanticAux, sharedMemory, genericAdapter, whaleWechatAdapter, biliClient, BiliAuthError, companionState, agyDailySchedule, groupStyleManager, douyinCdp, douyinWatch, qzoneClient, runAutonomousQzonePost, syncQzoneAutoScheduler, tokenLedger, runtimeDb, slowWorkerPool, elasticRollover, promptAudit, runtimeMetrics, onebotLauncher, priceTable, extensionManager, extensionMarket, refImageStore, trpgStore, factCheckStore, idiomHistoryStore, reminderStore, musicClient, ncmTogether, autoHealWatchdog,
         drainSlowRuntimeQueue, readConfigObject, atomicWriteJson, atomicWriteText, readJsonSafe, normalizeSemanticAuxConfig, maskSemanticAuxConfig, runSleepWithSemantic, embedSingleFactQuietly, currentEmbeddingModelLabel, getMemContactsCached, getContactsCacheControls, setContactsCachePaused, dismissFriendProfile, undismissFriendProfile, sanitizeDisplayName, normalizeSharedMemoryConfig, normalizeGenericChannelConfig, getAllowedBiliMids, isOwnerBiliSessionKey, isOwnerQqSessionKey, isOwnerWechatSessionKey, isOwnerChatSessionKey, isOwnerPrivateSessionKey, isOwnerUser, resolveOwnerWechatUid, getResolvedIdentityLinks, resolveLinkedPeer, sendToQQ, canonicalV2Key,
         normalizeBiliConfig, parseRoamShareTargets, normalizeCompanionConfig, normalizeGroupStyleConfig, getGroupRecentMessagesForStyle, getBiliShareCandidates, isSessionAllowedInCurrentMode, normalizeDouyinConfig, scheduleBiliWatch, triggerBiliRoamShare, resolveBiliStickerFilePath, rememberProtectedCredential, hasKnownTokenFragment, redactSensitiveText, redactKnownTokensOnly, onebotHealthSnapshot, wechatHealthSnapshot, isAgyEngineReady, getLocalVersionInfo, getInstalledPluginDir, checkPluginUpdate, performOnlineUpdate, discoverClientLanguageServer, callClientLsRpc,
         saveState, saveSocialV2State, syncStickerLibrary, scanLocalStickerEntries, saveStickerStoreSafe, readStickerImageBuffer, getSelfAvatarThumbForSession, releaseLock, spawnDetached, appendActivity, readActivityTail, log, acknowledgeMessagesV2, agyEffortOptions, allowSlangSubmit, allowed, appendFeedbackEntry, appendMemoryV2, applyContactsSnapshot, applyRoleInjectLimit, applyStickerNoteV2, assertGroupMember, backupPresetFile, invalidateRolePresetCache, resolveWechatLauncherConfig, normalizeWechatConfig, isWechatKey, getBotForKey, resolveSessionPlatform, parsePlatformKey, makePlatformKey, contactCompositeKey, isGroupSessionKey, isPrivateSessionKey,
@@ -1580,8 +1585,8 @@ async function main() {
     getSocial: () => social,
     getSocialV2: () => socialV2,
     bumpSessionEpoch: () => { sessionEpoch += 1; },
-    agyDailySchedule, ncmTogether, extensionManager, sqliteMemory, remoteTaskRunner, joinRequestManager, trpgStore, repeatChain, factCheckStore,
-    factCheckAutoCooldown, pendingFactCheckPrevCooldown, pendingFactCheckByKey, silenceJudge,
+    agyDailySchedule, ncmTogether, extensionManager, sqliteMemory, remoteTaskRunner, joinRequestManager, trpgStore, repeatChain, factCheckStore, idiomHistoryStore,
+    factCheckAutoCooldown, pendingFactCheckPrevCooldown, pendingFactCheckByKey, pendingIdiomByKey, silenceJudge,
     semanticAux, convKey, matchesPlatformScopedList, modeAllowed, allowed, ignoredSender,
     isSessionAllowedInCurrentMode, resolveGroupMemberName, resolveReplyInfo, segmentsToText,
     extractMediaFromSegments, isQuoteTargetSelf, transcribeIncomingVoiceSegments,
@@ -1602,6 +1607,8 @@ async function main() {
     warmIncomingMediaForWake,
     isOwnerUser,
     handleAdminModelCommand,
+    readConfigObject,
+    atomicWriteJson,
     isPokeBlockedByOverride: (a, b) => resolveSessionWakeOverrideV2(b || a)?.preset === 'at_only',
     ownerContext,
     appendActivity, log,

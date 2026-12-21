@@ -11,6 +11,18 @@ import {
   detectFactCheckTrigger,
   isDebunkVerdict,
 } from '../fact-check.js';
+import {
+  buildIdiomLlmDirective,
+  detectIdiomTrigger,
+  formatIdiomHelpText,
+  formatIdiomNotFoundReply,
+  formatLocalIdiomReply,
+  lookupIdiomLocal,
+  normalizeIdiomAnalyzerConfig,
+  parseIdiomAdminCommand,
+  resolveIdiomEntry,
+  stripLeadingAtMentions,
+} from '../idiom-analyzer.js';
 import { extractForwardIds } from '../forward.js';
 import {
   parseIncomingMessageSegments,
@@ -99,9 +111,11 @@ export function createIncomingCommandAndChatHandler({
   trpgStore,
   repeatChain,
   factCheckStore,
+  idiomHistoryStore,
   factCheckAutoCooldown,
   pendingFactCheckPrevCooldown,
   pendingFactCheckByKey,
+  pendingIdiomByKey,
   silenceJudge,
   semanticAux,
   convKey,
@@ -167,6 +181,8 @@ export function createIncomingCommandAndChatHandler({
   getSocialV2State,
   scheduleWakeV2,
   warmIncomingMediaForWake = null,
+  readConfigObject = null,
+  atomicWriteJson = null,
   isPokeBlockedByOverride,
   ownerContext = null,
   appendActivity,
@@ -999,7 +1015,79 @@ export function createIncomingCommandAndChatHandler({
       await sendToQQ(key, reply || '成长模块暂不可用。');
       return;
     }
-    if (extensionManager) {
+    const idiomCfgEarly = normalizeIdiomAnalyzerConfig(cfg.socialV2?.idiomAnalyzer ?? {});
+    if (idiomCfgEarly.enabled) {
+      const idiomAdmin = parseIdiomAdminCommand({
+        plainContent,
+        rawMessage: event.message,
+        selfId: event?.self_id ?? getSelfUserId(),
+      });
+      if (idiomAdmin) {
+        if (!isOwner) {
+          await sendToQQ(key, '仅主人/管理员可管理成语解析大模型白名单。');
+          return;
+        }
+        if (idiomAdmin.action === 'list') {
+          const list = idiomCfgEarly.llmWhitelist;
+          await sendToQQ(key, [
+            '📖 成语解析大模型白名单',
+            `• 主人默认走大模型：${idiomCfgEarly.ownerAlwaysLlm ? '开启' : '关闭'}`,
+            `• 白名单 QQ（${list.length}）：${list.length ? list.join('、') : '空'}`,
+            '• 用法：/成语加白 @某人 或 QQ号；/成语移白 @某人 或 QQ号',
+          ].join('\n'));
+          return;
+        }
+        if (!idiomAdmin.qqIds.length) {
+          await sendToQQ(key, `用法：/成语${idiomAdmin.action === 'add' ? '加白' : '移白'} @某人 或 QQ号（支持同时 @ 多人）`);
+          return;
+        }
+        const curList = [...idiomCfgEarly.llmWhitelist];
+        const curSet = new Set(curList);
+        const changed = [];
+        let nextList;
+        if (idiomAdmin.action === 'add') {
+          for (const uid of idiomAdmin.qqIds) {
+            if (!curSet.has(uid)) {
+              curSet.add(uid);
+              curList.push(uid);
+              changed.push(uid);
+            }
+          }
+          nextList = curList;
+        } else {
+          const removeSet = new Set(idiomAdmin.qqIds);
+          for (const uid of idiomAdmin.qqIds) {
+            if (curSet.has(uid)) changed.push(uid);
+          }
+          nextList = curList.filter((uid) => !removeSet.has(uid));
+        }
+        const nextIdiomCfg = normalizeIdiomAnalyzerConfig({ ...idiomCfgEarly, llmWhitelist: nextList }, idiomCfgEarly);
+        try {
+          if (typeof readConfigObject === 'function' && typeof atomicWriteJson === 'function') {
+            const configFile = path.join(ROOT, 'config.json');
+            const diskCfg = readConfigObject(configFile);
+            diskCfg.socialV2 = diskCfg.socialV2 && typeof diskCfg.socialV2 === 'object' ? diskCfg.socialV2 : {};
+            diskCfg.socialV2.idiomAnalyzer = nextIdiomCfg;
+            atomicWriteJson(configFile, diskCfg);
+          }
+          cfg.socialV2 = cfg.socialV2 && typeof cfg.socialV2 === 'object' ? cfg.socialV2 : {};
+          cfg.socialV2.idiomAnalyzer = nextIdiomCfg;
+          const actLabel = idiomAdmin.action === 'add' ? '加入' : '移出';
+          const summary = changed.length
+            ? `✅ 已${actLabel}成语解析大模型白名单（已同步控制台配置）：${changed.join('、')}\n当前共 ${nextList.length} 人。`
+            : `ℹ️ 无需变更（目标 QQ ${idiomAdmin.action === 'add' ? '已在' : '不在'}白名单中）。当前共 ${nextList.length} 人。`;
+          await sendToQQ(key, summary);
+        } catch (err) {
+          await sendToQQ(key, `保存成语白名单失败：${err?.message || err}`);
+        }
+        return;
+      }
+    }
+    const strippedIdiomText = stripLeadingAtMentions(plainContent);
+    const isBuiltinIdiomSlash = idiomCfgEarly.enabled
+      && /^\/(?:成语|idiom)(?:\s|$|[\u4e00-\u9fff])/iu.test(strippedIdiomText)
+      && !/^\/成语(?:加白|移白|白名单)(?:\s|$)/u.test(strippedIdiomText);
+    if (extensionManager && !isBuiltinIdiomSlash) {
       const extCtx = { sessionKey: key, kind, id, userId: event.user_id, isOwner, text: plainContent, rawText: textContent };
       if (plainContent.startsWith('/')) {
         const cmdRes = await extensionManager.runCommand(plainContent, extCtx);
@@ -1019,7 +1107,7 @@ export function createIncomingCommandAndChatHandler({
         return;
       }
     }
-    if (plainContent.startsWith('/') && !isOwner) {
+    if (plainContent.startsWith('/') && !isOwner && !isBuiltinIdiomSlash) {
       log(`忽略非管理员斜杠命令 ${key}`);
       return;
     }
@@ -1286,6 +1374,105 @@ export function createIncomingCommandAndChatHandler({
       const replySegIds = Array.isArray(event?.message)
         ? [...new Set(event.message.filter((s) => s?.type === 'reply' && s?.data?.id != null).map((s) => String(s.data.id).trim()).filter(Boolean))]
         : [];
+      const findLocalMsgByMessageIdEarly = (msgId) => {
+        if (!msgId) return null;
+        for (const pool of [st.recentMessages, st.unread]) {
+          if (!Array.isArray(pool)) continue;
+          const hit = pool.findLast((m) => m && !m.recalled && String(m.messageId ?? '') === String(msgId));
+          if (hit) return hit;
+        }
+        return null;
+      };
+      const idiomCfg = normalizeIdiomAnalyzerConfig(cfg.socialV2?.idiomAnalyzer ?? {});
+      if (idiomCfg.enabled) {
+        const earlyQuotedMsg = replySegIds.length > 0 ? findLocalMsgByMessageIdEarly(replySegIds[0]) : null;
+        const idiomQuotedText = String(quotedMetaList[0]?.text || earlyQuotedMsg?.plain || earlyQuotedMsg?.text || '').trim();
+        const idiomTrigger = detectIdiomTrigger({
+          plainContent,
+          textContent,
+          quotedText: idiomQuotedText,
+          config: idiomCfg,
+          sessionKey: key,
+          isOwner,
+          userId: event.user_id,
+          atOnly: isAtOnlyGroup,
+          explicitAtBot: explicitAtSelfForRepeat,
+        });
+        if (idiomTrigger.triggered) {
+          if (!idiomTrigger.word && idiomTrigger.mode === 'slash') {
+            const idiomSnapSeq = readThroughSeqV2(st);
+            const helpText = formatIdiomHelpText(idiomCfg);
+            let sentOk = false;
+            try { sentOk = Boolean(await sendToQQ(key, helpText, { ai: false })); } catch { sentOk = false; }
+            if (sentOk && lastSendSucceeded(key)) {
+              recordSentMessagesV2(key, [helpText]);
+              acknowledgeMessagesV2(st, idiomSnapSeq);
+              saveSocialV2State({ key });
+            }
+            return;
+          }
+          if (idiomTrigger.word) {
+            if (!idiomTrigger.useLlm) {
+              const entry = await resolveIdiomEntry(idiomTrigger.word, { enableOnline: idiomCfg.enableOnlineLookup !== false });
+              const idiomSnapSeq = readThroughSeqV2(st);
+              const replyText = entry
+                ? formatLocalIdiomReply(entry, { showDerivation: idiomCfg.showDerivation, prefix: idiomCfg.replyPrefix })
+                : formatIdiomNotFoundReply(idiomTrigger.word, { prefix: idiomCfg.replyPrefix });
+              let sentOk = false;
+              const idiomForwardMode = idiomCfg.packAsForward ? 'force' : 'never';
+              try { sentOk = Boolean(await sendToQQ(key, replyText, { ai: false, forwardMode: idiomForwardMode })); } catch { sentOk = false; }
+              if (sentOk && lastSendSucceeded(key)) {
+                recordSentMessagesV2(key, [replyText]);
+                acknowledgeMessagesV2(st, idiomSnapSeq);
+                saveSocialV2State({ key });
+                idiomHistoryStore?.addRecord({
+                  word: idiomTrigger.word,
+                  sessionKey: key,
+                  userId: event.user_id,
+                  sender,
+                  mode: 'local',
+                  triggerMode: idiomTrigger.mode,
+                  source: entry?.source || 'not_found',
+                  preview: replyText.slice(0, 260),
+                });
+                appendActivity(`${key} [idiom_analyze] 0-Token 秒回「${idiomTrigger.word}」（${entry?.source || 'not_found'}）`);
+              }
+              return;
+            }
+            // 大模型分支仅需本地拼音/释义/出处参考，跳过 zdic 在线抓取避免白等 2.3s
+            const entry = lookupIdiomLocal(idiomTrigger.word);
+            const directive = buildIdiomLlmDirective({
+              word: idiomTrigger.word,
+              entry,
+              config: idiomCfg,
+              sender,
+            });
+            pendingIdiomByKey?.set(key, {
+              word: idiomTrigger.word,
+              entry,
+              directive,
+              mode: idiomTrigger.mode,
+              sender,
+              at: Date.now(),
+            });
+            idiomHistoryStore?.addRecord({
+              word: idiomTrigger.word,
+              sessionKey: key,
+              userId: event.user_id,
+              sender,
+              mode: 'llm',
+              triggerMode: idiomTrigger.mode,
+              source: entry?.source || 'web_search',
+              preview: `已直唤大模型润色（参考来源：${entry?.source || '待联网核实'}）`,
+            });
+            st.bootstrapSent = true;
+            saveSocialV2State({ key });
+            scheduleWakeV2(key, 'idiom_analyze');
+            appendActivity(`${key} [idiom_analyze] 触发大模型成语解析「${idiomTrigger.word}」（${idiomTrigger.mode}）`);
+            return;
+          }
+        }
+      }
       const extractStableMediaKeys = (items) => (Array.isArray(items)
         ? [...new Set(items.map((m) => {
           const rawFile = String(m?.file || m?.fileId || '').trim();

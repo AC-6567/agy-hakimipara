@@ -47,6 +47,7 @@ const WAKE_PRIORITY_TABLE = Object.freeze({
   reminder: 110,
   private: 100,
   fact_check: 95,
+  idiom_analyze: 95,
   trpg_crit: 95,
   tabletop_host: 95,
   atMention: 90,
@@ -83,7 +84,7 @@ export function wakePriorityV2(reason) {
 }
 
 export function isDirectedWakeReason(reason) {
-  return ['private', 'atMention', 'nameMention', 'poke', 'fact_check', 'fact_check_auto', 'trpg_crit', 'tabletop_host'].includes(
+  return ['private', 'atMention', 'nameMention', 'poke', 'fact_check', 'fact_check_auto', 'idiom_analyze', 'trpg_crit', 'tabletop_host'].includes(
     String(reason ?? '').split(':')[0],
   );
 }
@@ -796,6 +797,7 @@ export function createWakeSchedulerRuntime({
     reminder: 110,
     private: 100,
     fact_check: 95,
+    idiom_analyze: 95,
     trpg_crit: 95,
     tabletop_host: 95,
     atMention: 90,
@@ -825,7 +827,7 @@ export function createWakeSchedulerRuntime({
   }
 
   function isDirectedWakeReason(reason) {
-    return ['private', 'atMention', 'nameMention', 'poke', 'fact_check', 'fact_check_auto', 'trpg_crit', 'tabletop_host'].includes(
+    return ['private', 'atMention', 'nameMention', 'poke', 'fact_check', 'fact_check_auto', 'idiom_analyze', 'trpg_crit', 'tabletop_host'].includes(
       String(reason ?? '').split(':')[0],
     );
   }
@@ -1030,7 +1032,7 @@ export function createWakeSchedulerRuntime({
       ? isPrivateSessionKey(key)
       : /^(?:(?:qq|wechat):)?private:/i.test(String(key ?? ''));
     const isDirectWake = isPrivWake
-      || /^(?:atMention|nameMention|poke|bootstrap|admin|direct|fact_check)/i.test(String(reason || ''));
+      || /^(?:atMention|nameMention|poke|bootstrap|admin|direct|fact_check|idiom_analyze)/i.test(String(reason || ''));
     const normalBatchMs = boundedTimerDelay(Number(st.wakeConfig?.batchWindowMs) || 2800, 2800, 1000, 3600000);
     const directBatchMs = boundedTimerDelay(
       Number(st.wakeConfig?.directBatchWindowMs ?? cfg.socialV2?.wake?.directBatchWindowMs) || 500,
@@ -1075,7 +1077,7 @@ export function createWakeSchedulerRuntime({
       if (useMerge && !isDirectWake && unrelatedGroupReply(st, latest)
         && wakePriorityV2(reason) <= wakePriorityV2(cur)) return;
       if (directSender) st.pendingDirectSender = directSender;
-      const curWasDirect = isPrivWake || /^(?:atMention|nameMention|poke|bootstrap|admin|direct|fact_check)/i.test(String(cur || ''));
+      const curWasDirect = isPrivWake || /^(?:atMention|nameMention|poke|bootstrap|admin|direct|fact_check|idiom_analyze)/i.test(String(cur || ''));
       const normalTargetMs = isDirectWake ? Math.min(normalBatchMs, directBatchMs) : normalBatchMs;
       const plan = resolveExistingWakeUpdate({
         curReason: cur,

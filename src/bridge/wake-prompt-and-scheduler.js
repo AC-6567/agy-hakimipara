@@ -102,6 +102,7 @@ export function createWakePromptAndScheduler(deps) {
     activeWaits = null,
     ACTIVE_WAIT_LEASE_MS = 900_000,
     pendingFactCheckByKey,
+    pendingIdiomByKey,
     pendingNcmEventByKey,
     pendingWakeKeys,
     wakeConfigUpdatedKeys,
@@ -1067,6 +1068,17 @@ export function createWakePromptAndScheduler(deps) {
         hasMedia: recentHasMedia,
       });
       resultPrompt = `${effBase}【唤醒 · 基米求真任务】${key}\n原因：${reason}\n${directiveText}`;
+    } else if (reason === 'idiom_analyze') {
+      const pendingIdiom = pendingIdiomByKey?.get(key);
+      if (pendingIdiom) pendingIdiomByKey.delete(key);
+      const isFresh = pendingIdiom && (Date.now() - (pendingIdiom.at || 0) <= 120_000);
+      const directiveText = isFresh
+        ? pendingIdiom.directive
+        : '请查看未读消息里的成语查询请求，核实准确拼音、含义与一条现代样句后，按纯文本「📖 成语（拼音） / 【释义】 / 【样句】」格式简洁回复。';
+      const finishTip = fastTagEnabled
+        ? '完成后请直接单轮输出 <cat-reply seq="快照readThroughSeq">回复内容</cat-reply>（若需先联网核实，调用 web_search 后再回复；已调 qq_send_message 收尾则仅输出单个句号「。」）。'
+        : '请调用 qq_send_message 带上 throughSeq 回复并完成收尾，结束后仅输出单个句号「。」。';
+      resultPrompt = `${effBase}【唤醒 · 成语解析任务】${key}\n原因：idiom_analyze\n${directiveText}\n${finishTip}`;
     } else if (/^(?:ncmSoloOpen|ncm_solo_open)\b/i.test(reason)) {
       const ev = pendingNcmEventByKey.get(key) || null;
       pendingNcmEventByKey.delete(key);
@@ -1098,7 +1110,8 @@ export function createWakePromptAndScheduler(deps) {
       && reason !== 'poke'
       && reason !== 'group_increase'
       && reason !== 'fact_check'
-      && reason !== 'fact_check_auto';
+      && reason !== 'fact_check_auto'
+      && reason !== 'idiom_analyze';
     if (isOrdinaryChatWake) {
       let speakerAffection = 20;
       if (!providerActive && lastIncomingMsg && cfg.socialV2?.memoryV2?.enabled !== false && typeof sqliteMemory?.getMemberAffinity === 'function') {
