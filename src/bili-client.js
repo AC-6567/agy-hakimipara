@@ -18,6 +18,7 @@ import path from 'node:path';
 import { renderQrDataUrl } from './bili-qr.js';
 import { resolveDataDir } from './runtime-paths.js';
 import { probeFfmpegExecutable } from './voice-core.js';
+import { prepareNativeVideoFile } from './native-media.js';
 
 export class BiliAuthError extends Error {
   constructor(message) {
@@ -1202,45 +1203,99 @@ export function createBiliClient({
     return { buffer: Buffer.concat(chunks), contentType };
   }
 
+  async function fetchSampledVideoBuffer({
+    bvid,
+    cid,
+    cred,
+    wbiImg,
+    referer,
+    maxBytes = 18 * 1024 * 1024,
+    qn = 16,
+    highQuality = 0,
+  }) {
+    const playQuery = signWbi(
+      { bvid, cid, qn, fnval: 1, fourk: 0, platform: 'html5', high_quality: highQuality },
+      wbiImg,
+      now(),
+    );
+    const playRes = await apiGetJson(`${API_ORIGIN}/x/player/wbi/playurl?${playQuery}`, { cred, referer });
+    const durlObj = playRes?.data?.durl?.[0] || null;
+    const rawCandidates = durlObj
+      ? [durlObj.url, ...(Array.isArray(durlObj.backup_url) ? durlObj.backup_url : [])]
+          .map((x) => String(x || '').trim())
+          .filter(Boolean)
+      : [];
+    // 优先选择主干云镜像节点（如 upos-*），将慢速易超时的省市 PCDN (*.mcdn.*) 排在后面作兜底
+    const streamUrls = [...new Set(rawCandidates)].sort((a, b) => {
+      const aMcdn = /\.mcdn\./i.test(a) ? 1 : 0;
+      const bMcdn = /\.mcdn\./i.test(b) ? 1 : 0;
+      return aMcdn - bMcdn;
+    });
+    if (playRes?.code !== 0 || streamUrls.length === 0) return Buffer.alloc(0);
+    for (const candidateUrl of streamUrls.slice(0, 3)) {
+      try {
+        const fetched = await fetchSafeBiliBytes(candidateUrl, {
+          referer,
+          maxBytes,
+          rangeBytes: maxBytes,
+        });
+        if (fetched.buffer.length > 16 * 1024) return fetched.buffer;
+      } catch {}
+    }
+    return Buffer.alloc(0);
+  }
+
   async function buildVideoVisual({ bvid, cid, durationSec, coverUrl, cred, wbiImg, referer, mode = 'grid' }) {
     const resolvedFfmpeg = resolveLiveFfmpeg();
+    let prefetchedMp4 = null;
+    if (mode === 'native' && bvid && cid && wbiImg) {
+      try {
+        prefetchedMp4 = await fetchSampledVideoBuffer({
+          bvid,
+          cid,
+          cred,
+          wbiImg,
+          referer,
+          maxBytes: 64 * 1024 * 1024,
+          qn: 64,
+          highQuality: 1,
+        });
+        if (prefetchedMp4.length > 16 * 1024) {
+          const cacheDir = path.join(getStateDir(), 'media-cache');
+          const prep = await prepareNativeVideoFile({
+            buffer: prefetchedMp4,
+            cacheDir,
+            maxSeconds: 180,
+            maxBytes: 24 * 1024 * 1024,
+            maxHeight: 720,
+            fps: 12,
+            ffmpegPath: resolvedFfmpeg,
+          });
+          if (prep.ok && prep.filePath) {
+            return {
+              mode: 'native',
+              filePath: prep.filePath,
+              mimeType: prep.mimeType,
+              bytes: prep.bytes,
+              transcoded: Boolean(prep.transcoded),
+              fromCache: Boolean(prep.fromCache),
+              note: prep.transcoded
+                ? `已落盘受控原生视频（≤180s / ≤720p / ${Math.round((prep.bytes || 0) / 1024)}KB），请调用 read_file 原生观看连续画面与音轨`
+                : `已落盘原视频（${Math.round((prep.bytes || 0) / 1024)}KB），请调用 read_file 原生观看连续画面与音轨`,
+            };
+          }
+        }
+      } catch {}
+      // 原生落盘失败时平滑降级为 3×3 九宫格或封面
+      mode = 'grid';
+    }
     if (mode === 'grid' && resolvedFfmpeg && bvid && cid && wbiImg) {
       let tmpDir = '';
       try {
-        const playQuery = signWbi(
-          { bvid, cid, qn: 16, fnval: 1, fourk: 0, platform: 'html5', high_quality: 0 },
-          wbiImg,
-          now(),
-        );
-        const playRes = await apiGetJson(`${API_ORIGIN}/x/player/wbi/playurl?${playQuery}`, { cred, referer });
-        const durlObj = playRes?.data?.durl?.[0] || null;
-        const rawCandidates = durlObj
-          ? [durlObj.url, ...(Array.isArray(durlObj.backup_url) ? durlObj.backup_url : [])]
-              .map((x) => String(x || '').trim())
-              .filter(Boolean)
-          : [];
-        // 优先选择主干云镜像节点（如 upos-*），将慢速易超时的省市 PCDN (*.mcdn.*) 排在后面作兜底
-        const streamUrls = [...new Set(rawCandidates)].sort((a, b) => {
-          const aMcdn = /\.mcdn\./i.test(a) ? 1 : 0;
-          const bMcdn = /\.mcdn\./i.test(b) ? 1 : 0;
-          return aMcdn - bMcdn;
-        });
-        if (playRes?.code === 0 && streamUrls.length > 0) {
-          let mp4Buf = Buffer.alloc(0);
-          for (const candidateUrl of streamUrls.slice(0, 3)) {
-            try {
-              const fetched = await fetchSafeBiliBytes(candidateUrl, {
-                referer,
-                maxBytes: 18 * 1024 * 1024,
-                rangeBytes: 18 * 1024 * 1024,
-              });
-              if (fetched.buffer.length > 16 * 1024) {
-                mp4Buf = fetched.buffer;
-                break;
-              }
-            } catch {}
-          }
-          if (mp4Buf.length > 16 * 1024) {
+        const mp4Buf = prefetchedMp4 && prefetchedMp4.length > 16 * 1024
+          ? prefetchedMp4
+          : await fetchSampledVideoBuffer({ bvid, cid, cred, wbiImg, referer });
+        if (mp4Buf.length > 16 * 1024) {
             tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-bili-grid-'));
             const inMp4 = path.join(tmpDir, 'sample.mp4');
             const outJpg = path.join(tmpDir, 'grid.jpg');
@@ -1270,7 +1325,6 @@ export function createBiliClient({
                 };
               }
             }
-          }
         }
       } catch {
         // 抽帧异常时平滑回退到封面图，不影响视频阅读主流程
@@ -1506,7 +1560,18 @@ export function createBiliClient({
     }
 
     const normVisual = String(visual || 'none').toLowerCase();
-    if (normVisual === 'grid' || (normVisual === 'auto' && !summary.subtitle)) {
+    if (normVisual === 'native') {
+      summary.visual = await buildVideoVisual({
+        bvid,
+        cid,
+        durationSec: summary.durationSec,
+        coverUrl,
+        cred,
+        wbiImg,
+        referer,
+        mode: 'native',
+      });
+    } else if (normVisual === 'grid' || (normVisual === 'auto' && !summary.subtitle)) {
       summary.visual = await buildVideoVisual({
         bvid,
         cid,

@@ -542,7 +542,7 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   qq_owner_proactive_control: '主人私聊专用：管理主动关怀与休眠。',
   bili_get_user_dynamics: '只读查询 B 站用户近期动态。',
   bili_read_dynamic_comments: '只读查询 B 站动态评论及楼中楼。',
-  bili_read_video: '解析 B 站视频（BV/av/bilibili.com/b23.tv/bili2233.cn）标题、UP主、字幕、热评与 3×3 九宫格画面或封面。',
+  bili_read_video: '解析 B 站视频（BV/av/bilibili.com/b23.tv/bili2233.cn）标题、UP主、字幕、热评与九宫格/封面；visual="native" 返回受控 mp4 filePath 供 read_file 原生看画面与听音轨。',
   bili_search_videos: '按关键词搜索 B 站视频列表。',
   music_listen: '解析歌曲，必要时用 read_file 读取返回的音频。',
   music_search: '搜索歌曲。',

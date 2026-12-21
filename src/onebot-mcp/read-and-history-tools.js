@@ -718,13 +718,13 @@ export function registerBiliAndDouyinMcpTools({
 
   server.tool(
     'bili_read_video',
-    '读取 B 站视频的标题、UP主、统计、简介、官方/AI 中文字幕时间轴、热门评论，以及 FFmpeg 3×3 九宫格画面雪碧图或高清封面（只读）。当群友或主人在聊天/私信中发来 BV 号、av 号或 bilibili.com / b23.tv / bili2233.cn 链接（含 QQ 哔哩哔哩小程序卡片）时调用。默认 visual="auto" 会在视频无字幕时自动抽取 3×3 九宫格画面雪碧图（仅耗 1 张图 Token 即可看清分镜与硬字幕），有字幕时附带封面；也可显式传 visual="grid" 强制看九宫格画面。',
+    '读取 B 站视频的标题、UP主、统计、简介、官方/AI 中文字幕时间轴、热门评论，以及画面（只读）。当群友或主人在聊天/私信中发来 BV 号、av 号或 bilibili.com / b23.tv / bili2233.cn 链接（含 QQ 哔哩哔哩小程序卡片）时调用。默认 visual="auto" 会在无字幕时抽取 3×3 九宫格雪碧图、有字幕时附封面；想原生多模态看连续画面并听音轨时传 visual="native"（复用受控缓存落盘为 mp4 返回 filePath，拿到后立即调 read_file(Path=filePath) 观看；失败自动降级为九宫格/封面）。',
     {
       target: z.string().optional().describe('视频 BV 号（如 BV1xx411c7mD）、av 号或完整的 bilibili.com / b23.tv / bili2233.cn 视频链接（也可使用别名 bvid 或 url）'),
       bvid: z.string().optional().describe('target 的别名：视频 BV 号（如 BV1xx411c7mD）'),
       url: z.string().optional().describe('target 的别名：完整 bilibili.com / b23.tv / bili2233.cn 视频链接'),
       page: z.number().int().min(1).max(200).optional().describe('可选：多 P 视频的分集页码（默认取链接中的 ?p= 或第 1 集）'),
-      visual: z.enum(['auto', 'grid', 'cover', 'none']).optional().describe('画面视觉模式：auto（默认，无字幕自动抽 3×3 九宫格雪碧图，有字幕附封面）、grid（强制抽取 3×3 九宫格画面）、cover（仅封面）、none（纯文本最省流）'),
+      visual: z.enum(['auto', 'native', 'grid', 'cover', 'none']).optional().describe('画面视觉模式：auto（默认，无字幕自动抽 3×3 九宫格雪碧图，有字幕附封面）、native（落盘受控 mp4 返回 filePath 供 read_file 原生观看连续画面与音轨，失败自动降级）、grid（强制抽取 3×3 九宫格画面）、cover（仅封面）、none（纯文本最省流）'),
       includeSubtitles: z.boolean().optional().describe('是否拉取视频字幕，默认 true'),
       includeComments: z.boolean().optional().describe('是否拉取热门评论，默认 true'),
       maxSubLines: z.number().int().min(10).max(400).optional().describe('最多返回多少行字幕，默认 120'),
@@ -771,10 +771,16 @@ export function registerBiliAndDouyinMcpTools({
             mode: visualObj.mode,
             mimeType: visualObj.mimeType,
             bytes: visualObj.bytes,
+            ...(visualObj.filePath ? { filePath: visualObj.filePath, transcoded: Boolean(visualObj.transcoded) } : {}),
             note: visualObj.note,
           };
         }
-        const content = [{ type: 'text', text: serializeModelData(textPayload) }];
+        const textParts = [];
+        if (visualObj?.mode === 'native' && visualObj?.filePath) {
+          textParts.push(`[B站视频已就绪 (${visualObj.mimeType || 'video/mp4'}, ${Math.round((visualObj.bytes || 0) / 1024)}KB)] 请立即调用 read_file(Path=${JSON.stringify(visualObj.filePath)}) 原生观看视频画面与声音。`);
+        }
+        textParts.push(serializeModelData(textPayload));
+        const content = [{ type: 'text', text: textParts.join('\n') }];
         if (visualObj?.base64 && visualObj?.mimeType) {
           content.push({
             type: 'image',
