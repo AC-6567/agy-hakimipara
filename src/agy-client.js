@@ -15,6 +15,7 @@ import {
   discoverClientLanguageServer,
   executeClientLsTurn,
   fetchClientLsQuotaSummary,
+  resolveQuotaModelFamily,
   formatClientModelDisplayName,
   prewarmClientLsSessionEnv,
   probeClientLsAvailableModels,
@@ -234,7 +235,10 @@ export class AgyApiClient {
     this.contextGuard = normalizeContextGuardConfig(contextGuard);
     this.externalApi = normalizeExternalApiConfig(externalApi);
     this._externalConvStore = new ExternalConversationStore();
-    this._quotaSnapshot = { ok: false, remainingFraction: null, remainingPercent: null, source: '', resetTime: '', model: '', checkedAt: 0 };
+    this._quotaSnapshot = { ok: false, remainingFraction: null, remainingPercent: null, source: '', resetTime: '', model: '', family: '', checkedAt: 0 };
+    this._quotaSnapshotsByFamily = new Map();
+    this._quotaProbePromisesByFamily = new Map();
+    this._quotaThresholdActiveByFamily = new Map();
     this._quotaProbePromise = null;
     this.log = typeof log === 'function' ? log : () => {};
     this.resolveKey = typeof resolveKey === 'function' ? resolveKey : () => '';
@@ -1052,23 +1056,66 @@ export class AgyApiClient {
     return Number.isFinite(n) ? Math.min(99, Math.max(0, Math.round(n))) : 0;
   }
 
-  _isQuotaThresholdTriggered(snapshot = this._quotaSnapshot) {
+  _getQuotaSnapshotForModel(model = '') {
+    const targetModel = String(model || this.defaultModel || '').trim();
+    const family = resolveQuotaModelFamily(targetModel);
+    const byFamily = this._quotaSnapshotsByFamily?.get(family) || null;
+    const legacy = this._quotaSnapshot;
+    const legacyFamily = legacy?.family || (legacy?.model ? resolveQuotaModelFamily(legacy.model) : '');
+    if (
+      legacy
+      && legacy.checkedAt > 0
+      && (!legacyFamily || legacyFamily === family)
+      && (!byFamily || legacy.checkedAt >= (byFamily.checkedAt || 0))
+    ) {
+      return legacy;
+    }
+    return byFamily || { ok: false, remainingFraction: null, remainingPercent: null, source: '', resetTime: '', model: targetModel, family, checkedAt: 0 };
+  }
+
+  _storeQuotaSnapshot(family, snap) {
+    this._quotaSnapshotsByFamily.set(family, snap);
+    if (family === resolveQuotaModelFamily(this.defaultModel || '') || !this._quotaSnapshot?.checkedAt) {
+      this._quotaSnapshot = snap;
+    }
+    return snap;
+  }
+
+  _isQuotaThresholdTriggered(snapshot = null, model = '') {
+    const targetModel = String(model || snapshot?.model || this.defaultModel || '').trim();
+    const family = snapshot?.family || resolveQuotaModelFamily(targetModel);
     const threshold = this.getQuotaThresholdPercent();
-    if (threshold <= 0) return false;
-    if (!this.getFallbackExternalBackend()) return false;
-    const pct = snapshot?.remainingPercent;
-    return typeof pct === 'number' && Number.isFinite(pct) && pct <= threshold;
+    if (threshold <= 0 || !this.getFallbackExternalBackend()) {
+      this._quotaThresholdActiveByFamily.set(family, false);
+      return false;
+    }
+    const effSnap = snapshot || this._getQuotaSnapshotForModel(targetModel);
+    const rawPct = effSnap?.remainingPercent;
+    if (typeof rawPct !== 'number' || !Number.isFinite(rawPct)) {
+      this._quotaThresholdActiveByFamily.set(family, false);
+      return false;
+    }
+    // 统一按整数百分比口径比较，确保与控制台显示一致；切回增加 3% 滞回缓冲防临界点反复横跳重置会话
+    const pct = Math.round(rawPct);
+    const wasActive = Boolean(this._quotaThresholdActiveByFamily.get(family));
+    const exitThreshold = Math.min(100, threshold + 3);
+    const nextActive = wasActive ? pct < exitThreshold : pct <= threshold;
+    this._quotaThresholdActiveByFamily.set(family, nextActive);
+    return nextActive;
   }
 
   async refreshQuotaFallbackState({ force = false, model = '' } = {}) {
-    if (this._hasCustomSpawn) return this._quotaSnapshot;
     const targetModel = String(model || this.defaultModel || '').trim();
+    const family = resolveQuotaModelFamily(targetModel);
+    if (this._hasCustomSpawn) return this._getQuotaSnapshotForModel(targetModel);
     const ttlMs = 60_000;
-    const age = Date.now() - (this._quotaSnapshot?.checkedAt || 0);
-    if (!force && this._quotaSnapshot?.checkedAt > 0 && age < ttlMs && (!targetModel || this._quotaSnapshot.model === targetModel)) {
-      return this._quotaSnapshot;
+    const cached = this._getQuotaSnapshotForModel(targetModel);
+    const age = Date.now() - (cached?.checkedAt || 0);
+    if (!force && cached?.checkedAt > 0 && age < ttlMs) {
+      return cached;
     }
-    if (this._quotaProbePromise && !force) return this._quotaProbePromise;
+    const inflight = this._quotaProbePromisesByFamily.get(family);
+    if (inflight && !force) return inflight;
     const run = (async () => {
       try {
         const ep = await discoverClientLanguageServer({
@@ -1077,26 +1124,29 @@ export class AgyApiClient {
           homeDir: this._homeDir,
         });
         if (!ep) {
-          this._quotaSnapshot = { ok: false, remainingFraction: null, remainingPercent: null, source: '', resetTime: '', model: targetModel, checkedAt: Date.now() };
-          return this._quotaSnapshot;
+          return this._storeQuotaSnapshot(family, { ok: false, remainingFraction: null, remainingPercent: null, source: '', resetTime: '', model: targetModel, family, checkedAt: Date.now() });
         }
         const q = await fetchClientLsQuotaSummary(ep, { modelLabel: targetModel, fetchImpl: this._fetch });
-        this._quotaSnapshot = {
+        return this._storeQuotaSnapshot(family, {
           ok: Boolean(q?.ok),
           remainingFraction: q?.remainingFraction ?? null,
           remainingPercent: q?.remainingPercent ?? null,
           source: q?.source || '',
           resetTime: q?.resetTime || '',
           model: targetModel,
+          family,
           checkedAt: Date.now(),
-        };
+        });
       } catch {
-        this._quotaSnapshot = { ok: false, remainingFraction: null, remainingPercent: null, source: '', resetTime: '', model: targetModel, checkedAt: Date.now() };
+        return this._storeQuotaSnapshot(family, { ok: false, remainingFraction: null, remainingPercent: null, source: '', resetTime: '', model: targetModel, family, checkedAt: Date.now() });
       }
-      return this._quotaSnapshot;
     })().finally(() => {
-      this._quotaProbePromise = null;
+      if (this._quotaProbePromisesByFamily.get(family) === run) {
+        this._quotaProbePromisesByFamily.delete(family);
+      }
+      if (this._quotaProbePromise === run) this._quotaProbePromise = null;
     });
+    this._quotaProbePromisesByFamily.set(family, run);
     this._quotaProbePromise = run;
     return run;
   }
@@ -1167,7 +1217,7 @@ export class AgyApiClient {
       && !this._hasCustomSpawn
     ) {
       const snap = await this.refreshQuotaFallbackState({ force: false, model });
-      if (this._isQuotaThresholdTriggered(snap)) {
+      if (this._isQuotaThresholdTriggered(snap, model)) {
         this.log(`[agy-client] AGY 剩余额度 ${snap.remainingPercent}% ≤ 阈值 ${this.getQuotaThresholdPercent()}%，本轮主动切换至备用 ${quotaFallback}`);
         return quotaFallback;
       }
@@ -1225,7 +1275,8 @@ export class AgyApiClient {
     const cbStatus = this.getCircuitStatus();
     const extMasked = maskExternalApiConfig(this.externalApi);
     const configuredFallback = this.getFallbackExternalBackend();
-    const quotaThresholdTriggered = !isExternalChatBackendMode(this.backendMode) && this._isQuotaThresholdTriggered();
+    const defaultQuotaSnap = this._getQuotaSnapshotForModel(this.defaultModel);
+    const quotaThresholdTriggered = !isExternalChatBackendMode(this.backendMode) && this._isQuotaThresholdTriggered(defaultQuotaSnap, this.defaultModel);
     const quotaRateLimitTriggered = !isExternalChatBackendMode(this.backendMode) && cbStatus.open && cbStatus.kind === 'rate_limit' && Boolean(configuredFallback);
     const quotaFallbackBackend = (quotaRateLimitTriggered || quotaThresholdTriggered) ? configuredFallback : '';
     const quotaFallbackReason = quotaRateLimitTriggered
@@ -1267,9 +1318,9 @@ export class AgyApiClient {
       quotaFallbackActive: Boolean(quotaFallbackBackend),
       quotaFallbackBackend: quotaFallbackBackend || '',
       quotaFallbackReason,
-      quotaPercent: this._quotaSnapshot?.remainingPercent ?? null,
+      quotaPercent: defaultQuotaSnap?.remainingPercent ?? null,
       quotaThresholdPercent: this.getQuotaThresholdPercent(),
-      quotaSource: this._quotaSnapshot?.source || '',
+      quotaSource: defaultQuotaSnap?.source || '',
       activeTurns,
       backgroundRunningSlots: this._backgroundRunningSlots,
       slotPressure: {
