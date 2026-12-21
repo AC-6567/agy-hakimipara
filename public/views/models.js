@@ -63,7 +63,7 @@ function syncQuotaFallbackBanner(status) {
     ? `AGY 剩余额度 ${fb.quotaPercent ?? '?'}% ≤ 阈值 ${fb.quotaThresholdPercent}%`
     : 'AGY 429 限流冷却中';
   const resumePart = fb.reason === 'threshold' ? '额度恢复后自动切回' : '冷却结束后自动切回';
-  banner.textContent = `⚡ 当前实际回复已由备用 ${fb.providerLabel}${modelPart}接管（${reasonPart}）；下方仍为你配置的 AGY 主模型，${resumePart}。`;
+  banner.textContent = `当前实际回复已由备用 ${fb.providerLabel}${modelPart}接管（${reasonPart}）；下方仍为你配置的 AGY 主模型，${resumePart}。`;
   banner.hidden = false;
 }
 
