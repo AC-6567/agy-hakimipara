@@ -453,6 +453,8 @@
             </div>
           </div>
 
+          <div id="msQuotaFallbackBanner" class="meta" hidden style="margin:0 0 10px;padding:8px 12px;border-radius:10px;border:1px solid rgba(245,158,11,0.38);background:rgba(245,158,11,0.10);color:var(--warn,#f59e0b);line-height:1.5;font-size:12.5px"></div>
+
           <div class="ms-config-grid">
           <div class="ms-model-studio-body">
             <div id="msModelGrid" class="ms-model-rows" role="radiogroup" aria-label="选择基座模型"><div class="skeleton-list" aria-hidden="true" style="grid-column:1 / -1"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div></div></div>
@@ -579,8 +581,8 @@
                 </div>
                 <label class="setting-row u-pointer" id="obQuotaFallbackToggleRow">
                   <div class="setting-row-info">
-                    <span class="setting-row-title">AGY 额度耗尽 / 429 限流时自动切换至备用 API</span>
-                    <div class="setting-row-desc">当反重力返回 429 或配额耗尽时，当轮与冷却期内无感切换至下方外部 API 继续陪聊，冷却结束后自动恢复 AGY。</div>
+                    <span class="setting-row-title">AGY 额度耗尽 / 低于阈值 / 429 限流时自动切换至备用 API</span>
+                    <div class="setting-row-desc">当反重力剩余额度低于设定阈值，或返回 429 / 配额耗尽时，自动切换至下方外部 API（如 DeepSeek）继续陪聊，额度恢复或冷却结束后自动切回 AGY。</div>
                   </div>
                   <div class="setting-row-ctrl"><input type="checkbox" id="obAutoFallbackOnQuota"></div>
                 </label>
@@ -599,6 +601,9 @@
                     <option value="openai-compat">OpenAI 兼容 API（DeepSeek / OpenAI / 硅基流动 / Ollama）</option>
                     <option value="gemini-api">Google Gemini 官方 API（AI Studio Key 直连）</option>
                   </select>
+                  <label class="u-no-shrink" for="obQuotaThresholdPercent" style="margin-left:8px"><b>额度阈值（%）</b></label>
+                  <input type="number" id="obQuotaThresholdPercent" min="0" max="99" step="1" value="0" style="width:74px" title="设为 20 表示 AGY 剩余额度 ≤ 20% 时主动切换至备用 API；设为 0 表示仅在 429/耗尽报错后兜底">
+                  <span class="meta u-m-0" id="obQuotaThresholdHint">填 <code>20</code> 即 ≤20% 主动切；<code>0</code> 仅 429 兜底</span>
                 </div>
                 <div id="obOpenaiFields">
                   <div class="row" style="flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px">
@@ -1092,4 +1097,4 @@
       </section>
       <div class="overview-footnote" data-page="overview"><span id="accessSummary">正在读取访问范围…</span><button class="text-button" data-view="sessions">管理访问范围 →</button></div>
       <section class="card ext-capsule-page span-all" id="extCapsulePage" data-page="__ext__" hidden></section>
-      <footer class="page-footer"><span style="display:flex;flex-direction:column;gap:4px"><span id="footerPageCreditLine" hidden></span><span>AGY哈基米控制台 <b id="footerVerBadge">v4.4.6</b> · 作者：Bilibili 陆嘉静 · <button type="button" class="text-button" id="footerFeedbackBtn" style="padding:0;font-size:inherit">交流反馈 QQ 群：1139415109</button></span></span><span id="lastUpdated" style="align-self:flex-end">等待首次同步</span></footer>
+      <footer class="page-footer"><span style="display:flex;flex-direction:column;gap:4px"><span id="footerPageCreditLine" hidden></span><span>AGY哈基米控制台 <b id="footerVerBadge">v4.4.7</b> · 作者：Bilibili 陆嘉静 · <button type="button" class="text-button" id="footerFeedbackBtn" style="padding:0;font-size:inherit">交流反馈 QQ 群：1139415109</button></span></span><span id="lastUpdated" style="align-self:flex-end">等待首次同步</span></footer>

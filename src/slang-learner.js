@@ -442,6 +442,16 @@ export function selectConfirmedSlangForPrompt(entries, max = 8, currentKey = '',
   ));
   if (!visible.length) return [];
 
+  if (options?.matchOnly === true) {
+    if (!cleanQuery) return [];
+    return visible
+      .map((item) => ({ ...item, score: scoreSlangContextMatch(item.e, cleanQuery, queryTerms) }))
+      .filter((item) => item.score > 0)
+      .sort((a, b) => b.score - a.score || baseOrder(a, b))
+      .slice(0, targetMax)
+      .map(({ e }) => e);
+  }
+
   // 词条总数未超过槽位上限，或显式禁用随机轮换（如搜索接口渲染）：保持确定性排序返回
   if (visible.length <= targetMax || disableRotation === true) {
     if (!cleanQuery) {

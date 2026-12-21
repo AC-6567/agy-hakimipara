@@ -26,6 +26,8 @@ import {
 } from '../src/external-chat-backend.js';
 import { buildDefaultExternalChatToolset } from '../src/external-chat-tools.js';
 import { AgyApiClient, AGY_BACKEND_MODES } from '../src/agy-client.js';
+import { fetchClientLsQuotaSummary } from '../src/client-ls-runner.js';
+import { validateSafeAgyBinaryPath } from '../src/agy/prompt-budget-and-preview.js';
 import { createTurnCollector, unwrap } from '../src/turn-collector.js';
 import { TURN_CLOCK } from '../src/turn-performance.js';
 import { createConfigAndTokenGuard } from '../src/bridge/config-and-token-guard.js';
@@ -731,6 +733,67 @@ process.stdin.on('end', () => {
     assert.equal(engineCheck?.status, 'ok');
     assert.ok(engineCheck?.detail.includes('Google Gemini 官方 API'));
     assert.equal(engineCheck?.detail.includes(sampleGeminiKey), false, 'Doctor detail must never leak raw API key');
+  });
+
+  await test('quotaThresholdPercent active fallback (auto & agy-cli), quota summary RPC & non-CLI binaryPath check', async () => {
+    assert.equal(normalizeExternalApiConfig({ quotaThresholdPercent: 20 }).quotaThresholdPercent, 20);
+    assert.equal(normalizeExternalApiConfig({ quotaThresholdPercent: -5 }).quotaThresholdPercent, 0);
+    assert.equal(normalizeExternalApiConfig({ quotaThresholdPercent: 150 }).quotaThresholdPercent, 99);
+    assert.equal(normalizeExternalApiConfig({ quotaThresholdPercent: 'bad' }).quotaThresholdPercent, 0);
+    assert.equal(validateSafeAgyBinaryPath('C:\\missing\\agy.exe', { checkExists: false }).ok, true);
+    assert.equal(validateSafeAgyBinaryPath('C:\\missing\\agy.exe', { checkExists: true }).ok, false);
+
+    const mockSummaryFetch = async () => makeJsonResponse({
+      groups: [
+        { displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.18 }] },
+        { displayName: 'Claude / Third-party', buckets: [{ bucketId: 'claude-5h', remainingFraction: 0.85 }] },
+      ],
+    });
+    const qGem = await fetchClientLsQuotaSummary({ address: '127.0.0.1:9999', csrfToken: 't' }, { modelLabel: 'gemini-helium-low', fetchImpl: mockSummaryFetch });
+    assert.equal(qGem.ok, true);
+    assert.equal(qGem.remainingPercent, 18);
+    assert.equal(qGem.source, 'RetrieveUserQuotaSummary');
+
+    const qClaude = await fetchClientLsQuotaSummary({ address: '127.0.0.1:9999', csrfToken: 't' }, { modelLabel: 'claude-sonnet-5-5', fetchImpl: mockSummaryFetch });
+    assert.equal(qClaude.remainingPercent, 85);
+
+    const mockFallbackFetch = async (url) => {
+      if (String(url).includes('RetrieveUserQuotaSummary')) return new Response('not found', { status: 404 });
+      return makeJsonResponse({
+        clientModelConfigs: [{ label: 'Gemini Helium Low', modelOrAlias: { model: 'gemini-helium-low' }, quotaInfo: { remainingFraction: 0.12 } }],
+      });
+    };
+    const qFb = await fetchClientLsQuotaSummary({ address: '127.0.0.1:9999', csrfToken: 't' }, { modelLabel: 'gemini-helium-low', fetchImpl: mockFallbackFetch });
+    assert.equal(qFb.ok, true);
+    assert.equal(qFb.remainingPercent, 12);
+    assert.equal(qFb.source, 'GetCascadeModelConfigData');
+
+    for (const mode of ['auto', 'agy-cli']) {
+      const cli = new AgyApiClient({
+        backendMode: mode,
+        defaultModel: 'gemini-helium-low',
+        externalApi: {
+          autoFallbackOnQuota: true,
+          quotaThresholdPercent: 20,
+          fallbackProvider: 'openai-compat',
+          openaiBaseUrl: 'https://api.deepseek.example.com/v1',
+          openaiApiKey: 'sk-threshold-test-key',
+          openaiModel: 'deepseek-chat',
+        },
+      });
+      cli._quotaSnapshot = { ok: true, remainingFraction: 0.1, remainingPercent: 10, source: 'RetrieveUserQuotaSummary', resetTime: '', model: 'gemini-helium-low', checkedAt: Date.now() };
+      assert.equal(await cli._selectTurnBackend('gemini-helium-low'), 'openai-compat', `${mode} mode must honor quotaThresholdPercent`);
+      assert.equal(cli.getLiveStatus().quotaFallbackActive, true);
+      assert.equal(cli.getLiveStatus().quotaFallbackReason, 'threshold');
+
+      cli._quotaSnapshot = { ...cli._quotaSnapshot, remainingFraction: 0.5, remainingPercent: 50, checkedAt: Date.now() };
+      assert.equal(cli._isQuotaThresholdTriggered(), false);
+      assert.equal(cli.getLiveStatus().quotaFallbackActive, false);
+
+      cli.setExternalApiConfig({ quotaThresholdPercent: 0 });
+      cli._quotaSnapshot = { ...cli._quotaSnapshot, remainingFraction: 0.05, remainingPercent: 5, checkedAt: Date.now() };
+      assert.equal(cli._isQuotaThresholdTriggered(), false);
+    }
   });
 
   console.log(`\nAll ${passed} Issue #30 external backend tests passed!`);

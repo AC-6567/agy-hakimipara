@@ -18,9 +18,53 @@ function getEffectiveEngineMode(status) {
   return fromStatus;
 }
 
+function getQuotaFallbackMeta(status) {
+  const s = status || lastKnownStatus;
+  const agy = s?.agy || {};
+  const isAgy = (s?.backend || currentBackend) === 'agy-cli';
+  const active = Boolean(isAgy && agy.quotaFallbackActive);
+  const backend = String(agy.quotaFallbackBackend || agy.backend || '').trim();
+  const reason = String(agy.quotaFallbackReason || '').trim();
+  const providerLabel = backend === 'gemini-api' ? 'Gemini API' : 'OpenAI API';
+  const ext = agy.externalApi || {};
+  const model = backend === 'gemini-api'
+    ? String(ext.geminiModel || agy.defaultModel || '').trim()
+    : String(ext.openaiModel || agy.defaultModel || '').trim();
+  const quotaPercent = agy.quotaPercent !== null && agy.quotaPercent !== undefined && Number.isFinite(Number(agy.quotaPercent))
+    ? Number(agy.quotaPercent)
+    : null;
+  const quotaThresholdPercent = Number.isFinite(Number(agy.quotaThresholdPercent))
+    ? Number(agy.quotaThresholdPercent)
+    : 0;
+  return { active, backend, reason, providerLabel, model, quotaPercent, quotaThresholdPercent };
+}
+
 function isExternalEngineActive(status) {
-  const mode = getEffectiveEngineMode(status);
+  const s = status || lastKnownStatus;
+  if (getQuotaFallbackMeta(s).active) return false;
+  const configured = String(s?.agy?.backendMode || '').trim();
+  if (configured === 'openai-compat' || configured === 'gemini-api') return true;
+  if (configured === 'auto' || configured === 'client-ls' || configured === 'agy-cli') return false;
+  const mode = getEffectiveEngineMode(s);
   return mode === 'openai-compat' || mode === 'gemini-api';
+}
+
+function syncQuotaFallbackBanner(status) {
+  const banner = document.getElementById('msQuotaFallbackBanner');
+  if (!banner) return;
+  const fb = getQuotaFallbackMeta(status);
+  if (!fb.active) {
+    banner.hidden = true;
+    banner.textContent = '';
+    return;
+  }
+  const modelPart = fb.model ? `（${fb.model}）` : '';
+  const reasonPart = fb.reason === 'threshold'
+    ? `AGY 剩余额度 ${fb.quotaPercent ?? '?'}% ≤ 阈值 ${fb.quotaThresholdPercent}%`
+    : 'AGY 429 限流冷却中';
+  const resumePart = fb.reason === 'threshold' ? '额度恢复后自动切回' : '冷却结束后自动切回';
+  banner.textContent = `当前实际回复已由备用 ${fb.providerLabel}${modelPart}接管（${reasonPart}）；下方仍为你配置的 AGY 主模型，${resumePart}。`;
+  banner.hidden = false;
 }
 
 function formatModelBadge(model, effort) {
@@ -56,22 +100,27 @@ function applyBackendBranding(status) {
   const effStatus = status || lastKnownStatus;
   const isAgy = (effStatus?.backend || currentBackend) === 'agy-cli';
   const agyMode = getEffectiveEngineMode(effStatus);
-  const isOpenAi = isAgy && agyMode === 'openai-compat';
-  const isGeminiApi = isAgy && agyMode === 'gemini-api';
-  const quotaFallback = Boolean(isAgy && effStatus?.agy?.quotaFallbackActive);
-  const useClientLs = isAgy && agyMode === 'client-ls';
+  const fb = getQuotaFallbackMeta(effStatus);
+  const quotaFallback = fb.active;
+  const isDirectOpenAi = isAgy && !quotaFallback && agyMode === 'openai-compat';
+  const isDirectGeminiApi = isAgy && !quotaFallback && agyMode === 'gemini-api';
+  const useClientLs = isAgy && !quotaFallback && agyMode === 'client-ls';
   const brandSub = document.getElementById('brandSubtitle');
   const dshTitle = document.getElementById('engineSectionTitle');
   if (brandSub) {
-    brandSub.textContent = isOpenAi
+    brandSub.textContent = isDirectOpenAi
       ? 'By Bilibili 陆嘉静 · OpenAI API'
-      : (isGeminiApi
+      : (isDirectGeminiApi
         ? 'By Bilibili 陆嘉静 · Gemini API'
         : (quotaFallback
-          ? 'By Bilibili 陆嘉静 · API 兜底中'
+          ? (fb.reason === 'threshold' ? 'By Bilibili 陆嘉静 · 阈值接管中' : 'By Bilibili 陆嘉静 · API 兜底中')
           : (useClientLs ? 'By Bilibili 陆嘉静 · 内置引擎' : 'By Bilibili 陆嘉静 · AGY 引擎')));
   }
-  if (dshTitle) dshTitle.textContent = (isOpenAi || isGeminiApi) ? '主聊天模型选择' : '模型与思考强度';
+  if (dshTitle) dshTitle.textContent = (isDirectOpenAi || isDirectGeminiApi) ? '主聊天模型选择' : '模型与思考强度';
+  syncQuotaFallbackBanner(effStatus);
+  if (typeof syncResolvedModelInputs === 'function' && Array.isArray(msFamilies) && msFamilies.length > 0) {
+    syncResolvedModelInputs();
+  }
 }
 
 const MS_EFFORT_DEFS = [
@@ -166,6 +215,18 @@ function splitModelAndEffort(rawId, rawName = '') {
   return { id, baseId, suffixEffort, cleanName, vendor, vendorIcon, vendorText, vendorLabel: vendorText };
 }
 
+function getModelFamilyShortType(sp, groupLabel = '') {
+  const low = `${sp?.baseId || ''} ${sp?.cleanName || ''}`.toLowerCase();
+  if (sp?.vendor === 'gemini' || low.includes('gemini') || low.includes('orchestrator')) return 'Gemini';
+  if (sp?.vendor === 'claude' || low.includes('claude')) return 'Claude';
+  if (low.includes('gpt') || /\bo[134](?:-|\b)/.test(low)) return 'GPT';
+  if (low.includes('deepseek')) return 'DeepSeek';
+  if (low.includes('qwen')) return 'Qwen';
+  if (low.includes('glm')) return 'GLM';
+  const g = String(groupLabel || '').trim();
+  return (g && g !== '通用对话与推理模型') ? g : 'API';
+}
+
 function buildModelFamilies(models, currentFullModel) {
   const map = new Map();
   const externalActive = isExternalEngineActive();
@@ -183,6 +244,7 @@ function buildModelFamilies(models, currentFullModel) {
         vendorIcon: sp.vendorIcon,
         vendorText: sp.vendorText,
         vendorLabel: sp.vendorLabel,
+        familyType: getModelFamilyShortType(sp, item.group),
         desc: MS_FAMILY_DESCRIPTIONS[sp.baseId.toLowerCase()] || String(item.group || '通用对话与推理模型'),
         variants: {},
         standaloneId: '',
@@ -209,6 +271,7 @@ function buildModelFamilies(models, currentFullModel) {
       vendorIcon: curSp.vendorIcon,
       vendorText: curSp.vendorText,
       vendorLabel: curSp.vendorLabel,
+      familyType: getModelFamilyShortType(curSp),
       desc: '当前配置模型',
       variants: curSp.suffixEffort ? { [curSp.suffixEffort]: curSp.id } : {},
       standaloneId: curSp.suffixEffort ? '' : curSp.id,
@@ -270,9 +333,17 @@ function syncResolvedModelInputs() {
   if (hidModel) hidModel.value = finalModelId;
   if (hidEffort) hidEffort.value = finalEffort;
   if (prevEl) {
-    prevEl.textContent = finalModelId
-      ? (isExternalEngineActive() ? `${finalModelId} (API 直连)` : `${finalModelId} (effort=${finalEffort})`)
-      : '—';
+    const fb = getQuotaFallbackMeta();
+    if (fb.active) {
+      const activeTarget = fb.model || fb.providerLabel;
+      const modeLabel = fb.reason === 'threshold' ? `备用 ${fb.providerLabel} 阈值接管中` : `备用 ${fb.providerLabel} 兜底中`;
+      const agyPart = finalModelId ? `${finalModelId} (effort=${finalEffort})` : '—';
+      prevEl.textContent = `${activeTarget}（${modeLabel} · AGY 恢复后：${agyPart}）`;
+    } else {
+      prevEl.textContent = finalModelId
+        ? (isExternalEngineActive() ? `${finalModelId} (API 直连)` : `${finalModelId} (effort=${finalEffort})`)
+        : '—';
+    }
   }
 }
 
@@ -303,17 +374,21 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
   syncResolvedModelInputs();
   const curFam = msFamilies.find((f) => f.baseId === msSelectedBaseId) || null;
 
-  // 合并 Google / Orchestrator 为一行，各组按从弱到强排序（氢排第 1）
+  // 合并 Google / Orchestrator 为单行，各组按从弱到强排序（Hydrogen -> Helium -> Neon -> Carbon -> Orchestrator）
   msVendorFilter = 'all';
   const getModelStrengthRank = (fam) => {
     const id = `${fam?.baseId || ''} ${fam?.cleanName || ''}`.toLowerCase();
     const isOrch = id.includes('orchestrator');
     if (fam?.vendor === 'gemini' || isOrch) {
       if (!isOrch && id.includes('hydrogen')) return 10;
+      if (!isOrch && id.includes('helium')) return 15;
+      if (!isOrch && id.includes('flash')) return 18;
       if (!isOrch && id.includes('neon')) return 20;
       if (!isOrch && id.includes('carbon')) return 30;
+      if (!isOrch && id.includes('argon')) return 35;
       if (isOrch && id.includes('neon')) return 40;
       if (isOrch && id.includes('carbon')) return 50;
+      if (isOrch) return 55;
       return 60;
     }
     if (fam?.vendor === 'claude') {
@@ -335,7 +410,8 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
     if (items.length > 0) groupedRows.push({ key: gd.key, label: gd.label, items });
   }
   const orderedFams = groupedRows.flatMap((g) => g.items);
-  const layoutSig = groupedRows.map((g) => `${g.key}:${g.items.map((x) => x.baseId).join(',')}`).join('|');
+  const maxGroupCols = Math.min(8, Math.max(5, ...groupedRows.map((g) => g.items.length)));
+  const layoutSig = `${maxGroupCols}#` + groupedRows.map((g) => `${g.key}:${g.items.map((x) => x.baseId).join(',')}`).join('|');
   const existingCards = Array.from(grid.querySelectorAll('button.ms-model-card'));
   const sameModelLayout =
     orderedFams.length > 0 &&
@@ -374,7 +450,8 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
 
       const grpGrid = document.createElement('div');
       grpGrid.className = 'ms-vendor-group-grid';
-      grpGrid.dataset.cols = String(Math.min(Math.max(grp.items.length, 1), 5));
+      grpGrid.dataset.cols = String(Math.min(Math.max(grp.items.length, 1), 8));
+      grpGrid.style.setProperty('--ms-grid-cols', String(maxGroupCols));
 
       for (const fam of grp.items) {
         const isSel = fam.baseId === msSelectedBaseId;
@@ -399,7 +476,7 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
 
         const mDesc = document.createElement('div');
         mDesc.className = 'ms-model-desc';
-        mDesc.textContent = fam.desc;
+        mDesc.textContent = fam.familyType || getModelFamilyShortType(fam);
 
         btn.append(top, mDesc);
         btn.addEventListener('click', () => {
@@ -1292,6 +1369,18 @@ function selectModelStudioScope(scopeKey, { animate = true } = {}) {
   renderModelStudioUI({ reason: animate ? 'select-model' : 'init' });
 }
 
+function refreshModelScopeNamesOnly() {
+  renderModelScopeSidebar();
+  if (!msSelectedScopeKey) return;
+  const scopeBadge = document.getElementById('msScopeActiveBadge');
+  if (!scopeBadge) return;
+  const info = resolveChatTargetMetaInfo(msSelectedScopeKey);
+  const eff = getEffectiveModelForKey(msSelectedScopeKey);
+  const idText = info.kind === 'group' ? `群 ${info.rawId}` : `QQ ${info.rawId}`;
+  scopeBadge.textContent = info.hasName ? info.displayName : idText;
+  scopeBadge.title = `${idText} · ${eff.isCustom ? '已独立指定模型' : '当前跟随全局默认，修改后自动独立保存'}`;
+}
+
 function syncAllModelViews({ refreshWake = true } = {}) {
   renderModelScopeSidebar();
   selectModelStudioScope(msSelectedScopeKey, { animate: false });
@@ -1379,7 +1468,11 @@ function populateDshModelSelect(models, currentModel, { stagger = false } = {}) 
 }
 
 function formatProviderDisplayLabel(provider, backend) {
-  if (typeof lastKnownStatus !== 'undefined' && lastKnownStatus?.agy?.quotaFallbackActive) return 'API 兜底';
+  const fb = getQuotaFallbackMeta();
+  if (fb.active) {
+    const tag = fb.reason === 'threshold' ? '阈值接管' : '429 兜底';
+    return fb.model ? `${tag} · ${fb.model}` : `${tag} · ${fb.providerLabel}`;
+  }
   const effMode = (typeof getEffectiveEngineMode === 'function' ? getEffectiveEngineMode() : '').toLowerCase();
   const p = String(provider || '').trim().toLowerCase();
   const b = String(backend || '').trim().toLowerCase();

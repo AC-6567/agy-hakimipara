@@ -417,6 +417,8 @@ async function loadV2Config(options = {}) {
     if (pHintEl) pHintEl.checked = w.participationHintEnabled !== false;
     const prHintEl = document.getElementById('v2ProactiveHintEnabled');
     if (prHintEl) prHintEl.checked = w.proactiveHintEnabled !== false;
+    const ppEl = document.getElementById('v2PromptProfile');
+    if (ppEl) ppEl.value = ['standard', 'on_demand', 'thin_shell'].includes(w.promptProfile) ? w.promptProfile : 'standard';
     const cnThinkEl = document.getElementById('v2ChineseThinkingEnabled');
     if (cnThinkEl) cnThinkEl.checked = w.chineseThinkingEnabled !== false;
     const mmEl = document.getElementById('v2MessageMergeEnabled');
@@ -656,6 +658,7 @@ async function saveV2Config(options = {}) {
       lockAgentWakeOverride: document.getElementById('v2LockAgentWakeOverride').checked,
       participationHintEnabled: document.getElementById('v2ParticipationHintEnabled')?.checked !== false,
       proactiveHintEnabled: document.getElementById('v2ProactiveHintEnabled')?.checked !== false,
+      promptProfile: document.getElementById('v2PromptProfile')?.value || 'standard',
       chineseThinkingEnabled: document.getElementById('v2ChineseThinkingEnabled')?.checked !== false,
       messageMergeEnabled: document.getElementById('v2MessageMergeEnabled')?.checked !== false,
       messageMergeWaitMs: Math.min(30000, Math.max(500, Math.round((Number(document.getElementById('v2MessageMergeWaitSec')?.value) || 2) * 1000))),

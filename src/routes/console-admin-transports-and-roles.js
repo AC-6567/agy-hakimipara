@@ -103,13 +103,15 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
         implementation: bot?.peerImplementation || null,
         agy: await (async () => {
           const ls = await api.refreshClientLsStatus({ force: false });
+          await api.refreshQuotaFallbackState?.({ force: false });
           const live = api.getLiveStatus?.() || {};
+          const fileAgyBin = String(readConfigObject(path.join(ROOT, 'config.json'))?.agy?.binaryPath ?? '').trim();
           const iso = resolveEffectiveBotAgyHome(cfg.agy || {}, { dataDir: ROOT });
           const targetHome = iso.effectiveHome || iso.defaultHome;
           const targetCreds = inspectBotAgyHomeCredentials(targetHome);
           const desktopCreds = inspectBotAgyHomeCredentials(os.homedir());
           const loginCommand = buildIsolatedAgyLoginCommand({
-            binaryPath: live.binaryPath || cfg.agy?.binaryPath || '',
+            binaryPath: live.binaryPath || fileAgyBin || cfg.agy?.binaryPath || '',
             botAgyHome: targetHome,
           });
           return {
@@ -117,7 +119,7 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
             activeBackend: live.backend || 'client-ls',
             clientLsConnected: Boolean(ls.connected),
             clientLsAddress: ls.address || '',
-            binaryPath: cfg.agy?.binaryPath || '',
+            binaryPath: fileAgyBin,
             resolvedBinaryPath: live.binaryPath || '',
             binaryExists: Boolean(live.binaryExists),
             model: live.defaultModel || cfg.agy?.model || AGY_DEFAULT_MODEL,
@@ -126,6 +128,10 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
             externalApi: api.getExternalApiConfig?.({ maskSecret: true }) || maskExternalApiConfig(cfg.agy?.externalApi),
             quotaFallbackActive: Boolean(live.quotaFallbackActive),
             quotaFallbackBackend: live.quotaFallbackBackend || '',
+            quotaFallbackReason: live.quotaFallbackReason || '',
+            quotaPercent: live.quotaPercent ?? null,
+            quotaThresholdPercent: live.quotaThresholdPercent ?? 0,
+            quotaSource: live.quotaSource || '',
             botAgyHomeEnabled: iso.enabled,
             botAgyHome: iso.effectiveHome,
             botAgyHomePath: iso.customPath,
@@ -960,8 +966,17 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
         return true;
       }
       const body = await readBody();
-      const rawBin = body.binaryPath !== undefined ? String(body.binaryPath ?? '').trim() : String(cfg.agy?.binaryPath ?? '').trim();
-      const binCheck = validateSafeAgyBinaryPath(rawBin, { checkExists: Boolean(rawBin && /[\\/]/.test(rawBin)) });
+      const validModes = AGY_BACKEND_MODES;
+      const prevBackendMode = api.backendMode || cfg.agy?.backendMode || 'auto';
+      const nextBackendMode = validModes.includes(String(body.backendMode || '').trim())
+        ? String(body.backendMode).trim()
+        : prevBackendMode;
+      const configFile = path.join(ROOT, 'config.json');
+      const file = readConfigObject(configFile);
+      const savedFileBin = String(file.agy?.binaryPath ?? '').trim();
+      const rawBin = body.binaryPath !== undefined ? String(body.binaryPath ?? '').trim() : savedFileBin;
+      const requiresExistingBin = nextBackendMode === 'agy-cli' && Boolean(rawBin && /[\\/]/.test(rawBin));
+      const binCheck = validateSafeAgyBinaryPath(rawBin, { checkExists: requiresExistingBin });
       if (!binCheck.ok) {
         sendJson({ ok: false, error: binCheck.error }, 400);
         return true;
@@ -991,11 +1006,6 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
       const normalizedCustomPath = (homeCheck.value && homeCheck.value !== defaultIsoHome) ? rawCustomHome : '';
       const effectiveBotHome = nextIsoEnabled ? (homeCheck.value || defaultIsoHome) : '';
 
-      const validModes = AGY_BACKEND_MODES;
-      const prevBackendMode = api.backendMode || cfg.agy?.backendMode || 'auto';
-      const nextBackendMode = validModes.includes(String(body.backendMode || '').trim())
-        ? String(body.backendMode).trim()
-        : prevBackendMode;
       const prevExtCfg = api.getExternalApiConfig?.({ maskSecret: false })
         || normalizeExternalApiConfig(cfg.agy?.externalApi);
       const nextExtCfg = (body.externalApi && typeof body.externalApi === 'object' && !Array.isArray(body.externalApi))
@@ -1004,8 +1014,6 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
       if (nextExtCfg.openaiApiKey) ctx.rememberProtectedCredential?.(nextExtCfg.openaiApiKey);
       if (nextExtCfg.geminiApiKey) ctx.rememberProtectedCredential?.(nextExtCfg.geminiApiKey);
       const resolvedBin = ctx.safeResolveAgyBinary(rawBin);
-      const configFile = path.join(ROOT, 'config.json');
-      const file = readConfigObject(configFile);
       const nextAgy = {
         ...(file.agy ?? {}),
         backendMode: nextBackendMode,
@@ -1072,6 +1080,7 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
       }
 
       const ls = await api.refreshClientLsStatus({ force: true });
+      await api.refreshQuotaFallbackState?.({ force: true });
       await ctx.checkDsh();
       const live = api.getLiveStatus?.() || {};
       const targetHomeForStatus = effectiveBotHome || defaultIsoHome;
@@ -1081,14 +1090,14 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
         binaryPath: resolvedBin || rawBin || '',
         botAgyHome: targetHomeForStatus,
       });
-      log(`控制台：已更新 AI 推理引擎 -> mode=${nextBackendMode}, active=${live.backend}, isolatedHome=${nextIsoEnabled ? 'on' : 'off'}, clientLs=${ls.connected ? ls.address : 'offline'}, cli=${live.binaryExists ? 'ready' : 'missing'}`);
+      log(`控制台：已更新 AI 推理引擎 -> mode=${nextBackendMode}, active=${live.backend}, isolatedHome=${nextIsoEnabled ? 'on' : 'off'}, clientLs=${ls.connected ? ls.address : 'offline'}, cli=${live.binaryExists ? 'ready' : 'missing'}, quota=${live.quotaPercent ?? 'n/a'}%/${live.quotaThresholdPercent ?? 0}%`);
       sendJson({
         ok: true,
         backendMode: nextBackendMode,
         activeBackend: live.backend,
         clientLsConnected: Boolean(ls.connected),
         clientLsAddress: ls.address || '',
-        binaryPath: resolvedBin,
+        binaryPath: rawBin,
         resolvedBinaryPath: live.binaryPath || resolvedBin,
         configuredPath: rawBin,
         binaryExists: Boolean(live.binaryExists),
@@ -1096,6 +1105,10 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
         externalApi: maskExternalApiConfig(nextExtCfg),
         quotaFallbackActive: Boolean(live.quotaFallbackActive),
         quotaFallbackBackend: live.quotaFallbackBackend || '',
+        quotaFallbackReason: live.quotaFallbackReason || '',
+        quotaPercent: live.quotaPercent ?? null,
+        quotaThresholdPercent: live.quotaThresholdPercent ?? 0,
+        quotaSource: live.quotaSource || '',
         botAgyHomeEnabled: nextIsoEnabled,
         botAgyHome: effectiveBotHome,
         botAgyHomePath: normalizedCustomPath,

@@ -31,10 +31,14 @@ export function compactCssPreservingStrings(cssText) {
       i += 2;
       continue;
     }
+    if ((ch === ' ' || ch === '\t') && (src[i + 1] === '{' || src[i + 1] === '}' || src[i + 1] === ';')) {
+      i += 1;
+      continue;
+    }
     out += ch;
     i += 1;
     // Skip separator padding outside strings, preserving escaped punctuation.
-    if ((ch === ';' || ch === '{' || ch === ',') && src[i - 2] !== '\\') {
+    if ((ch === ';' || ch === '{' || ch === '}' || ch === ':' || ch === ',') && src[i - 2] !== '\\') {
       while (src[i] === ' ' || src[i] === '\t') i++;
     }
   }
@@ -42,7 +46,7 @@ export function compactCssPreservingStrings(cssText) {
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean)
-    .join('\n');
+    .join('');
 }
 
 export function compactJsPreservingTemplates(jsText) {
@@ -175,6 +179,7 @@ export function compactHtmlPreservingBlocks(htmlText) {
     .split('\n')
     .map((line) => line.replace(/^[ \t]+/, '').replace(/[ \t]+$/g, ''))
     .filter(Boolean)
-    .join('\n');
+    .join('\n')
+    .replace(/>\n+</g, '><');
   return compacted.replace(/__HAKIMI_HTML_BLK_(\d+)__/g, (_m, idxStr) => protectedBlocks[Number(idxStr)] || '');
 }

@@ -113,6 +113,11 @@ const COMPANION_MODULES = Object.freeze({
       'public/views/overview-dashboard.js',
     ],
   },
+  'public/views/onboarding.js': {
+    after: [
+      'public/views/onboarding-wechat.js',
+    ],
+  },
 });
 
 const origReadFileSync = fs.readFileSync.bind(fs);

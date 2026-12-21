@@ -255,6 +255,10 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
         if (merged.wake.participationHintEnabled !== undefined) merged.wake.participationHintEnabled = merged.wake.participationHintEnabled !== false;
         if (merged.wake.proactiveHintEnabled !== undefined) merged.wake.proactiveHintEnabled = merged.wake.proactiveHintEnabled !== false;
         if (merged.wake.chineseThinkingEnabled !== undefined) merged.wake.chineseThinkingEnabled = merged.wake.chineseThinkingEnabled !== false;
+        if (merged.wake.promptProfile !== undefined) {
+          const pp = String(merged.wake.promptProfile || '').trim().toLowerCase().replace(/-/g, '_');
+          merged.wake.promptProfile = ['standard', 'on_demand', 'thin_shell'].includes(pp) ? pp : 'standard';
+        }
         merged.wake.sessionHintOverrides = normalizeSessionHintOverridesMap(
           body.wake.sessionHintOverrides !== undefined
             ? body.wake.sessionHintOverrides

@@ -394,6 +394,9 @@ export function createRoleBondDiaryMethods({
     isPrivate = false,
     ownerInterop = null,
     diaryReminderEveryTurns = 10,
+    query = '',
+    onlyRelevant = false,
+    thinShell = false,
   } = {}) {
     if (isClosed()) return [];
     const rn = resolveEffectiveRoleName(roleName, scope);
@@ -403,13 +406,29 @@ export function createRoleBondDiaryMethods({
 
     const pk = resolveRoleBondPeerKey({ scope, userId, ownerInterop });
     const bond = getRoleBond({ roleName: rn, peerKey: pk });
-    const diaries = listRoleDiaries({ roleName: rn, peerKey: pk, limit: 2 });
+    let diaries = listRoleDiaries({ roleName: rn, peerKey: pk, limit: onlyRelevant ? 4 : 2 });
+    if (onlyRelevant && diaries.length > 0) {
+      const q = String(query || '').trim().toLowerCase();
+      const qBigrams = new Set((q.match(/[\u4e00-\u9fff]{2}/g) || []).concat(q.match(/[a-z0-9_]{2,}/g) || []));
+      diaries = qBigrams.size > 0
+        ? diaries.filter((d) => {
+            const txt = String(d?.entry || '').toLowerCase();
+            for (const tok of qBigrams) {
+              if (txt.includes(tok)) return true;
+            }
+            return false;
+          }).slice(0, 2)
+        : [];
+    }
 
     const out = [];
     if (bond?.sharedNickname || bond?.impression) {
       const nickPart = bond.sharedNickname ? `专属称呼「${bond.sharedNickname}」` : '';
-      const impPart = bond.impression ? bond.impression.slice(0, 130) : '';
-      out.push(`- [我(${rn})眼中的Ta] ${[nickPart, impPart].filter(Boolean).join(' · ')}`);
+      const showImpression = Boolean(bond.impression) && (!onlyRelevant || !bond.sharedNickname || diaries.length > 0 || /印象|怎么看|评价|我们|关系/.test(String(query || '')));
+      const impPart = showImpression ? bond.impression.slice(0, 130) : '';
+      if (nickPart || impPart) {
+        out.push(`- [我(${rn})眼中的Ta] ${[nickPart, impPart].filter(Boolean).join(' · ')}`);
+      }
     }
     if (diaries.length > 0) {
       const snippets = diaries.map((d) => d.entry.slice(0, 90)).join(' / ');
@@ -418,7 +437,7 @@ export function createRoleBondDiaryMethods({
 
     const every = Math.max(4, Number(diaryReminderEveryTurns) || 10);
     const turnsSinceDiary = bond ? Math.max(0, bond.turnCount - bond.lastDiaryTurn) : 0;
-    if (isPrivate && turnsSinceDiary >= every) {
+    if (!thinShell && isPrivate && turnsSinceDiary >= every) {
       out.push(`- [手账小提醒] 你以「${rn}」身份已与对方新聊了 ${turnsSinceDiary} 轮；若本轮有值得记下的小默契，可在回复最末尾附隐藏标签 [手账: 第一人称一句话日记] 或 [羁绊印象: 我眼中的Ta]（发送前自动剥离存入猫的记忆）`);
     }
     return out;

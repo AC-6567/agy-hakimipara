@@ -2696,6 +2696,7 @@ export function createSqliteMemoryEngine({
     suppressRecentRepeats = false,
     delivery = null,
     roleName = '',
+    promptProfile = 'standard',
     nowMs = Date.now(),
   } = {}) {
     if (closed) return '';
@@ -2940,7 +2941,8 @@ export function createSqliteMemoryEngine({
         }
       }
     }
-    for (const bl of buildRoleBondPromptLines({ roleName, scope: sc, userId: isPrivate ? resolvedOwnerUid : cleanSpeaker, isPrivate, ownerInterop })) {
+    const onlyRelBond = promptProfile === 'on_demand' || promptProfile === 'thin_shell';
+    for (const bl of buildRoleBondPromptLines({ roleName, scope: sc, userId: isPrivate ? resolvedOwnerUid : cleanSpeaker, isPrivate, ownerInterop, query, onlyRelevant: onlyRelBond, thinShell: promptProfile === 'thin_shell' })) {
       lines.push(bl);
     }
     if (!lines.length) return '';

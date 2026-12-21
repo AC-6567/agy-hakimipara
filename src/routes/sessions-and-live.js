@@ -395,7 +395,7 @@ export function createSessionsAndLiveRoutes(ctx) {
           if (res?.status === 'ambiguous') {
             return { ok: false, error: validated.error || '跨平台 ID 撞号，请指定 qq:/wechat: 前缀' };
           }
-          canonical = `qq:${parsed.bareKey}`;
+          canonical = (res?.ok && res?.key) ? res.key : `qq:${parsed.bareKey}`;
         }
       }
     }
@@ -462,9 +462,10 @@ export function createSessionsAndLiveRoutes(ctx) {
     let contacts = ctx.memContactsCache || { friendMap: new Map(), groupMap: new Map() };
     try {
       ctx.seedContactsCacheFromDisk?.();
+      const waitContactsMs = Array.isArray(ctx.memContactsCache?.groups) && ctx.memContactsCache.groups.length > 0 ? 600 : 1800;
       contacts = await Promise.race([
         ctx.getMemContactsCached(),
-        new Promise((resolve) => setTimeout(() => resolve(ctx.memContactsCache || contacts), 600)),
+        new Promise((resolve) => setTimeout(() => resolve(ctx.memContactsCache || contacts), waitContactsMs)),
       ]);
     } catch {}
 
@@ -508,7 +509,7 @@ export function createSessionsAndLiveRoutes(ctx) {
       if (missingGids.length > 0 && typeof ctx.ensureMissingGroupNames === 'function') {
         await Promise.race([
           ctx.ensureMissingGroupNames(missingGids),
-          new Promise((resolve) => setTimeout(resolve, 600)),
+          new Promise((resolve) => setTimeout(resolve, 1500)),
         ]);
       }
     } catch {}

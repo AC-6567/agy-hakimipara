@@ -14,6 +14,7 @@ import {
   createStandbyClientLsCascade,
   discoverClientLanguageServer,
   executeClientLsTurn,
+  fetchClientLsQuotaSummary,
   formatClientModelDisplayName,
   prewarmClientLsSessionEnv,
   probeClientLsAvailableModels,
@@ -233,6 +234,8 @@ export class AgyApiClient {
     this.contextGuard = normalizeContextGuardConfig(contextGuard);
     this.externalApi = normalizeExternalApiConfig(externalApi);
     this._externalConvStore = new ExternalConversationStore();
+    this._quotaSnapshot = { ok: false, remainingFraction: null, remainingPercent: null, source: '', resetTime: '', model: '', checkedAt: 0 };
+    this._quotaProbePromise = null;
     this.log = typeof log === 'function' ? log : () => {};
     this.resolveKey = typeof resolveKey === 'function' ? resolveKey : () => '';
     this.resolveSessionToken = typeof resolveSessionToken === 'function' ? resolveSessionToken : () => '';
@@ -1044,6 +1047,60 @@ export class AgyApiClient {
     return resolveConfiguredFallbackProvider(this.externalApi);
   }
 
+  getQuotaThresholdPercent() {
+    const n = Number(this.externalApi?.quotaThresholdPercent ?? 0);
+    return Number.isFinite(n) ? Math.min(99, Math.max(0, Math.round(n))) : 0;
+  }
+
+  _isQuotaThresholdTriggered(snapshot = this._quotaSnapshot) {
+    const threshold = this.getQuotaThresholdPercent();
+    if (threshold <= 0) return false;
+    if (!this.getFallbackExternalBackend()) return false;
+    const pct = snapshot?.remainingPercent;
+    return typeof pct === 'number' && Number.isFinite(pct) && pct <= threshold;
+  }
+
+  async refreshQuotaFallbackState({ force = false, model = '' } = {}) {
+    if (this._hasCustomSpawn) return this._quotaSnapshot;
+    const targetModel = String(model || this.defaultModel || '').trim();
+    const ttlMs = 60_000;
+    const age = Date.now() - (this._quotaSnapshot?.checkedAt || 0);
+    if (!force && this._quotaSnapshot?.checkedAt > 0 && age < ttlMs && (!targetModel || this._quotaSnapshot.model === targetModel)) {
+      return this._quotaSnapshot;
+    }
+    if (this._quotaProbePromise && !force) return this._quotaProbePromise;
+    const run = (async () => {
+      try {
+        const ep = await discoverClientLanguageServer({
+          force: false,
+          fetchImpl: this._fetch,
+          homeDir: this._homeDir,
+        });
+        if (!ep) {
+          this._quotaSnapshot = { ok: false, remainingFraction: null, remainingPercent: null, source: '', resetTime: '', model: targetModel, checkedAt: Date.now() };
+          return this._quotaSnapshot;
+        }
+        const q = await fetchClientLsQuotaSummary(ep, { modelLabel: targetModel, fetchImpl: this._fetch });
+        this._quotaSnapshot = {
+          ok: Boolean(q?.ok),
+          remainingFraction: q?.remainingFraction ?? null,
+          remainingPercent: q?.remainingPercent ?? null,
+          source: q?.source || '',
+          resetTime: q?.resetTime || '',
+          model: targetModel,
+          checkedAt: Date.now(),
+        };
+      } catch {
+        this._quotaSnapshot = { ok: false, remainingFraction: null, remainingPercent: null, source: '', resetTime: '', model: targetModel, checkedAt: Date.now() };
+      }
+      return this._quotaSnapshot;
+    })().finally(() => {
+      this._quotaProbePromise = null;
+    });
+    this._quotaProbePromise = run;
+    return run;
+  }
+
   setBotAgyHome(nextHome = '') {
     const normalized = String(nextHome || '').trim() ? path.resolve(String(nextHome).trim()) : '';
     if (this.botAgyHome === normalized) return this.botAgyHome;
@@ -1095,13 +1152,25 @@ export class AgyApiClient {
     this._drainEligibleSlotWaiters();
   }
 
-  async _selectTurnBackend() {
+  async _selectTurnBackend(model = '') {
     if (this.backendMode === 'openai-compat') return 'openai-compat';
     if (this.backendMode === 'gemini-api') return 'gemini-api';
     const cb = this.getCircuitStatus();
     const quotaFallback = this.getFallbackExternalBackend();
     if (cb.open && cb.kind === 'rate_limit' && quotaFallback) {
       return quotaFallback;
+    }
+    // 额度百分比主动阈值切换：当配置了阈值（如 <=20%）且具备备用 API 时，优先检查 AGY 剩余额度
+    if (
+      quotaFallback
+      && this.getQuotaThresholdPercent() > 0
+      && !this._hasCustomSpawn
+    ) {
+      const snap = await this.refreshQuotaFallbackState({ force: false, model });
+      if (this._isQuotaThresholdTriggered(snap)) {
+        this.log(`[agy-client] AGY 剩余额度 ${snap.remainingPercent}% ≤ 阈值 ${this.getQuotaThresholdPercent()}%，本轮主动切换至备用 ${quotaFallback}`);
+        return quotaFallback;
+      }
     }
     if (this.backendMode === 'client-ls') return 'client-ls';
     if (this.backendMode === 'agy-cli') return 'agy-cli';
@@ -1155,9 +1224,13 @@ export class AgyApiClient {
     const lsOk = Boolean(this._clientLsStatus?.connected);
     const cbStatus = this.getCircuitStatus();
     const extMasked = maskExternalApiConfig(this.externalApi);
-    const quotaFallbackBackend = (!isExternalChatBackendMode(this.backendMode) && cbStatus.open && cbStatus.kind === 'rate_limit')
-      ? this.getFallbackExternalBackend()
-      : '';
+    const configuredFallback = this.getFallbackExternalBackend();
+    const quotaThresholdTriggered = !isExternalChatBackendMode(this.backendMode) && this._isQuotaThresholdTriggered();
+    const quotaRateLimitTriggered = !isExternalChatBackendMode(this.backendMode) && cbStatus.open && cbStatus.kind === 'rate_limit' && Boolean(configuredFallback);
+    const quotaFallbackBackend = (quotaRateLimitTriggered || quotaThresholdTriggered) ? configuredFallback : '';
+    const quotaFallbackReason = quotaRateLimitTriggered
+      ? 'rate_limit'
+      : (quotaThresholdTriggered ? 'threshold' : '');
     let resolvedBackend;
     if (isExternalChatBackendMode(this.backendMode)) {
       resolvedBackend = this.backendMode;
@@ -1193,6 +1266,10 @@ export class AgyApiClient {
       externalApi: extMasked,
       quotaFallbackActive: Boolean(quotaFallbackBackend),
       quotaFallbackBackend: quotaFallbackBackend || '',
+      quotaFallbackReason,
+      quotaPercent: this._quotaSnapshot?.remainingPercent ?? null,
+      quotaThresholdPercent: this.getQuotaThresholdPercent(),
+      quotaSource: this._quotaSnapshot?.source || '',
       activeTurns,
       backgroundRunningSlots: this._backgroundRunningSlots,
       slotPressure: {
@@ -1658,7 +1735,7 @@ export class AgyApiClient {
   }
 
   prewarmSessionForUpcomingTurn(sessionId, { nowMs = Date.now(), reason = 'debounce_prewarm' } = {}) {
-    const activeFallbackExt = (!isExternalChatBackendMode(this.backendMode) && this.getCircuitStatus(nowMs).open)
+    const activeFallbackExt = (!isExternalChatBackendMode(this.backendMode) && (this.getCircuitStatus(nowMs).open || this._isQuotaThresholdTriggered()))
       ? this.getFallbackExternalBackend()
       : '';
     const extTarget = isExternalChatBackendMode(this.backendMode) ? this.backendMode : activeFallbackExt;

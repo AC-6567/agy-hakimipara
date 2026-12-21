@@ -526,6 +526,40 @@
               <textarea id="studioComfyWorkflowJson" rows="4" placeholder="粘贴 ComfyUI 导出的 API Format JSON；支持占位符 {{PROMPT}}、{{NEGATIVE_PROMPT}}、{{CHECKPOINT}}、{{REF_IMAGE}}、&quot;{{SEED}}&quot;、&quot;{{WIDTH}}&quot;、&quot;{{HEIGHT}}&quot;、&quot;{{STEPS}}&quot;、&quot;{{CFG}}&quot;" style="width:100%;margin-top:6px;font-family:monospace;font-size:11.5px"></textarea>
             </details>
           </div>
+          <details id="studioImagegenGuardDetails" class="lg-inset-box" style="margin-top:8px;padding:8px 10px">
+            <summary class="meta" style="cursor:pointer;font-weight:600">生图白名单与限流（防烧爆 API 额度）</summary>
+            <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px">
+              <div class="row" style="gap:14px;flex-wrap:wrap;align-items:center">
+                <label class="meta u-m-0" style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+                  <input type="checkbox" id="studioIgWhitelistEnabled"> 仅允许指定会话生图（未列入白名单禁止生图且不注入生图提示词）
+                </label>
+                <label class="meta u-m-0" style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+                  <input type="checkbox" id="studioIgOwnerExempt" checked> 主人豁免白名单与限流
+                </label>
+              </div>
+              <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+                <label class="meta u-m-0" for="studioIgAllowGroups">允许生图群号：</label>
+                <input type="text" id="studioIgAllowGroups" class="u-flex-1-min240" placeholder="多个群号用逗号分隔，如 123456, wechat:group:765432" aria-label="允许生图群号">
+                <label class="meta u-m-0" for="studioIgAllowPrivate">允许生图私聊：</label>
+                <input type="text" id="studioIgAllowPrivate" class="u-flex-1-min240" placeholder="多个私聊号用逗号分隔，如 654321, wechat:private:234567" aria-label="允许生图私聊号">
+              </div>
+              <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
+                <label class="meta u-m-0" for="studioIgCooldownSec">单会话冷却(秒)：</label>
+                <input type="number" id="studioIgCooldownSec" min="0" max="86400" step="1" value="0" style="width:76px" aria-label="单会话生图冷却秒数">
+                <label class="meta u-m-0" for="studioIgHourlyLimit">单会话每小时上限(张)：</label>
+                <input type="number" id="studioIgHourlyLimit" min="0" max="1000" step="1" value="0" style="width:76px" aria-label="单会话每小时生图上限">
+                <label class="meta u-m-0" for="studioIgGlobalDailyLimit">全局每日上限(张)：</label>
+                <input type="number" id="studioIgGlobalDailyLimit" min="0" max="10000" step="1" value="0" style="width:80px" aria-label="全局每日生图上限">
+                <label class="meta u-m-0" for="studioIgMemberDailyLimit">单群单人每日上限(张)：</label>
+                <input type="number" id="studioIgMemberDailyLimit" min="0" max="1000" step="1" value="0" style="width:76px" aria-label="单群单人每日默认生图上限">
+                <span class="meta">（0 表示不限，每日配额于北京时间 00:00 重置；API 报错自动回滚不扣额度）</span>
+              </div>
+              <div>
+                <label class="meta" for="studioIgPerGroupUserLimits" style="display:block;margin-bottom:4px">按群成员单独配额（每行一条 <code>群号:QQ号=每日张数</code>，支持 <code>*</code> 通配与 <code>=0</code> 禁图，优先级高于单群单人默认上限）：</label>
+                <textarea id="studioIgPerGroupUserLimits" rows="3" placeholder="123456:654321=5&#10;123456:234567=0&#10;*:345678=0" style="width:100%;font-family:monospace;font-size:11.5px"></textarea>
+              </div>
+            </div>
+          </details>
         </details>
         <div id="refImageGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(205px,100%),1fr));gap:10px;margin-top:10px">
           <div class="meta" style="grid-column:1/-1;padding:10px 0">加载参考图库中…</div>

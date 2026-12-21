@@ -597,10 +597,12 @@ function resolveActivePanelsForSubTabTrack(track) {
     const qzone = document.getElementById('section-v2-qzone');
     const trpg = document.getElementById('section-v2-trpg');
     const tabletop = document.getElementById('section-v2-tabletop');
+    const idiom = document.getElementById('section-v2-idiom');
     if (isSubTabElVisible(fact)) inner.push(fact);
     if (isSubTabElVisible(qzone)) inner.push(qzone);
     if (isSubTabElVisible(trpg)) inner.push(trpg);
     if (isSubTabElVisible(tabletop)) inner.push(tabletop);
+    if (isSubTabElVisible(idiom)) inner.push(idiom);
     return inner;
   }
   if (id === 'slangMainTabs') {
@@ -1192,6 +1194,7 @@ function normalizeConsolePage(page) {
 }
 
 const __bootLoadedPages = new Set();
+var __overviewContactsAutoFetched = false;
 function ensurePageBootLoaded(page) {
   const rawPage = normalizeConsolePage(page);
   page = rawPage === 'access' ? 'sessions' : rawPage;
@@ -1200,6 +1203,10 @@ function ensurePageBootLoaded(page) {
   if (page === 'overview') {
     if (typeof refreshSessions === 'function') void refreshSessions();
     if (typeof refreshOverviewLivePreview === 'function') void refreshOverviewLivePreview();
+    if (!__overviewContactsAutoFetched && typeof fetchContactsQuietly === 'function') {
+      __overviewContactsAutoFetched = true;
+      void fetchContactsQuietly({ manual: false });
+    }
   } else if (page === 'persona') {
     if (typeof refreshRoles === 'function') void refreshRoles();
     if (typeof refreshSharedMemory === 'function') void refreshSharedMemory({ fillForm: true });
@@ -1423,7 +1430,7 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     window.syncOnboardingSectionVisibility();
   }
   if (page === 'social-v2' && typeof setV2MainTab === 'function') {
-    if (target === 'section-v2-factcheck' || target === 'section-v2-trpg' || target === 'section-v2-tabletop' || target === 'section-v2-qzone') {
+    if (target === 'section-v2-factcheck' || target === 'section-v2-trpg' || target === 'section-v2-tabletop' || target === 'section-v2-qzone' || target === 'section-v2-idiom') {
       if (typeof setV2AddonTab === 'function') setV2AddonTab(target, { animate: false });
       setV2MainTab('addons', { animate: false });
     } else {
@@ -1435,11 +1442,13 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     const trpgSec = document.getElementById('section-v2-trpg');
     const tabletopSec = document.getElementById('section-v2-tabletop');
     const qzoneSec = document.getElementById('section-v2-qzone');
+    const idiomSec = document.getElementById('section-v2-idiom');
     if (addonsNav) addonsNav.hidden = true;
     if (factSec) factSec.hidden = true;
     if (trpgSec) trpgSec.hidden = true;
     if (tabletopSec) tabletopSec.hidden = true;
     if (qzoneSec) qzoneSec.hidden = true;
+    if (idiomSec) idiomSec.hidden = true;
   }
   if (page === 'persona' && typeof setPersonaMainTab === 'function') {
     const targetPersonaPanel = target ? document.getElementById(target)?.dataset?.personaPanel : '';
@@ -2105,7 +2114,13 @@ function renderSidebarServiceMonitor(status) {
   const isOpenAi = isAgy && agyMode === 'openai-compat';
   const isGeminiApi = isAgy && agyMode === 'gemini-api';
   const quotaFallback = Boolean(isAgy && agy.quotaFallbackActive);
-  const useClientLs = isAgy && agyMode === 'client-ls';
+  const isDirectOpenAi = isOpenAi && !quotaFallback;
+  const isDirectGeminiApi = isGeminiApi && !quotaFallback;
+  const isThresholdFb = quotaFallback && String(agy.quotaFallbackReason || '') === 'threshold';
+  const fbPctSuffix = agy.quotaPercent !== null && agy.quotaPercent !== undefined && Number.isFinite(Number(agy.quotaPercent))
+    ? ` (${Number(agy.quotaPercent)}%)`
+    : '';
+  const useClientLs = isAgy && !quotaFallback && agyMode === 'client-ls';
   const ready = status.dshReady !== undefined ? Boolean(status.dshReady) : Boolean(status.dshConnected);
   const engineReady = isAgy
     ? (agy.engineReady !== undefined
@@ -2118,17 +2133,19 @@ function renderSidebarServiceMonitor(status) {
     : ready;
   const activeTurns = Number.isFinite(Number(agy.activeTurns)) ? Number(agy.activeTurns) : 0;
   const engName = isAgy
-    ? (isOpenAi
+    ? (isDirectOpenAi
       ? 'OpenAI API'
-      : (isGeminiApi
+      : (isDirectGeminiApi
         ? 'Gemini API'
-        : (quotaFallback ? 'API 兜底' : (useClientLs ? 'AGY 内置' : 'AGY CLI'))))
+        : (quotaFallback
+          ? (agy.quotaFallbackBackend === 'gemini-api' ? 'Gemini API' : 'OpenAI API')
+          : (useClientLs ? 'AGY 内置' : 'AGY CLI'))))
     : '推理引擎';
   const engState = engineReady ? 'ok' : 'err';
   const engVal = engineReady
     ? (activeTurns > 0
-      ? `${quotaFallback ? '兜底中' : '思考中'} (${activeTurns})`
-      : (quotaFallback ? '429 兜底中' : '运行中'))
+      ? `${quotaFallback ? (isThresholdFb ? '接管中' : '兜底中') : '思考中'} (${activeTurns})`
+      : (quotaFallback ? (isThresholdFb ? `阈值接管${fbPctSuffix}` : '429 兜底中') : '运行中'))
     : '未就绪';
   setSidebarMonitorRow('smRowEngine', 'smDotEngine', 'smNameEngine', 'smValEngine', engName, engState, engVal);
 
@@ -2233,7 +2250,10 @@ function updateOverview(status, modeLabel) {
     const isOpenAi = agyMode === 'openai-compat';
     const isGeminiApi = agyMode === 'gemini-api';
     const quotaFallback = Boolean(agy.quotaFallbackActive);
-    const useClientLs = agyMode === 'client-ls';
+    const isDirectOpenAi = isOpenAi && !quotaFallback;
+    const isDirectGeminiApi = isGeminiApi && !quotaFallback;
+    const isThresholdFb = quotaFallback && String(agy.quotaFallbackReason || '') === 'threshold';
+    const useClientLs = !quotaFallback && agyMode === 'client-ls';
     const extCfg = agy.externalApi || {};
     const activeModelDisplay = isOpenAi
       ? (extCfg.openaiModel || agy.defaultModel || currentLiveModel || 'OpenAI API')
@@ -2250,11 +2270,13 @@ function updateOverview(status, modeLabel) {
     const activeTurns = Number.isFinite(Number(agy.activeTurns)) ? Number(agy.activeTurns) : currentActiveTurns;
     updateLiveActiveBadge(activeTurns);
     if (activeModelDisplay) updateLiveModelChip(activeModelDisplay, (isOpenAi || isGeminiApi) ? 'none' : agy.defaultEffort);
-    const activeEngineShort = isOpenAi
+    const activeEngineShort = isDirectOpenAi
       ? 'OpenAI API'
-      : (isGeminiApi
+      : (isDirectGeminiApi
         ? 'Gemini API'
-        : (quotaFallback ? 'API 兜底' : (useClientLs ? '客户端引擎' : 'AGY CLI')));
+        : (quotaFallback
+          ? `${isThresholdFb ? '阈值接管' : '429 兜底'} · ${activeModelDisplay}`
+          : (useClientLs ? '客户端引擎' : 'AGY CLI')));
     const provEl = document.getElementById('dshProviderText');
     if (provEl) provEl.textContent = activeEngineShort;
     if (!agyReady) {
@@ -2268,12 +2290,15 @@ function updateOverview(status, modeLabel) {
       connection.textContent = `${activeEngineShort} 思考中 (${activeTurns})`;
       connection.className = 'status-badge online';
     } else {
-      connection.textContent = isOpenAi
+      const pctText = (agy.quotaPercent !== null && agy.quotaPercent !== undefined && Number.isFinite(Number(agy.quotaPercent)) && Number(agy.quotaThresholdPercent) > 0)
+        ? ` (${Number(agy.quotaPercent)}% ≤ ${Number(agy.quotaThresholdPercent)}%)`
+        : '';
+      connection.textContent = isDirectOpenAi
         ? 'OpenAI 兼容 API 就绪'
-        : (isGeminiApi
+        : (isDirectGeminiApi
           ? 'Gemini 官方 API 就绪'
           : (quotaFallback
-            ? '额度兜底 API 接管中'
+            ? (isThresholdFb ? `阈值接管中 · ${activeModelDisplay}${pctText}` : `额度兜底中 · ${activeModelDisplay}`)
             : (useClientLs ? '客户端引擎就绪' : 'AGY CLI (Ultra) 就绪')));
       connection.className = 'status-badge online';
     }
@@ -2807,7 +2832,8 @@ searchInput.addEventListener('input', () => {
       const v2Panel = entry.target.closest('[data-v2-panel]');
       if (v2Panel && typeof setV2MainTab === 'function') {
         setV2MainTab(v2Panel.dataset.v2Panel);
-      } else if ((hostSec?.id === 'section-v2-factcheck' || hostSec?.id === 'section-v2-trpg' || hostSec?.id === 'section-v2-tabletop' || hostSec?.id === 'section-v2-qzone') && typeof setV2MainTab === 'function') {
+      } else if ((hostSec?.id === 'section-v2-factcheck' || hostSec?.id === 'section-v2-trpg' || hostSec?.id === 'section-v2-tabletop' || hostSec?.id === 'section-v2-qzone' || hostSec?.id === 'section-v2-idiom') && typeof setV2MainTab === 'function') {
+        if (typeof setV2AddonTab === 'function') setV2AddonTab(hostSec.id, { animate: false });
         setV2MainTab('addons');
       }
       if (hostSec && typeof window.revealSectionInSubTabs === 'function') {

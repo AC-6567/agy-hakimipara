@@ -52,6 +52,7 @@ import { normalizeUpdaterConfig } from '../self-updater.js';
 import { normalizeTrpgConfig } from '../trpg-dice.js';
 import { normalizeTabletopConfig } from '../tabletop-games.js';
 import { normalizeFactCheckConfig } from '../fact-check.js';
+import { normalizeIdiomAnalyzerConfig } from '../idiom-analyzer.js';
 import { normalizeSemanticAuxConfig } from '../semantic-backend.js';
 import { normalizeDesktopPetConfig } from '../desktop-pet.js';
 import { cleanWechatAccountRef, normalizeIdentityLinks } from '../identity-links.js';
@@ -462,6 +463,7 @@ export function createConfigAndTokenGuard({
           participationHintEnabled: true,
           proactiveHintEnabled: true,
           chineseThinkingEnabled: true,
+          promptProfile: 'standard',
           sessionHintOverrides: {},
           sessionWakeOverrides: {},
         },
@@ -652,6 +654,7 @@ export function createConfigAndTokenGuard({
     cfg.socialV2.trpg = normalizeTrpgConfig(cfg.socialV2?.trpg ?? {});
     cfg.socialV2.tabletop = normalizeTabletopConfig(cfg.socialV2?.tabletop ?? {});
     cfg.socialV2.factCheck = normalizeFactCheckConfig(cfg.socialV2?.factCheck ?? {});
+    cfg.socialV2.idiomAnalyzer = normalizeIdiomAnalyzerConfig(cfg.socialV2?.idiomAnalyzer ?? {});
     cfg.socialV2.smartChime = normalizeSmartChimeConfig(cfg.socialV2?.smartChime ?? DEFAULT_SMART_CHIME_CONFIG);
     const isPlainCfgObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
     const rawFileV2 = isPlainCfgObj(file.socialV2) ? file.socialV2 : null;
@@ -754,6 +757,9 @@ export function createConfigAndTokenGuard({
     }
     cfg.socialV2.wake.participationHintEnabled = cfg.socialV2.wake.participationHintEnabled !== false;
     cfg.socialV2.wake.proactiveHintEnabled = cfg.socialV2.wake.proactiveHintEnabled !== false;
+    cfg.socialV2.wake.promptProfile = ['standard', 'on_demand', 'thin_shell'].includes(String(cfg.socialV2.wake.promptProfile || '').trim())
+      ? String(cfg.socialV2.wake.promptProfile).trim()
+      : 'standard';
     if (!cfg.socialV2.wake.sessionHintOverrides || typeof cfg.socialV2.wake.sessionHintOverrides !== 'object' || Array.isArray(cfg.socialV2.wake.sessionHintOverrides)) {
       cfg.socialV2.wake.sessionHintOverrides = {};
     }

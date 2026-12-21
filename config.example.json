@@ -361,6 +361,22 @@
       "gifFrames": 6,
       "gifTile": 240,
       "normalizeTimeoutMs": 25000
+    },
+    "idiomAnalyzer": {
+      "enabled": true,
+      "triggerKeywords": [
+        "查成语",
+        "成语解析",
+        "这个成语是什么意思"
+      ],
+      "allowGroups": [],
+      "llmWhitelist": [],
+      "ownerAlwaysLlm": true,
+      "ownerSlashUseLlm": true,
+      "enableOnlineLookup": true,
+      "showDerivation": true,
+      "replyPrefix": "",
+      "llmStyle": "用自然口语化、接地气的方式解释，像给朋友聊天一样；可适当带轻微调侃或劝人意味（如合适），同时保证核心含义准确不跑偏。"
     }
   },
   "webSearch": {

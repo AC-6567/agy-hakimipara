@@ -22,7 +22,7 @@ const DOMAIN_KEY_GROUPS = Object.freeze({
     'v2SessionAllowed', 'v2ToolEnabled', 'acknowledgeMessagesV2', 'readThroughSeqV2',
     'requestedReadThroughSeqV2', 'ensureWakeableV2', 'defaultWakeConfigV2',
     'sendMessagesV2', 'sendWakePromptV2', 'deliverPrompt', 'silenceJudge',
-    'companionState', 'agyDailySchedule', 'groupStyleManager', 'factCheckStore',
+    'companionState', 'agyDailySchedule', 'groupStyleManager', 'factCheckStore', 'idiomHistoryStore',
     'trpgStore', 'reminderStore',
   ]),
   memory: Object.freeze([

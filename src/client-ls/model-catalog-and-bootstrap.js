@@ -1380,3 +1380,125 @@ export async function createClientConversationWithFallback({
     `客户端内置引擎创建会话失败 (ls=${activeEndpoint.address}, ver=${activeEndpoint.lsVersion || 'unknown'}, src=${activeEndpoint.source || 'unknown'})：${diagNotes.join('；')}`,
   );
 }
+
+function clampQuotaFraction(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : null;
+}
+
+function selectQuotaBucketsForModel(buckets, modelLabel = '') {
+  const lower = String(modelLabel || '').toLowerCase();
+  const familyIsThirdParty = /claude|gpt|openai|anthropic/.test(lower);
+  const specific = buckets.filter((b) => {
+    const group = String(b.group || '').toLowerCase();
+    const id = String(b.id || '').toLowerCase();
+    if (familyIsThirdParty) return /claude|gpt|third/.test(group) || /claude|gpt|third/.test(id);
+    if (/argon/.test(lower)) return /argon/.test(group) || /argon/.test(id);
+    return (/gemini/.test(group) || /gemini/.test(id)) && !/argon/.test(group) && !/argon/.test(id);
+  });
+  return specific.length > 0 ? specific : buckets;
+}
+
+/**
+ * 读取当前 Antigravity 客户端 Language Server 的剩余额度桶百分比：
+ * 1. 优先调用 RetrieveUserQuotaSummary（与桌宠 sidecar 同一接口，含 5h/weekly 桶）；
+ * 2. 若不可用或无有效桶，兜底读取 GetCascadeModelConfigData 中的 quotaInfo.remainingFraction。
+ */
+export async function fetchClientLsQuotaSummary(endpoint, { modelLabel = '', fetchImpl = fetch } = {}) {
+  if (!endpoint?.address) {
+    return { ok: false, remainingFraction: null, remainingPercent: null, source: '', resetTime: '', buckets: [] };
+  }
+  const now = Date.now();
+  try {
+    const resp = await callClientLsRpc(
+      endpoint,
+      'exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary',
+      {},
+      3500,
+      fetchImpl,
+    );
+    const root = resp?.response || resp || {};
+    const buckets = [];
+    for (const group of (Array.isArray(root.groups) ? root.groups : [])) {
+      for (const bucket of (Array.isArray(group?.buckets) ? group.buckets : [])) {
+        const remaining = clampQuotaFraction(bucket?.remainingFraction);
+        if (remaining == null) continue;
+        const resetTime = String(bucket?.resetTime || '').trim();
+        const resetAt = Date.parse(resetTime);
+        buckets.push({
+          id: String(bucket?.bucketId || ''),
+          group: String(group?.displayName || ''),
+          window: String(bucket?.window || (/-(5h|weekly)$/.exec(String(bucket?.bucketId || ''))?.[1] ?? '')),
+          remaining,
+          resetAt: Number.isFinite(resetAt) && resetAt > now ? resetAt : null,
+          resetTime,
+        });
+      }
+    }
+    if (buckets.length > 0) {
+      const matched = selectQuotaBucketsForModel(buckets, modelLabel);
+      const minBucket = matched.reduce((acc, cur) => (cur.remaining < acc.remaining ? cur : acc), matched[0]);
+      return {
+        ok: true,
+        remainingFraction: minBucket.remaining,
+        remainingPercent: Math.round(minBucket.remaining * 100),
+        source: 'RetrieveUserQuotaSummary',
+        resetTime: minBucket.resetTime || '',
+        buckets: matched,
+      };
+    }
+  } catch {}
+
+  try {
+    const cfg = await callClientLsRpc(
+      endpoint,
+      'exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData',
+      {},
+      3500,
+      fetchImpl,
+    );
+    const rawList = Array.isArray(cfg?.clientModelConfigs) ? cfg.clientModelConfigs : [];
+    const targetLower = String(modelLabel || '').trim().toLowerCase();
+    const entries = rawList
+      .map((item) => {
+        const remaining = clampQuotaFraction(item?.quotaInfo?.remainingFraction);
+        if (remaining == null) return null;
+        return {
+          id: String(item?.modelOrAlias?.model || '').trim(),
+          label: String(item?.label || '').trim(),
+          remaining,
+          resetTime: String(item?.quotaInfo?.resetTime || '').trim(),
+        };
+      })
+      .filter(Boolean);
+    if (entries.length > 0) {
+      const matched = targetLower
+        ? entries.filter((e) => {
+            const idLow = e.id.toLowerCase();
+            const lblLow = e.label.toLowerCase();
+            return idLow === targetLower || lblLow === targetLower || idLow.includes(targetLower) || lblLow.includes(targetLower);
+          })
+        : [];
+      const pool = matched.length > 0
+        ? matched
+        : entries.filter((e) => {
+            const combo = `${e.id} ${e.label}`.toLowerCase();
+            if (/claude|gpt|openai|anthropic/.test(targetLower)) return /claude|gpt/.test(combo);
+            if (/argon/.test(targetLower)) return /argon/.test(combo);
+            return /gemini/.test(combo) && !/argon/.test(combo);
+          });
+      const finalPool = pool.length > 0 ? pool : entries;
+      const minEntry = finalPool.reduce((acc, cur) => (cur.remaining < acc.remaining ? cur : acc), finalPool[0]);
+      return {
+        ok: true,
+        remainingFraction: minEntry.remaining,
+        remainingPercent: Math.round(minEntry.remaining * 100),
+        source: 'GetCascadeModelConfigData',
+        resetTime: minEntry.resetTime || '',
+        buckets: finalPool,
+      };
+    }
+  } catch {}
+
+  return { ok: false, remainingFraction: null, remainingPercent: null, source: '', resetTime: '', buckets: [] };
+}

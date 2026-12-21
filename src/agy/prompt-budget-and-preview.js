@@ -346,7 +346,7 @@ export function validateSafeAgyBinaryPath(rawPath, { checkExists = false } = {})
   if (/^(?:\\\\|\/\/)/.test(trimmed)) {
     return { ok: false, error: '安全拦截：不允许配置网络共享路径 (UNC)' };
   }
-  const baseName = path.basename(trimmed).toLowerCase();
+  const baseName = path.win32.basename(trimmed).toLowerCase();
   if (!ALLOWED_AGY_BINARY_NAMES.has(baseName)) {
     return { ok: false, error: '安全拦截：binaryPath 仅允许指向官方 agy / antigravity 可执行文件' };
   }

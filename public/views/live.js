@@ -615,7 +615,18 @@ function getLiveSessionDisplayName(key) {
   const k = String(key || '').trim();
   if (!k) return '';
   if (k === 'slang:learner') return '📚 黑话学习';
-  return String(liveSessionNames.get(k) || liveSessionsMap.get(k)?.displayName || '').trim();
+  const direct = String(liveSessionNames.get(k) || liveSessionsMap.get(k)?.displayName || '').trim();
+  if (direct) return direct;
+  const platMatch = /^(qq|wechat):(group|private):(\d+)$/i.exec(k);
+  if (platMatch && platMatch[1].toLowerCase() === 'qq') {
+    const bare = `${platMatch[2].toLowerCase()}:${platMatch[3]}`;
+    return String(liveSessionNames.get(bare) || liveSessionsMap.get(bare)?.displayName || '').trim();
+  }
+  if (/^(group|private):(\d+)$/i.test(k)) {
+    const qqKey = `qq:${k.toLowerCase()}`;
+    return String(liveSessionNames.get(qqKey) || liveSessionsMap.get(qqKey)?.displayName || '').trim();
+  }
+  return '';
 }
 
 function formatLiveSessionOption(key) {
@@ -653,6 +664,7 @@ function applyLiveSessionNames(mapObj) {
   syncLiveSessionSelects();
   renderLiveSessionChips();
   if (typeof rerenderUsageSessionNames === 'function') rerenderUsageSessionNames();
+  if (typeof refreshModelScopeNamesOnly === 'function') refreshModelScopeNamesOnly();
 }
 
 function setLiveConnState(state, text) {

@@ -18,6 +18,7 @@ import {
   SLANG_MAX_ENTRIES,
 } from '../slang-learner.js';
 import { evaluateSlangReaction } from '../turn-micro-tactics.js';
+import { isOnDemandPromptProfile, resolvePromptProfileFromConfig } from '../prompt-profile.js';
 
 export function createSlangRuntime({
   STATE_DIR,
@@ -386,10 +387,14 @@ export function createSlangRuntime({
       parts.push(`【私聊媒体工具】key="${currentKey}"；【会话令牌】${st.agentToken}。查看或发送收藏表情时必须带上此 key 和 token；仅限当前管理员私聊。`);
     }
     if (cfg.slang?.enabled !== false) {
+      const matchOnly = opts?.matchOnly !== undefined
+        ? Boolean(opts.matchOnly)
+        : isOnDemandPromptProfile(resolvePromptProfileFromConfig(cfg));
       const hasExplicitCtx = Boolean(opts && typeof opts === 'object' && Object.prototype.hasOwnProperty.call(opts, 'contextQuery'));
-      const contextQuery = hasExplicitCtx ? String(opts.contextQuery ?? '') : String(promptText ?? '');
+      const contextQuery = hasExplicitCtx ? String(opts.contextQuery ?? '') : (matchOnly ? '' : String(promptText ?? ''));
       const block = buildSlangContext(getSlangEntries(), cfg.slang?.injectMax ?? 8, currentKey, {
         contextQuery,
+        matchOnly,
         ...(opts && typeof opts === 'object' && typeof opts.rng === 'function' ? { rng: opts.rng } : {}),
         ...(opts && typeof opts === 'object' && opts.nowMs !== undefined ? { nowMs: opts.nowMs } : {}),
       });

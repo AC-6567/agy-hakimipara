@@ -13,6 +13,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { safeFetchBuffer, validateFetchUrl } from './safe-fetch.js';
 import { clearProxyTunnelPool, proxyAwareFetch, resetSystemProxyCache } from './system-proxy.js';
+import {
+  DEFAULT_IMAGEGEN_GUARD_CONFIG,
+  normalizeImagegenGuardConfig,
+  createImagegenGuard,
+} from './imagegen-guard.js';
 
 async function readResponseBytesLimited(res, maxBytes, label = '响应体') {
   const limit = Math.max(1024, Number(maxBytes) || (15 * 1024 * 1024));
@@ -75,6 +80,7 @@ export const DEFAULT_STUDIO_CONFIG = Object.freeze({
   autoSelfRefInImages: true,
   proactiveStrategy: 'on_request',
   situations: ['日常自拍', '摸鱼', '出门逛街', '深夜犯困'],
+  imagegenGuard: DEFAULT_IMAGEGEN_GUARD_CONFIG,
 });
 
 const MIME_TO_EXT = Object.freeze({
@@ -261,6 +267,15 @@ export function normalizeStudioConfig(raw = {}, prev = DEFAULT_STUDIO_CONFIG) {
     ? normalizeRefTags(src.situations)
     : (Array.isArray(base.situations) ? [...base.situations] : [...DEFAULT_STUDIO_CONFIG.situations]);
   const apiKey = src.apiKey !== undefined ? String(src.apiKey || '').trim().slice(0, 500) : String(base.apiKey || '');
+  const hasInlineGuardField = [
+    'whitelistEnabled', 'ownerExempt', 'allowGroups', 'allowPrivate',
+    'sessionCooldownSec', 'sessionHourlyLimit', 'globalDailyLimit',
+    'groupMemberDailyLimit', 'perGroupUserLimits',
+  ].some((k) => src[k] !== undefined);
+  const imagegenGuard = normalizeImagegenGuardConfig(
+    src.imagegenGuard !== undefined ? src.imagegenGuard : (hasInlineGuardField ? src : {}),
+    base.imagegenGuard || DEFAULT_IMAGEGEN_GUARD_CONFIG,
+  );
   return {
     provider,
     apiBaseUrl,
@@ -275,6 +290,7 @@ export function normalizeStudioConfig(raw = {}, prev = DEFAULT_STUDIO_CONFIG) {
     autoSelfRefInImages,
     proactiveStrategy,
     situations,
+    imagegenGuard,
   };
 }
 
@@ -1041,7 +1057,7 @@ export function buildRefImagePromptHint(matchedItems, { provider = 'agy-native' 
 /**
  * 创建受控 AGY 生图工作室参考图库实例（数据保存在 `<rootDir>/state/ref-images/`）。
  */
-export function createRefImageStore({ rootDir, atomicWriteJson, log = () => {} } = {}) {
+export function createRefImageStore({ rootDir, atomicWriteJson, getRootCfg = () => ({}), log = () => {} } = {}) {
   if (!rootDir) {
     throw new Error('createRefImageStore 缺少 rootDir 参数');
   }
@@ -1530,6 +1546,11 @@ export function createRefImageStore({ rootDir, atomicWriteJson, log = () => {} }
     return selected;
   }
 
+  const imagegenGuard = createImagegenGuard({
+    getConfig: () => getStudioConfig({ maskSecret: false }).imagegenGuard,
+    getRootCfg,
+  });
+
   return {
     refDir,
     indexFile,
@@ -1539,6 +1560,7 @@ export function createRefImageStore({ rootDir, atomicWriteJson, log = () => {} }
     setSelf,
     getStudioConfig,
     updateStudioConfig,
+    imagegenGuard,
     getSelfThumbCache,
     add,
     update,

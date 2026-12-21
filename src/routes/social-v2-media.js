@@ -10,6 +10,7 @@ import path from 'node:path';
 import { generateImageWithCodex } from '../codex-imagegen.js';
 import { getBeijingParts } from '../agy-daily-schedule.js';
 import { generateImageViaComfyUi, generateImageViaOpenAiCompat } from '../ref-image-lib.js';
+import { resolveTurnImageCallerContext } from '../imagegen-guard.js';
 import { formatForwardResponse } from '../forward.js';
 import { getImageDimensions, mimeFromBuffer, mimeFromUrl } from '../bridge/media-pipeline.js';
 import { truncateText } from '../md-to-plain.js';
@@ -63,6 +64,32 @@ function shouldRollbackImageQuota(err, { qqSendStarted = false } = {}) {
   const msg = String(err.message ?? err ?? '');
   if (AMBIGUOUS_SEND_ERR_RE.test(msg)) return false;
   return PRE_SEND_IMAGE_ERR_RE.test(msg);
+}
+
+function reserveImagegenGuardOrReject(ctx, canonicalKey, body, sendJson) {
+  const guard = ctx.refImageStore?.imagegenGuard;
+  if (!guard || typeof guard.reserve !== 'function') return { allowed: true, reservation: null };
+  const st = ctx.socialV2?.conversations?.get?.(canonicalKey) || null;
+  const caller = resolveTurnImageCallerContext({
+    st,
+    cfg: ctx.cfg || {},
+    sessionKey: canonicalKey,
+    isOwnerSession: typeof ctx.isOwnerSession === 'function' ? Boolean(ctx.isOwnerSession(canonicalKey)) : false,
+    replyToMessageId: body?.replyToMessageId,
+    atUserId: body?.atUserId,
+  });
+  const res = guard.reserve({
+    sessionKey: canonicalKey,
+    callerUserId: caller.userId,
+    isOwner: caller.isOwner,
+  });
+  if (!res.allowed) {
+    ctx.log?.(`[imagegen-guard] 拦截生图 ${canonicalKey} (${res.code || 'blocked'}): ${res.error}`);
+    const payload = { ok: false, error: res.error, code: res.code };
+    if (res.retryAfterSeconds > 0) payload.retryAfterSeconds = res.retryAfterSeconds;
+    sendJson(payload, res.status || 429);
+  }
+  return res;
 }
 
 function reserveGroupImageQuotaSync(ctx, kind, id, key, hasAt = false) {
@@ -211,9 +238,15 @@ export function createSocialV2MediaRoutes(ctx) {
         }
         return true;
       }
+      const igGuardRes = reserveImagegenGuardOrReject(ctx, canonicalKey, body, sendJson);
+      if (!igGuardRes.allowed) return true;
       const hasGenAt = body.atUserId !== undefined && body.atUserId !== null && String(body.atUserId).trim() !== '';
       const genReserve = reserveGroupImageQuotaSync(ctx, kind, id, canonicalKey, hasGenAt);
-      if (!genReserve.allowed) { sendJson({ ok: false, error: genReserve.reason }, 403); return true; }
+      if (!genReserve.allowed) {
+        if (igGuardRes.reservation) ctx.refImageStore?.imagegenGuard?.rollback?.(igGuardRes.reservation);
+        sendJson({ ok: false, error: genReserve.reason }, 403);
+        return true;
+      }
       const qqSendStarted = true;
       try {
         const result = await ctx.sendGeneratedImageV2(canonicalKey, imagePath, {
@@ -224,6 +257,9 @@ export function createSocialV2MediaRoutes(ctx) {
         ctx.appendActivity(`${key} [reserved2] 发送 AI 生成图片`);
         sendJson({ ok: true, key, messageId: result.messageId });
       } catch (error) {
+        if (igGuardRes.reservation && shouldRollbackImageQuota(error, { qqSendStarted })) {
+          ctx.refImageStore?.imagegenGuard?.rollback?.(igGuardRes.reservation);
+        }
         if (genReserve.committed && shouldRollbackImageQuota(error, { qqSendStarted })) {
           ctx.botPermissions.releaseImageQuota?.({ groupId: String(id), sessionKey: canonicalKey, reservation: genReserve.reservation });
         }
@@ -384,9 +420,15 @@ export function createSocialV2MediaRoutes(ctx) {
         return true;
       }
       if (ctx.shouldBlockSilentReply(canonicalKey)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403); return true; }
+      const igGuardRes = reserveImagegenGuardOrReject(ctx, canonicalKey, body, sendJson);
+      if (!igGuardRes.allowed) return true;
       const hasCodexAt = body.atUserId !== undefined && body.atUserId !== null && String(body.atUserId).trim() !== '';
       const codexReserve = reserveGroupImageQuotaSync(ctx, kind, id, canonicalKey, hasCodexAt);
-      if (!codexReserve.allowed) { sendJson({ ok: false, error: codexReserve.reason }, 403); return true; }
+      if (!codexReserve.allowed) {
+        if (igGuardRes.reservation) ctx.refImageStore?.imagegenGuard?.rollback?.(igGuardRes.reservation);
+        sendJson({ ok: false, error: codexReserve.reason }, 403);
+        return true;
+      }
 
       let outFile = '';
       let qqSendStarted = false;
@@ -562,6 +604,9 @@ export function createSocialV2MediaRoutes(ctx) {
           matchedRefImages: appliedRefImages,
         });
       } catch (error) {
+        if (igGuardRes.reservation && (!qqSendStarted || shouldRollbackImageQuota(error, { qqSendStarted }))) {
+          ctx.refImageStore?.imagegenGuard?.rollback?.(igGuardRes.reservation);
+        }
         if (codexReserve.committed && shouldRollbackImageQuota(error, { qqSendStarted })) {
           ctx.botPermissions.releaseImageQuota?.({ groupId: String(id), sessionKey: canonicalKey, reservation: codexReserve.reservation });
         }

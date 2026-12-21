@@ -575,6 +575,9 @@ export function createSnapshotAndNoticesRuntime({
     const ageMin = Math.max(0, Math.floor((now - Number(newest.time)) / 60000));
     const staleNow = ageMin >= chatMin;
     const tooOld = ageMin >= silentMin;
+    if (opts?.thinShell) {
+      return `【当前时间】${localClockText(now)}（最新消息：${sender}，${ageText}前，${localClockText(newest.time)}）。\n\n`;
+    }
     if (opts?.compact && !staleNow) {
       return `【时间】现在 ${localClockText(now)}；最新来自「${sender}」（${ageText}前，${localClockText(newest.time)}）。\n\n`;
     }

@@ -255,9 +255,9 @@ test('Bug 4 & Bug 5: 全站 .has-lg-thumb 定位与层级统一 + 省电/磨砂�
     assert.ok(gdCss.includes(sel), `google-dark.css 缺少统一规则: ${sel}`);
   }
 
-  // 模型卡顶部省略号与容器自适应防截断网格
+  // 模型卡顶部省略号与单行对齐网格（窄屏自动回退自适应防截断）
   assert.match(lgCss, /\.ms-tier-hint\s*\{[^}]*text-overflow:\s*ellipsis/);
-  assert.match(lgCss, /\.ms-vendor-group-grid[\s\S]{0,160}grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(192px,\s*1fr\)\)/);
+  assert.match(lgCss, /\.ms-vendor-group-grid\s*\{\s*display:\s*grid;\s*grid-template-columns:\s*repeat\(var\(--ms-grid-cols,\s*6\),\s*minmax\(0,\s*1fr\)\)/);
 });
 
 test('Bug 6: 桌宠右键大小菜单对齐控制台 5 档 (XS/S/M/L/XL) 且 interop-weaver 自动前向编织上游 3 档代码', () => {

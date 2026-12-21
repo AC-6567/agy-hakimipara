@@ -1204,6 +1204,20 @@ export function createSendChainAndPromptQueue(deps) {
     } else if (!livePromptPreview && typeof summarizePromptForLivePreview === 'function') {
       livePromptPreview = summarizePromptForLivePreview(promptText);
     }
+    if (!slangContextQuery) {
+      try {
+        const v2St = typeof getSocialV2State === 'function' ? getSocialV2State(key) : null;
+        const unreadMsgs = Array.isArray(v2St?.unread) ? v2St.unread : [];
+        const recentMsgs = Array.isArray(v2St?.recentMessages) ? v2St.recentMessages : [];
+        const pool = unreadMsgs.length > 0 ? unreadMsgs.slice(-12) : recentMsgs.slice(-6);
+        slangContextQuery = pool
+          .filter((m) => m && !m.isSelf)
+          .map((m) => String(m.plain || m.text || ''))
+          .filter(Boolean)
+          .join('\n')
+          .trim();
+      } catch {}
+    }
     const rawWithSlang = withSlangContext(promptText, key, { contextQuery: slangContextQuery });
     const slangFits = rawWithSlang.length <= promptCharBudget || rawWithSlang.length === promptText.length;
     let preBudgetPrompt = slangFits ? rawWithSlang : promptText;

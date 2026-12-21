@@ -387,7 +387,7 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
    * 生成唤醒注入提示词片段（严格按目标会话身份过滤可见性）
    * @param {{ isOwnerSession: boolean, isGroupSession: boolean }} ctx
    */
-  function buildPromptInjection({ isOwnerSession = false, isGroupSession = false, contextQuery = '' } = {}) {
+  function buildPromptInjection({ isOwnerSession = false, isGroupSession = false, contextQuery = '', onlyRelevant = false } = {}) {
     const cfg = normalizeSharedMemoryConfig(getConfig());
     if (!cfg.enabled || cfg.promptInjectMax <= 0) return '';
     if (isOwnerSession && !cfg.injectOwnerPrivate) return '';
@@ -401,17 +401,18 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
     if (!visiblePool.length) return '';
 
     const cleanQuery = String(contextQuery || '').trim();
+    if (onlyRelevant && !cleanQuery) return '';
     const items = selectHybridMemories(visiblePool, {
       queryText: cleanQuery,
       limit: cfg.promptInjectMax,
       getText: (it) => it.content,
       // 未改动的条目保持对象身份，仅复用 BM25 分词统计，不缓存权限或召回结果。
       getDocumentKey: (it) => it,
-      isPinned: (it) => Boolean(it.pinned),
+      isPinned: onlyRelevant ? () => false : (it) => Boolean(it.pinned),
       getTime: (it) => Number(it.updatedAt) || 0,
       ...(cleanQuery ? {
         chitchatGate: true,
-        minEvidenceC: 0.28,
+        minEvidenceC: onlyRelevant ? 0.32 : 0.28,
         skipRecencyFillOnNonEmptyQuery: true,
       } : {}),
     });

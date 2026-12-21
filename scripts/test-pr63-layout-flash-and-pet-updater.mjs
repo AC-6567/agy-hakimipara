@@ -12,10 +12,11 @@ test('Fix 1 & 2: 模型卡片采用容器自适应最小宽度防截断，省电
   const gdCss = fs.readFileSync(path.join(ROOT, 'public', 'styles', 'google-dark.css'), 'utf8');
   const modelsJs = fs.readFileSync(path.join(ROOT, 'public', 'views', 'models.js'), 'utf8');
 
-  assert.match(lgCss, /\.ms-vendor-group-grid[\s\S]{0,160}repeat\(auto-fill,\s*minmax\(192px,\s*1fr\)\)/);
+  assert.match(lgCss, /\.ms-vendor-group-grid\s*\{\s*display:\s*grid;\s*grid-template-columns:\s*repeat\(var\(--ms-grid-cols,\s*6\),\s*minmax\(0,\s*1fr\)\)/);
   assert.match(lgCss, /#section-engine\s+\.ms-config-grid\s*\{\s*display:\s*grid;\s*grid-template-columns:\s*1fr;/);
   assert.match(modelsJs, /grpWrap\.style\.gridColumn\s*=\s*'1 \/ -1'/);
   assert.match(modelsJs, /btn\.title\s*=\s*fam\.desc\s*\?/);
+  assert.match(modelsJs, /mDesc\.textContent\s*=\s*fam\.familyType/);
 
   assert.match(
     gdCss,

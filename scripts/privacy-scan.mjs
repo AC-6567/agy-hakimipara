@@ -51,6 +51,7 @@ const DEFAULT_RULES = {
     { path: 'src/ncm-together.js', rules: ['疑似令牌/密钥（高熵串）'] },
     { path: 'public/console.html', rules: ['疑似凭据赋值（有实际值）'] },
     { path: 'public/views/onboarding.js', rules: ['疑似凭据赋值（有实际值）'] },
+    { path: 'public/views/onboarding-wechat.js', rules: ['疑似凭据赋值（有实际值）'] },
     { path: 'scripts/test-onebot-client.mjs', rules: ['疑似凭据赋值（有实际值）'] },
     { path: 'scripts/test-agy-client.mjs', rules: ['疑似凭据赋值（有实际值）'] },
     { path: 'scripts/test-issue-30-openai-gemini-backend.mjs', rules: ['疑似凭据赋值（有实际值）'] },

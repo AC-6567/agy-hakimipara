@@ -206,7 +206,23 @@ export function createContactsAndSessionRunner({
     onebotHealth.goodCheckedAt = Date.now();
   }
 
+  const wechatIdMapNames = {
+    groups: new Map(),
+    friends: new Map(),
+  };
+  let lastWechatIdMapMtimeMs = -1;
+
   function seedWechatEntityIdsFromIdMap() {
+    let mtimeMs = -2;
+    try {
+      const st = WECHAT_ID_MAP_FILE ? fs.statSync(WECHAT_ID_MAP_FILE) : null;
+      if (!st) return;
+      mtimeMs = Number(st.mtimeMs || 0);
+    } catch {
+      return;
+    }
+    if (mtimeMs === lastWechatIdMapMtimeMs) return;
+    lastWechatIdMapMtimeMs = mtimeMs;
     const idMapData = readJsonSafe(WECHAT_ID_MAP_FILE, null);
     const entries = idMapData?.entries;
     if (!entries || typeof entries !== 'object') return;
@@ -215,8 +231,14 @@ export function createContactsAndSessionRunner({
       const numId = String(item.id ?? '').trim();
       if (!/^\d+$/.test(numId)) continue;
       const isGroup = item.is_group === true || String(k).startsWith('g:');
-      if (isGroup) wechatEntityIds.groups.add(numId);
-      else wechatEntityIds.friends.add(numId);
+      const rawName = sanitizeDisplayName(item.remark || item.name || item.nickname || '', isGroup ? 50 : 40);
+      if (isGroup) {
+        wechatEntityIds.groups.add(numId);
+        if (rawName) wechatIdMapNames.groups.set(numId, rawName);
+      } else {
+        wechatEntityIds.friends.add(numId);
+        if (rawName && rawName !== '私聊') wechatIdMapNames.friends.set(numId, rawName);
+      }
     }
   }
 
@@ -390,9 +412,9 @@ export function createContactsAndSessionRunner({
   }
 
   function seedContactsCacheFromDiskImpl() {
+    seedWechatEntityIdsFromIdMap();
     if (memContactsCache.hydrated) return;
     memContactsCache.hydrated = true;
-    seedWechatEntityIdsFromIdMap();
     const saved = readJsonSafe(CONTACTS_CACHE_FILE, null);
     if (saved && typeof saved === 'object') {
       for (const platform of ['qq', 'wechat']) {
@@ -573,16 +595,23 @@ export function createContactsAndSessionRunner({
       const lastFail = Number(missingGroupProbeCooldown.get(gid) || 0);
       if (lastFail > 0 && now - lastFail < 300_000) continue;
       targets.push(gid);
-      if (targets.length >= 4) break;
+      if (targets.length >= 20) break;
     }
     if (!targets.length) return;
     const resolvedGroups = [];
     await Promise.allSettled(targets.map(async (gid) => {
       try {
-        const info = await bot.request('get_group_info', { group_id: Number(gid) }, { timeoutMs: 1800 });
-        const gName = sanitizeDisplayName(info?.group_name || info?.name || '', 50);
-        if (gName) resolvedGroups.push({ group_id: gid, group_name: gName, platform: 'qq' });
-        else missingGroupProbeCooldown.set(gid, now);
+        const info = typeof bot.call === 'function'
+          ? await bot.call('get_group_info', { group_id: Number(gid) }, { timeoutMs: 1800 })
+          : await bot.request('get_group_info', { group_id: Number(gid) }, { timeoutMs: 1800 });
+        const payload = (info?.data && typeof info.data === 'object') ? info.data : info;
+        const gName = sanitizeDisplayName(payload?.group_name || payload?.groupName || payload?.name || '', 50);
+        if (gName) {
+          missingGroupProbeCooldown.delete(gid);
+          resolvedGroups.push({ group_id: gid, group_name: gName, platform: 'qq' });
+        } else {
+          missingGroupProbeCooldown.set(gid, now);
+        }
       } catch {
         missingGroupProbeCooldown.set(gid, now);
       }
@@ -599,11 +628,30 @@ export function createContactsAndSessionRunner({
     if (!key || typeof key !== 'string') return {};
     const parsed = parsePlatformKey(key);
     if (!parsed) return {};
+    seedWechatEntityIdsFromIdMap();
     if (parsed.kind === 'group') {
       const gid = parsed.id;
-      const gNameRaw = parsed.explicit
+      let gNameRaw = parsed.explicit
         ? contacts.groupPlatformMap?.get(contactCompositeKey(parsed.platform, gid))
         : contacts.groupMap?.get(gid);
+      if (!gNameRaw && parsed.explicit && !contactPauses[parsed.platform]?.groups) {
+        const oppositeHas = parsed.platform === 'qq'
+          ? wechatEntityIds.groups.has(gid)
+          : qqEntityIds.groups.has(gid);
+        if (!oppositeHas) gNameRaw = contacts.groupMap?.get(gid);
+      }
+      const isWechatGroup = parsed.platform === 'wechat'
+        || (!parsed.explicit && wechatEntityIds.groups.has(gid) && !qqEntityIds.groups.has(gid));
+      if (!gNameRaw && isWechatGroup && !contactPauses.wechat.groups) {
+        gNameRaw = wechatIdMapNames.groups.get(gid) || '';
+      }
+      if (!gNameRaw) {
+        try {
+          const convMap = getSocialV2()?.conversations;
+          const conv = convMap?.get(key) || ((!parsed.explicit || parsed.platform === 'qq') ? convMap?.get(`group:${gid}`) : null);
+          gNameRaw = conv?.groupName || conv?.title || '';
+        } catch {}
+      }
       const groupName = sanitizeDisplayName(gNameRaw || '', 50);
       return groupName ? { displayName: groupName, groupName } : {};
     }
@@ -615,6 +663,11 @@ export function createContactsAndSessionRunner({
       const remark = sanitizeDisplayName(fInfo?.remark || '', 40);
       let nickname = sanitizeDisplayName(fInfo?.nickname || '', 40);
       if (nickname === '私聊') nickname = '';
+      const isWechatFriend = parsed.platform === 'wechat'
+        || (!parsed.explicit && wechatEntityIds.friends.has(uid) && !qqEntityIds.friends.has(uid));
+      if (!remark && !nickname && isWechatFriend && !contactPauses.wechat.contacts) {
+        nickname = sanitizeDisplayName(wechatIdMapNames.friends.get(uid) || '', 40);
+      }
       if (!remark && !nickname) {
         try {
           const prof = sqliteMemory?.getMemberDetail({ groupId: 'private', userId: uid })?.profile;

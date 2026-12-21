@@ -845,13 +845,13 @@ button.ms-scope-item.is-active {
 .ms-model-grid { margin-bottom: 14px; }
 .ms-vendor-group { display: flex; flex-direction: column; min-width: 0; }
 .ms-vendor-group-head { font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: 0.03em; margin: 0 0 5px 2px; }
-.ms-vendor-group-grid,
-.ms-vendor-group-grid[data-cols="5"],
-.ms-vendor-group-grid[data-cols="4"],
-.ms-vendor-group-grid[data-cols="2"] { display: grid; grid-template-columns: repeat(auto-fill, minmax(192px, 1fr)); gap: 8px; }
-.ms-vendor-group-grid[data-cols="1"] { display: grid; grid-template-columns: minmax(192px, 320px); gap: 8px; }
+.ms-vendor-group-grid { display: grid; grid-template-columns: repeat(var(--ms-grid-cols, 6), minmax(0, 1fr)); gap: 8px; }
+.ms-vendor-group-grid[data-cols="1"] { display: grid; grid-template-columns: minmax(160px, 280px); gap: 8px; }
+@media (max-width: 1100px) {
+  .ms-vendor-group-grid { grid-template-columns: repeat(auto-fill, minmax(145px, 1fr)); }
+}
 @media (max-width: 480px) {
-  .ms-vendor-group-grid, .ms-vendor-group-grid[data-cols="5"], .ms-vendor-group-grid[data-cols="4"], .ms-vendor-group-grid[data-cols="2"], .ms-vendor-group-grid[data-cols="1"] { grid-template-columns: 1fr; }
+  .ms-vendor-group-grid, .ms-vendor-group-grid[data-cols="1"] { grid-template-columns: 1fr; }
 }
 button.ms-model-card {
   position: relative;
@@ -3907,8 +3907,8 @@ section#section-engine.card { padding: 13px 18px; border-radius: 20px; }
 #section-engine .ms-active-bar button.small { padding: 3px 9px; font-size: 11.5px; }
 #section-engine .ms-step-title { font-size: 12.5px; font-weight: 600; color: var(--text-secondary); }
 #section-engine .ms-model-studio-body { margin-bottom: 10px; }
-#section-engine button.ms-model-card { padding: 10px 13px; min-height: 54px; border-radius: 14px; }
-#section-engine .ms-vendor-group-grid[data-cols="5"] button.ms-model-card { padding: 9px 10px; }
+#section-engine button.ms-model-card { padding: 9px 11px; min-height: 50px; border-radius: 14px; }
+#section-engine .ms-vendor-group-grid button.ms-model-card { padding: 9px 10px; }
 #dshEffortSideEffect:empty { display: none; }
 #obAgyEngineDetails { width: 100%; margin-top: 8px !important; padding: 0 !important; border-radius: 10px !important; }
 #obAgyEngineDetails > summary { padding: 5px 28px 5px 12px !important; font-size: 12px; min-height: 28px; }

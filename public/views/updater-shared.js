@@ -1251,6 +1251,9 @@ async function fetchContactsQuietly({ manual = false } = {}) {
     if (typeof applyLiveSessionNames === 'function' && Object.keys(namePatch).length > 0) {
       applyLiveSessionNames(namePatch);
     }
+    if (typeof refreshModelScopeNamesOnly === 'function') {
+      refreshModelScopeNamesOnly();
+    }
 
     // 新用户尚未配置任何白名单且暂无会话时，自动切到「全部」视图方便直接拨开关勾选
     if (typeof maybeSwitchSessionsFilterForEmptySetup === 'function') {

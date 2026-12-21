@@ -915,6 +915,25 @@ async function loadAgyStudioConfig() {
     if (comfyNegEl) comfyNegEl.value = c.comfyuiNegativePrompt ?? '';
     const comfyWfEl = document.getElementById('studioComfyWorkflowJson');
     if (comfyWfEl) comfyWfEl.value = c.comfyuiWorkflowJson || '';
+    const ig = c.imagegenGuard && typeof c.imagegenGuard === 'object' ? c.imagegenGuard : {};
+    const igWlEl = document.getElementById('studioIgWhitelistEnabled');
+    if (igWlEl) igWlEl.checked = ig.whitelistEnabled === true;
+    const igOwnerEl = document.getElementById('studioIgOwnerExempt');
+    if (igOwnerEl) igOwnerEl.checked = ig.ownerExempt !== false;
+    const igGroupsEl = document.getElementById('studioIgAllowGroups');
+    if (igGroupsEl) igGroupsEl.value = Array.isArray(ig.allowGroups) ? ig.allowGroups.join(', ') : '';
+    const igPrivEl = document.getElementById('studioIgAllowPrivate');
+    if (igPrivEl) igPrivEl.value = Array.isArray(ig.allowPrivate) ? ig.allowPrivate.join(', ') : '';
+    const igCdEl = document.getElementById('studioIgCooldownSec');
+    if (igCdEl) igCdEl.value = String(ig.sessionCooldownSec ?? 0);
+    const igHrEl = document.getElementById('studioIgHourlyLimit');
+    if (igHrEl) igHrEl.value = String(ig.sessionHourlyLimit ?? 0);
+    const igDayEl = document.getElementById('studioIgGlobalDailyLimit');
+    if (igDayEl) igDayEl.value = String(ig.globalDailyLimit ?? 0);
+    const igMemEl = document.getElementById('studioIgMemberDailyLimit');
+    if (igMemEl) igMemEl.value = String(ig.groupMemberDailyLimit ?? 0);
+    const igRulesEl = document.getElementById('studioIgPerGroupUserLimits');
+    if (igRulesEl) igRulesEl.value = String(ig.perGroupUserLimits || '');
   } catch {}
 }
 
@@ -1067,6 +1086,17 @@ document.getElementById('studioSaveCfgBtn')?.addEventListener('click', async fun
       comfyuiCfg: Number(document.getElementById('studioComfyCfg')?.value || 7),
       comfyuiNegativePrompt: document.getElementById('studioComfyNegPrompt')?.value?.trim() ?? '',
       comfyuiWorkflowJson: document.getElementById('studioComfyWorkflowJson')?.value?.trim() || '',
+      imagegenGuard: {
+        whitelistEnabled: document.getElementById('studioIgWhitelistEnabled')?.checked === true,
+        ownerExempt: document.getElementById('studioIgOwnerExempt')?.checked !== false,
+        allowGroups: document.getElementById('studioIgAllowGroups')?.value || '',
+        allowPrivate: document.getElementById('studioIgAllowPrivate')?.value || '',
+        sessionCooldownSec: Number(document.getElementById('studioIgCooldownSec')?.value || 0),
+        sessionHourlyLimit: Number(document.getElementById('studioIgHourlyLimit')?.value || 0),
+        globalDailyLimit: Number(document.getElementById('studioIgGlobalDailyLimit')?.value || 0),
+        groupMemberDailyLimit: Number(document.getElementById('studioIgMemberDailyLimit')?.value || 0),
+        perGroupUserLimits: document.getElementById('studioIgPerGroupUserLimits')?.value || '',
+      },
     };
     const keyInput = document.getElementById('studioApiKey')?.value?.trim() || '';
     if (keyInput) body.apiKey = keyInput;

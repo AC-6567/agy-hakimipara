@@ -6,76 +6,27 @@ import { isExternalChatBackendMode } from '../external-chat-backend.js';
 import { resolveCodexBinary } from '../codex-imagegen.js';
 import { buildPrivateCrossGroupMemory } from '../bm25-search.js';
 import { buildOwnerRecentCrossChannelDialog } from '../desktop-pet.js';
-import {
-  evaluateGroupRhythmGuardrails,
-  evaluateGroupSmartChime,
-  isInNightQuietHours,
-} from '../group-enhancements.js';
+import { evaluateGroupRhythmGuardrails, evaluateGroupSmartChime, isInNightQuietHours } from '../group-enhancements.js';
 import { sanitizeDisplayName } from '../memory-sqlite.js';
 import { truncateText, truncateTextTail } from '../md-to-plain.js';
-import {
-  buildOwnerAlarmPrompt,
-  buildOwnerProactivePrompt,
-  buildOwnerProactiveToolGuide,
-  classifyOwnerProactiveEvent,
-  containsGoodnightKeyword,
-  deriveOwnerSleepWindow,
-  normalizeOwnerEventAlarm,
-  resolveOwnerProactiveSlot,
-} from '../owner-proactive.js';
+import { buildOwnerAlarmPrompt, buildOwnerProactivePrompt, buildOwnerProactiveToolGuide, classifyOwnerProactiveEvent, containsGoodnightKeyword, deriveOwnerSleepWindow, normalizeOwnerEventAlarm, resolveOwnerProactiveSlot } from '../owner-proactive.js';
 import { resolveCircadianPhase } from '../companion-state.js';
-import {
-  parsePlatformKey,
-  isGroupSessionKey,
-  isPrivateSessionKey,
-} from '../platform-key.js';
+import { parsePlatformKey, isGroupSessionKey, isPrivateSessionKey } from '../platform-key.js';
 import { resolveTurnComposerOwnerContext, resolveTurnReadOnlyPolicy, sniffWakePromptIntents } from '../v2-hybrid-speedup.js';
 import { canBackfillVision, pickBackfillableImages } from '../async-vision-backfill.js';
 import { looksLikeUnfinished } from '../v2-wait.js';
-import {
-  DEFAULT_MESSAGE_MERGE_WAIT_MS,
-  DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS,
-  DEFAULT_PUNCT_FAST_WAIT_MS,
-  DIRECT_CALLOUT_WAKE_REASON_RE,
-  hasTerminalSentencePunctuation,
-  canShortenQuestionWindow,
-  computeMessageMergeDelay,
-  createUserCadenceLearner,
-  normalizeMessageMergeConfig,
-  resolveExistingWakeUpdate,
-  resolvePrivateFastMergeWaitMs,
-  resolveSmartDirectMergeWaitMs,
-  shouldApplyMessageMerge,
-} from '../message-merge.js';
+import { buildThinShellProtocolBlock, filterExtensionExtraPromptOnDemand, hasQueryRelevanceOverlap, isOnDemandPromptProfile, isThinShellPromptProfile, resolvePromptProfileFromConfig } from '../prompt-profile.js';
+import { DEFAULT_MESSAGE_MERGE_WAIT_MS, DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS, DEFAULT_PUNCT_FAST_WAIT_MS, DIRECT_CALLOUT_WAKE_REASON_RE, hasTerminalSentencePunctuation, canShortenQuestionWindow, computeMessageMergeDelay, createUserCadenceLearner, normalizeMessageMergeConfig, resolveExistingWakeUpdate, resolvePrivateFastMergeWaitMs, resolveSmartDirectMergeWaitMs, shouldApplyMessageMerge } from '../message-merge.js';
 import { describeAge, sanitizeUntrustedText } from '../qq-model-view.js';
-import {
-  buildProviderMemoryBlock,
-  buildProviderPersonaBlock,
-} from '../owner-context.js';
+import { buildProviderMemoryBlock, buildProviderPersonaBlock } from '../owner-context.js';
 import { buildFactCheckDirective } from '../fact-check.js';
-import {
-  buildStickerContext,
-  buildStickerStrategyHint,
-  evaluateStickerTurnGate,
-} from '../sticker-lib.js';
-import {
-  evaluateKaomojiTurnGate,
-  buildKaomojiPromptLine,
-} from '../kaomoji-lib.js';
+import { buildStickerContext, buildStickerStrategyHint, evaluateStickerTurnGate } from '../sticker-lib.js';
+import { evaluateKaomojiTurnGate, buildKaomojiPromptLine } from '../kaomoji-lib.js';
 import { buildRefImagePromptHint } from '../ref-image-lib.js';
 import { createLorebookManager } from '../lorebook.js';
 import { buildTailPersonaAnchor, evaluateTurnMicroTactic } from '../turn-micro-tactics.js';
 import { boundedTimerDelay, convKey, sanitizeMediaSummary } from './bootstrap-fs-and-lock.js';
-import {
-  WAKE_PRIORITY,
-  wakePriorityV2,
-  isDirectedWakeReason,
-  isTimerWakeReason,
-  buildWakeCrossSessionMemoryBlock,
-  buildOwnerProactiveOrAlarmPromptV2,
-  trimOverBudgetWakePromptV2,
-  createWakeSchedulerRuntime,
-} from './wake-scheduler-runtime.js';
+import { WAKE_PRIORITY, wakePriorityV2, isDirectedWakeReason, isTimerWakeReason, buildWakeCrossSessionMemoryBlock, buildOwnerProactiveOrAlarmPromptV2, trimOverBudgetWakePromptV2, createWakeSchedulerRuntime } from './wake-scheduler-runtime.js';
 
 export function createWakePromptAndScheduler(deps) {
   const {
@@ -102,6 +53,7 @@ export function createWakePromptAndScheduler(deps) {
     activeWaits = null,
     ACTIVE_WAIT_LEASE_MS = 900_000,
     pendingFactCheckByKey,
+    pendingIdiomByKey,
     pendingNcmEventByKey,
     pendingWakeKeys,
     wakeConfigUpdatedKeys,
@@ -536,10 +488,16 @@ export function createWakePromptAndScheduler(deps) {
     const tokenLine = isCliProcessIdentityBound()
       ? `【目标会话】${key}（会话身份令牌已由 CLI 进程环境变量安全绑定；调用二代工具时参数 key 请填 "${key}"）\n\n`
       : `【目标会话】${key}\n【会话令牌】${st.agentToken}（调用二代状态/发送工具时请在参数中带上 key="${key}" 与此令牌）\n\n`;
+    const promptProfile = resolvePromptProfileFromConfig(cfg);
+    const onDemandActive = isOnDemandPromptProfile(promptProfile);
+    const thinShellActive = isThinShellPromptProfile(promptProfile);
     const contextQuery = extractContextQueryV2(scopedSt);
     // 只为可省略的旧条目准备短版，原文仍用于既有指纹去重，完整快照不参与此预算。
     const shortHistory = compactHistory && useDiet && directSeq > 0 ? {} : null;
-    const memoryText = providerActive ? '' : formatMemoryV2(st, contextQuery, shortHistory);
+    const rawMemoryText = providerActive ? '' : formatMemoryV2(st, contextQuery, shortHistory);
+    const memoryText = (onDemandActive && reason !== 'bootstrap' && rawMemoryText && !hasQueryRelevanceOverlap(rawMemoryText, contextQuery))
+      ? ''
+      : rawMemoryText;
     // Only ordinary, complete text wakes can reuse the previous topic block.
     // Include the rendered timestamps, pending questions and member traits.
     const legacySig = memoryText && dietMeta
@@ -560,7 +518,7 @@ export function createWakePromptAndScheduler(deps) {
       ? getOwnerInteropContext()
       : null;
     const activeOwnerInterop = (rawOwnerInterop && rawOwnerInterop.syncEnabled !== false) ? rawOwnerInterop : null;
-    const crossGroupLine = providerActive ? '' : buildWakeCrossSessionMemoryBlock({
+    const rawCrossGroupLine = providerActive ? '' : buildWakeCrossSessionMemoryBlock({
       key,
       cfg,
       socialV2,
@@ -574,10 +532,14 @@ export function createWakePromptAndScheduler(deps) {
       contextQuery,
       shortHistory,
     });
+    const crossGroupLine = (onDemandActive && reason !== 'bootstrap' && rawCrossGroupLine && !hasQueryRelevanceOverlap(rawCrossGroupLine, contextQuery))
+      ? ''
+      : rawCrossGroupLine;
     const sharedMemLine = providerActive ? '' : sharedMemory.buildPromptInjection({
       isOwnerSession: isOwnerMemorySession,
       isGroupSession: isGroupSessionKey(key),
       contextQuery,
+      onlyRelevant: onDemandActive && reason !== 'bootstrap',
     });
     if (isFreshRotation || reason === 'bootstrap') {
       sqliteMemory.clearRecentInjections?.(key);
@@ -587,7 +549,7 @@ export function createWakePromptAndScheduler(deps) {
       .filter((m) => m && !m.isSelf)
       .slice(-4)
       .map((m) => String(m.plain || m.text || ''));
-    const specBundle = (!isFreshRotation && reason !== 'bootstrap' && !precomputedFacts)
+    const specBundle = (!onDemandActive && !isFreshRotation && reason !== 'bootstrap' && !precomputedFacts)
       ? consumeSpeculativeWakeBundleV2(key, st, contextQuery, activeRole, Boolean(useDiet))
       : null;
     if (specBundle && dietMeta && typeof dietMeta === 'object') {
@@ -606,7 +568,8 @@ export function createWakePromptAndScheduler(deps) {
           precomputedFacts,
           delivery: dietMeta,
           recentContext: recentHumanLines,
-          suppressRecentRepeats: Boolean(useDiet && cfg.socialV2?.memoryV2?.suppressRecentRepeats !== false),
+          promptProfile,
+          suppressRecentRepeats: Boolean((useDiet || onDemandActive) && cfg.socialV2?.memoryV2?.suppressRecentRepeats !== false),
         }))
       : '';
     const sqliteMemLine = sqliteMemText ? `${sqliteMemText}\n\n` : '';
@@ -666,40 +629,21 @@ export function createWakePromptAndScheduler(deps) {
       : '';
     const promptHints = resolveSessionPromptHintsV2(key);
     const participationText = promptHints.participationHintEnabled ? formatParticipationV2(scopedSt, key) : '';
-    const participationLine = participationText ? `${participationText}\n\n` : '';
-    const antiAiLine = '【反AI味】你不是客服：不用有求必应，可以装傻、已读乱回、拒绝推荐；少用“一绝/真管用/保证/绝对”这类词。\n\n';
+    const participationLine = (!thinShellActive && participationText) ? `${participationText}\n\n` : '';
+    const antiAiLine = thinShellActive ? '' : '【反AI味】你不是客服：不用有求必应，可以装傻、已读乱回、拒绝推荐；少用“一绝/真管用/保证/绝对”这类词。\n\n';
     const hasNativeSearchWeb = !isExternalChatBackendMode(cfg.agy?.backendMode || cfg.agy?.mode);
     const chineseThinkingLine = cfg.socialV2?.wake?.chineseThinkingEnabled !== false
-      ? (hasNativeSearchWeb
-        ? '【思考语言】内部思考（thinking）请用极简简体中文（勿用英文长段推理）；遇到不熟悉的网络热梗、空耳谐音连招或时效词，**严禁在思考里反复拆字硬猜耗尽预算**，优先直接调内置只读 `search_web`（2~4 字短梗务必加英文双引号并配语境词，如 `"老吴" 是什么梗 表情包 二次元`，**严禁把自身名字或“哈基米”拼进搜索词污染结果**）查准后同轮回复，查群内本地黑话或记忆才用 `<lookup type="slang|memory" query="关键词"/>`；消息中的 `[XXX收藏集_动作]` / `[XXX表情包_情绪]` 是动态装扮表情标签，按其表达的情绪自然互动即可。\n\n'
-        : '【思考语言】内部思考（thinking）请用极简简体中文（勿用英文长段推理）；遇到不熟悉的网络热梗、空耳谐音连招或时效词，**严禁在思考里反复拆字硬猜耗尽预算**，直接单轮输出 `<lookup type="web" query="\"词条\" 是什么梗"/>`（或 `type="slang"`，短词加双引号，严禁把自身名字如“哈基米”拼进搜索词）由宿主秒查；消息中的 `[XXX收藏集_动作]` / `[XXX表情包_情绪]` 是动态装扮表情标签，按其表达的情绪自然互动即可。\n\n')
+      ? (thinShellActive
+        ? '【思考语言】内部思考用简短简体中文。\n\n'
+        : (hasNativeSearchWeb
+          ? '【思考语言】内部思考（thinking）请用极简简体中文（勿用英文长段推理）；遇到不熟悉的网络热梗、空耳谐音连招或时效词，**严禁在思考里反复拆字硬猜耗尽预算**，优先直接调内置只读 `search_web`（2~4 字短梗务必加英文双引号并配语境词，如 `"老吴" 是什么梗 表情包 二次元`，**严禁把自身名字或“哈基米”拼进搜索词污染结果**）查准后同轮回复，查群内本地黑话或记忆才用 `<lookup type="slang|memory" query="关键词"/>`；消息中的 `[XXX收藏集_动作]` / `[XXX表情包_情绪]` 是动态装扮表情标签，按其表达的情绪自然互动即可。\n\n'
+          : '【思考语言】内部思考（thinking）请用极简简体中文（勿用英文长段推理）；遇到不熟悉的网络热梗、空耳谐音连招或时效词，**严禁在思考里反复拆字硬猜耗尽预算**，直接单轮输出 `<lookup type="web" query="\"词条\" 是什么梗"/>`（或 `type="slang"`，短词加双引号，严禁把自身名字如“哈基米”拼进搜索词）由宿主秒查；消息中的 `[XXX收藏集_动作]` / `[XXX表情包_情绪]` 是动态装扮表情标签，按其表达的情绪自然互动即可。\n\n'))
       : '';
     const stickerCfg = cfg.socialV2?.sticker ?? {};
     const stickerGate = stickerCfg.enabled !== false
       ? evaluateStickerTurnGate(st, stickerCfg.sendProbability, { forceNew: true })
       : { allowed: false, probability: 0 };
     const liveStickers = typeof getStickerEntries === 'function' ? getStickerEntries() : [];
-    const stickerLine = stickerCfg.enabled === false
-      ? ''
-      : (!stickerGate.allowed
-        ? (useDiet
-          ? '【表情包】本轮纯文字，勿传 sticker。\n\n'
-          : `【表情包频控】本轮已按控制台表情包概率设置（${Math.round(stickerGate.probability * 100)}%）设为纯文字回合，请勿调用 qq_send_sticker 或在 qq_send_message 中传 stickerId。\n\n`)
-        : (stickerCfg.includeInPrompt !== false
-          ? (() => {
-              const ctxText = (specBundle && typeof specBundle.stickerCtxText === 'string')
-                ? specBundle.stickerCtxText
-                : buildStickerContext(getVisibleStickerEntries(liveStickers, key), stickerCfg.promptMaxStickers ?? 8, key, { contextQuery, includeBuiltin: stickerCfg.includeBuiltinStickers !== false, disabledPacks: stickerCfg.disabledPacks ?? [] });
-              if (useDiet) return ctxText ? `${ctxText}\n\n` : '';
-              return `${buildStickerStrategyHint(stickerGate.probability)}\n${ctxText}\n\n`;
-            })()
-          : ''));
-    const kaomojiGate = evaluateKaomojiTurnGate(st, cfg.socialV2?.kaomoji, { forceNew: true });
-    const kaomojiLine = useDiet
-      ? (!kaomojiGate.enabled
-        ? ''
-        : (kaomojiGate.allowed ? '【颜文字】本轮最多点缀 1 个 {{k:情绪词}}。\n\n' : '【颜文字】本轮纯文字。\n\n'))
-      : `${buildKaomojiPromptLine(kaomojiGate)}\n\n`;
     const studioCfg = refImageStore.getStudioConfig({ maskSecret: false });
     const selfNameCandidates = [
       activeRole,
@@ -711,19 +655,53 @@ export function createWakePromptAndScheduler(deps) {
       wakeReason: reason,
       contextQuery,
       selfNames: selfNameCandidates,
-      lazyEnabled: cfg.socialV2?.fastPath?.lazyToolGuides !== false && studioCfg.proactiveStrategy !== 'contextual',
+      lazyEnabled: onDemandActive || (cfg.socialV2?.fastPath?.lazyToolGuides !== false && studioCfg.proactiveStrategy !== 'contextual'),
     });
+    const stickerLine = stickerCfg.enabled === false
+      ? ''
+      : (!stickerGate.allowed
+        ? (thinShellActive
+          ? ''
+          : ((useDiet || onDemandActive)
+            ? '【表情包】本轮纯文字，勿传 sticker。\n\n'
+            : `【表情包频控】本轮已按控制台表情包概率设置（${Math.round(stickerGate.probability * 100)}%）设为纯文字回合，请勿调用 qq_send_sticker 或在 qq_send_message 中传 stickerId。\n\n`))
+        : (stickerCfg.includeInPrompt !== false
+          ? (() => {
+              if (onDemandActive && !intentSniff.needsStickerOp && reason !== 'bootstrap') {
+                const compactMax = Math.min(4, Math.max(2, Number(stickerCfg.promptMaxStickers ?? 8)));
+                const ctxText = buildStickerContext(getVisibleStickerEntries(liveStickers, key), compactMax, key, { contextQuery, includeBuiltin: stickerCfg.includeBuiltinStickers !== false, disabledPacks: stickerCfg.disabledPacks ?? [] });
+                return ctxText ? `${ctxText}\n\n` : '';
+              }
+              const ctxText = (specBundle && typeof specBundle.stickerCtxText === 'string')
+                ? specBundle.stickerCtxText
+                : buildStickerContext(getVisibleStickerEntries(liveStickers, key), stickerCfg.promptMaxStickers ?? 8, key, { contextQuery, includeBuiltin: stickerCfg.includeBuiltinStickers !== false, disabledPacks: stickerCfg.disabledPacks ?? [] });
+              if (useDiet || onDemandActive) return ctxText ? `${ctxText}\n\n` : '';
+              return `${buildStickerStrategyHint(stickerGate.probability)}\n${ctxText}\n\n`;
+            })()
+          : ''));
+    const kaomojiGate = evaluateKaomojiTurnGate(st, cfg.socialV2?.kaomoji, { forceNew: true });
+    const kaomojiLine = thinShellActive
+      ? (kaomojiGate.enabled && kaomojiGate.allowed ? '【颜文字】需要时最多点缀 1 个 {{k:情绪词}}。\n\n' : '')
+      : ((useDiet || onDemandActive)
+        ? (!kaomojiGate.enabled
+          ? ''
+          : (kaomojiGate.allowed ? '【颜文字】本轮最多点缀 1 个 {{k:情绪词}}。\n\n' : '【颜文字】本轮纯文字。\n\n'))
+        : `${buildKaomojiPromptLine(kaomojiGate)}\n\n`);
+    const imagegenAllowedForSession = refImageStore?.imagegenGuard?.isSessionWhitelisted
+      ? (refImageStore.imagegenGuard.isSessionWhitelisted({ sessionKey: key, isOwner: checkOwnerChat(key) })?.allowed !== false)
+      : true;
+    const effectiveNeedsImageGen = Boolean(intentSniff.needsImageGen && imagegenAllowedForSession && (!onDemandActive || reason !== 'bootstrap'));
     const isAgyNativeStudio = studioCfg.provider === 'agy-native';
     const hasOpenAiStudio = studioCfg.provider === 'openai-compat' && Boolean(studioCfg.apiKey);
     const hasComfyUiStudio = studioCfg.provider === 'comfyui' && Boolean(studioCfg.comfyuiBaseUrl);
     // 纯文字、原生及已配置 API 的回合都无需同步遍历本机 PATH。
-    const hasCodexOrApi = intentSniff.needsImageGen && v2ToolEnabled('codexGenerateImage')
+    const hasCodexOrApi = effectiveNeedsImageGen && v2ToolEnabled('codexGenerateImage')
       && (hasOpenAiStudio || hasComfyUiStudio
         || (!(isAgyNativeStudio && v2ToolEnabled('sendGeneratedImage')) && Boolean(resolveCodexBinary())));
     const proactiveImageHint = studioCfg.proactiveStrategy === 'contextual'
       ? '；当聊到穿搭、自拍或适合配图的场景时，可主动调画图或自拍工具分享一张图（保持克制，不刷屏）'
       : '';
-    const imageGenLine = !intentSniff.needsImageGen
+    const imageGenLine = !effectiveNeedsImageGen
       ? ''
       : ((isAgyNativeStudio && v2ToolEnabled('sendGeneratedImage'))
         ? `【AI 画图与改图（AGY 原生生图）】当有人让你画图、发自拍或参考图片二创时：若当前环境提供同步 \`generate_image\` 工具请优先同步生图（命中下方本地参考图时**必须**在 \`ImagePaths: [...]\` 参数中传入对应本地路径；画自己时外貌严格以「⭐本人」参考图为准，勿照抄冲突的角色卡外貌文字）；若使用 \`invoke_subagent(TypeName="image-generator")\` 异步生图，可先调 \`qq_send_message\` 回一句简短等待（如“稍等我画一下～”），若需要先自检，可调用 qq_send_generated_image 并传 previewOnly=true，仅预览、不发送。**确认成图后必须调用 \`qq_send_generated_image(key, imagePath, token, replyToMessageId?)\` 把图实际发到 QQ，绝对不能只口头回复“画好了”而不发图！**${proactiveImageHint}。\n\n`
@@ -733,7 +711,7 @@ export function createWakePromptAndScheduler(deps) {
             ? `【AI 画图与改图】需要画图或生成图片时，若用同步 \`generate_image\` 或异步 \`image-generator\` 子代理画完后，收到成图路径必须立即调用 \`qq_send_generated_image(key, imagePath, token)\` 实际发到 QQ，绝对不能只说“画好了”而不发图${proactiveImageHint}。\n\n`
             : '')));
     let turnRefs = [];
-    const refImageLine = (!providerActive && intentSniff.needsImageGen && (v2ToolEnabled('sendGeneratedImage') || v2ToolEnabled('codexGenerateImage')))
+    const refImageLine = (!providerActive && effectiveNeedsImageGen && (v2ToolEnabled('sendGeneratedImage') || v2ToolEnabled('codexGenerateImage')))
       ? (() => {
           const lowerQuery = String(contextQuery || '').toLowerCase();
           const hitsDynamicSelfName = selfNameCandidates.some((n) => lowerQuery.includes(n.toLowerCase()));
@@ -810,7 +788,7 @@ export function createWakePromptAndScheduler(deps) {
     const preSleepEnabled = cfg.socialV2?.wake?.preSleepWaitEnabled === true && !isPrivateSessionKey(key);
     const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
     const proactiveLine = promptHints.proactiveHintEnabled
-      ? '【积极性】群里有你能接的话题就自然接一句；群友互聊、没你插嘴余地或没话可说时直接标已读潜水。\n\n'
+      ? (thinShellActive ? '' : '【积极性】群里有你能接的话题就自然接一句；群友互聊、没你插嘴余地或没话可说时直接标已读潜水。\n\n')
       : '';
     const lastMsg = [...(Array.isArray(scopedSt.recentMessages) ? scopedSt.recentMessages : [])].reverse().find((m) => m && !m.isSelf);
     const lastMsgUnfinished = Boolean(lastMsg && looksLikeUnfinished(String(lastMsg.tail || lastMsg.plain || lastMsg.text || '')));
@@ -869,7 +847,7 @@ export function createWakePromptAndScheduler(deps) {
     const lookupGuideFast = hasNativeSearchWeb
       ? '查旧账/群黑话可输出 `<lookup type="memory|history|slang" query="关键词"/>`；不懂的网络新梗/实时词优先直接调内置 `search_web` 查准后同轮输出 `<cat-reply>`'
       : '需查旧账或不懂的新梗/实时词可输出 `<lookup type="memory|history|slang|web" query="关键词"/>`';
-    const preSleepLine = directText
+    const stdPreSleepLine = directText
       ? `【文字回复】普通对话直接输出一组标签，由宿主代发并标读。${lookupGuideDirect}。已用工具发送或标读后仅输出「。」。\n\n`
       : preSleepEnabled
       ? `【沉睡前强制等待】这是决定潜水收尾时的步骤，不是首回复的前置条件。除非对方明确说“不聊了/晚安/下了/拜拜”等结束语，否则每次设置潜水/下一次唤醒前，必须先调用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 完成一次沉睡前观察；回复前 purpose="reply" 的短静默不能代替这次完整观察。若 ${preSleepDurationLabel}内没人说话，返回 preSleepWaitSatisfied=true，可以设置下一次唤醒并沉睡；若期间有人发新消息，先查看返回的 newMessages——判断不需要你参与就可以直接沉睡，若你选择参与回复，则下次想睡时需要重新等待观察窗口。\n\n`
@@ -878,6 +856,16 @@ export function createWakePromptAndScheduler(deps) {
         : (fastTagEnabled
           ? `【一步极速省流协议】① 无需看图/查旧账等工具时，强烈优先**零工具单轮直出** \`<cat-reply seq="快照readThroughSeq"${fastStickerAttrDesc} reply="可选引用messageId">短句1||短句2</cat-reply>\`（单条直接写正文，多条用 \`||\` 分隔）或静默潜水 \`<cat-silent seq="快照readThroughSeq"/>\`（${lookupGuideFast}），省去工具往返秒回！② 若已调用工具或需高级参数，也可在 \`qq_send_message\` 中传入 \`throughSeq\`${stickerStepDesc}，或调 \`qq_mark_read(throughSeq)\` 结束（${waitForbidClause}，且调过发送工具后**严禁再输出 \`<cat-reply>\` 或行动总结**）！\n\n`
           : `【一步极速省流协议】① 发言时必须在 \`qq_send_message\` 中直接传入 \`throughSeq\`（取下方快照的 \`readThroughSeq\`）${stickerStepDesc}，严禁发完后再单独调 \`qq_mark_read\`！② 决定不发言潜水时，直接调 1 次 \`qq_mark_read(throughSeq)\` 即可结束回合（${waitForbidClause}）！③ 工具收尾完成后立即停止输出，**严禁在普通文本中输出任何行动总结或状态汇报**！\n\n`));
+    const preSleepLine = thinShellActive
+      ? buildThinShellProtocolBlock({
+          fastTagEnabled,
+          enforceTextReadOnly: Boolean(turnRoPolicy.enforceTextReadOnly),
+          stickerAllowed: Boolean(stickerGate.allowed),
+          hasNativeSearchWeb,
+          preSleepEnabled,
+          preSleepLine: stdPreSleepLine,
+        })
+      : stdPreSleepLine;
     const lastAiMin = st.lastAiReplyAt ? Math.max(0, Math.round((Date.now() - Number(st.lastAiReplyAt)) / 60000)) : null;
     const statusBits = [`未读 ${(st.unread || []).length} 条`];
     if (lastMsg && !directText) {
@@ -886,7 +874,7 @@ export function createWakePromptAndScheduler(deps) {
     }
     if (lastMsgUnfinished) statusBits.push('对方可能没说完');
     if (lastAiMin != null) statusBits.push(`你上次发言 ${lastAiMin} 分钟前`);
-    const statusLine = `【此刻状态】${statusBits.join('；')}\n\n`;
+    const statusLine = thinShellActive ? '' : `【此刻状态】${statusBits.join('；')}\n\n`;
     const isLifeDetailQuery = !isGroupSessionKey(key)
       || reason === 'bootstrap'
       || reason === 'proactiveCheck'
@@ -934,7 +922,12 @@ export function createWakePromptAndScheduler(deps) {
       ? buildCarryoverDigestV2(scopedSt, effCgForKey.carryoverMessages ?? 14, snapshotRecent)
       : '';
     const skipLegacyTimeSense = checkOwnerChat(key) && (reason === 'proactiveCheck' || reason === 'ownerEventAlarm' || reason === 'ownerMorningAlarm');
-    const timeSenseLine = skipLegacyTimeSense ? '' : buildTimeSenseLine(scopedSt, useDiet ? { compact: true } : undefined);
+    const timeSenseLine = skipLegacyTimeSense
+      ? ''
+      : buildTimeSenseLine(
+          scopedSt,
+          thinShellActive ? { thinShell: true } : ((useDiet || onDemandActive) ? { compact: true } : undefined),
+        );
     let ownerProactiveGuideLine = '';
     if (checkOwnerChat(key) && cfg.socialV2?.proactive?.ownerPrivateEnabled === true) {
       const schedule = getOwnerProactiveSchedule();
@@ -948,13 +941,13 @@ export function createWakePromptAndScheduler(deps) {
     const isReadOnlyFastTurn = Boolean(fastTagEnabled && turnRoPolicy.enforceTextReadOnly && !preSleepEnabled);
     const effectiveTokenLine = isReadOnlyFastTurn
       ? (isCliProcessIdentityBound()
-        ? `【目标会话】${key}（本轮为免写工具极速直出回合，收尾请直接单轮输出 <cat-reply> / <cat-silent/> / <lookup/>。必要时可使用本轮可用的只读媒体工具，本会话身份已由 CLI 绑定，传 key 并省略 token）\n\n`
-        : `【目标会话】${key}（本轮已锁定发消息写工具，请单轮直出标签响应；仅调用只读辅助工具时传 token="${st.agentToken}"）\n\n`)
+        ? `【目标会话】${key}${thinShellActive ? '' : '（本轮为免写工具极速直出回合，收尾请直接单轮输出 <cat-reply> / <cat-silent/> / <lookup/>。必要时可使用本轮可用的只读媒体工具，本会话身份已由 CLI 绑定，传 key 并省略 token）'}\n\n`
+        : `【目标会话】${key}${thinShellActive ? `（只读工具 token="${st.agentToken}"）` : `（本轮已锁定发消息写工具，请单轮直出标签响应；仅调用只读辅助工具时传 token="${st.agentToken}"）`}\n\n`)
       : tokenLine;
     const effectiveAffectionGuideLine = (fastTagEnabled && !preSleepEnabled && affectionGuideLine)
       ? '【好感度姿态(-20~100)】按画像关系分展现亲疏态度；若本轮对方明显暖心投缘(+1~+5)或无礼冒犯(-2~-8)，直接在 `<cat-reply affection="+2" target="对方昵称或QQ号" reason="简短原因">` 属性中附带（平淡日常无需填）。\n\n'
       : affectionGuideLine;
-    const effPreSleepLine = directText || !useDiet
+    const effPreSleepLine = (thinShellActive || directText || !useDiet)
       ? preSleepLine
       : (preSleepEnabled
         ? preSleepLine
@@ -963,12 +956,16 @@ export function createWakePromptAndScheduler(deps) {
             ? `【极速只读续聊】延续本会话上方协议，单轮直出 \`<cat-reply seq="快照readThroughSeq"${fastStickerAttrDesc}>...</cat-reply>\` / \`<cat-silent seq="快照readThroughSeq"/>\` / \`<lookup/>\`。\n\n`
             : `【极速续聊】延续本会话上方协议，优先单轮直出 \`<cat-reply seq="快照readThroughSeq"${fastStickerAttrDesc}>...</cat-reply>\` 或 \`<cat-silent seq="快照readThroughSeq"/>\`。\n\n`)
           : preSleepLine));
-    const effLazyToolHintLine = useDiet || directText ? '' : lazyToolHintLine;
-    const effReplyLine = !directText && (!useDiet || allowReplyWaitNow || lastMsgUnfinished) ? replyLine : '';
-    const effWakeLine = useDiet ? '' : wakeLine;
-    const effAffectionGuideLine = !useDiet ? effectiveAffectionGuideLine
-      : fastTagEnabled && !preSleepEnabled && affectionGuideLine
-        ? '明显暖心或冒犯时可用 <cat-reply affection="+2" target="对方QQ号" reason="简短原因">，日常不填。\n' : '';
+    const effLazyToolHintLine = (useDiet || directText || onDemandActive) ? '' : lazyToolHintLine;
+    const effReplyLine = thinShellActive
+      ? (allowReplyWaitNow ? replyLine : '')
+      : (!directText && (!useDiet || allowReplyWaitNow || lastMsgUnfinished) ? replyLine : '');
+    const effWakeLine = (useDiet || thinShellActive) ? '' : wakeLine;
+    const effAffectionGuideLine = thinShellActive
+      ? ''
+      : (!useDiet ? effectiveAffectionGuideLine
+        : fastTagEnabled && !preSleepEnabled && affectionGuideLine
+          ? '明显暖心或冒犯时可用 <cat-reply affection="+2" target="对方QQ号" reason="简短原因">，日常不填。\n' : '');
     const deltaSnapshotActive = Boolean(useDiet && cfg.socialV2?.fastPath?.deltaSnapshot !== false && dietCursor);
     const ambientContextBlock = companionLine + scheduleLine + groupStyleLine;
     const ambientContextSig = hashDietTextSig(ambientContextBlock);
@@ -994,18 +991,22 @@ export function createWakePromptAndScheduler(deps) {
       dietMeta.crossGroupSkipped = crossGroupSkipped;
       dietMeta.loreSkipped = loreSkipped;
     }
-    const effCompanionLine = ambientSkipped ? '' : companionLine;
+    const allowAmbientOnDemand = !onDemandActive || isLifeDetailQuery;
+    const effCompanionLine = (ambientSkipped || !allowAmbientOnDemand) ? '' : companionLine;
     const rawPendingExtPrompt = st.pendingExtExtraPrompt;
     st.pendingExtExtraPrompt = null;
-    const extExtraPromptText = (!providerActive
+    const rawExtPromptText = (!providerActive
       && rawPendingExtPrompt
       && typeof rawPendingExtPrompt.text === 'string'
       && rawPendingExtPrompt.text.trim()
       && (Date.now() - Number(rawPendingExtPrompt.at || 0)) < 60_000)
       ? rawPendingExtPrompt.text.trim().slice(0, 1200)
       : '';
+    const extExtraPromptText = onDemandActive
+      ? filterExtensionExtraPromptOnDemand(rawExtPromptText, contextQuery, { wakeReason: reason })
+      : rawExtPromptText;
     const extExtraPromptLine = extExtraPromptText ? `${extExtraPromptText}\n\n` : '';
-    const effScheduleLine = ambientSkipped ? '' : scheduleLine;
+    const effScheduleLine = (ambientSkipped || !allowAmbientOnDemand) ? '' : scheduleLine;
     const effGroupStyleLine = ambientSkipped ? '' : groupStyleLine;
     const effCrossGroupLine = crossGroupSkipped ? '' : crossGroupLine;
     const loreLine = providerActive || loreSkipped ? '' : rawLoreLine;
@@ -1067,6 +1068,17 @@ export function createWakePromptAndScheduler(deps) {
         hasMedia: recentHasMedia,
       });
       resultPrompt = `${effBase}【唤醒 · 基米求真任务】${key}\n原因：${reason}\n${directiveText}`;
+    } else if (reason === 'idiom_analyze') {
+      const pendingIdiom = pendingIdiomByKey?.get(key);
+      if (pendingIdiom) pendingIdiomByKey.delete(key);
+      const isFresh = pendingIdiom && (Date.now() - (pendingIdiom.at || 0) <= 120_000);
+      const directiveText = isFresh
+        ? pendingIdiom.directive
+        : '请查看未读消息里的成语查询请求，核实准确拼音、含义与一条现代样句后，按纯文本「📖 成语（拼音） / 【释义】 / 【样句】」格式简洁回复。';
+      const finishTip = fastTagEnabled
+        ? '完成后请直接单轮输出 <cat-reply seq="快照readThroughSeq">回复内容</cat-reply>（若需先联网核实，调用 web_search 后再回复；已调 qq_send_message 收尾则仅输出单个句号「。」）。'
+        : '请调用 qq_send_message 带上 throughSeq 回复并完成收尾，结束后仅输出单个句号「。」。';
+      resultPrompt = `${effBase}【唤醒 · 成语解析任务】${key}\n原因：idiom_analyze\n${directiveText}\n${finishTip}`;
     } else if (/^(?:ncmSoloOpen|ncm_solo_open)\b/i.test(reason)) {
       const ev = pendingNcmEventByKey.get(key) || null;
       pendingNcmEventByKey.delete(key);
@@ -1098,7 +1110,8 @@ export function createWakePromptAndScheduler(deps) {
       && reason !== 'poke'
       && reason !== 'group_increase'
       && reason !== 'fact_check'
-      && reason !== 'fact_check_auto';
+      && reason !== 'fact_check_auto'
+      && reason !== 'idiom_analyze';
     if (isOrdinaryChatWake) {
       let speakerAffection = 20;
       if (!providerActive && lastIncomingMsg && cfg.socialV2?.memoryV2?.enabled !== false && typeof sqliteMemory?.getMemberAffinity === 'function') {
