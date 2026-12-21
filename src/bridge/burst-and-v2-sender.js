@@ -473,7 +473,7 @@ export function createBurstAndV2Sender({
       const useReply = i === 0 ? replyToMessageId : null;
       const useAt = i === 0 ? atUserId : null;
       assertSendAllowed();
-      const isQqGroup = kind === 'group' && partsV2.platform === 'qq';
+      const isQqGroup = kind === 'group' && (!partsV2.platform || partsV2.platform === 'qq');
       const fwdMode = String(opts?.forwardMode || 'auto').trim().toLowerCase();
       const shouldPackForward = fwdMode === 'force'
         ? true

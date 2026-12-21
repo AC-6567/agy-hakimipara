@@ -297,7 +297,7 @@ export function createSendChainAndPromptQueue(deps) {
       return finishSend(sendChain);
     }
     const isQqGroup = kind === 'group'
-      && (!parsedTarget || parsedTarget.platform === 'qq')
+      && (!parsedTarget?.platform || parsedTarget.platform === 'qq')
       && !String(key).startsWith('wechat:');
     const fwdMode = String(forwardMode || 'auto').trim().toLowerCase();
     const useForward = isQqGroup && (
