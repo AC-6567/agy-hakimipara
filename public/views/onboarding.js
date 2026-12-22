@@ -1003,7 +1003,15 @@ const obReported = new Map();
 let obLegacyEffort = 'default';
 let obActiveTarget = '';
 let obPreference = {};
-for (const [key, title] of Object.entries(obRules.formats)) obFormat.add(new Option(title, key));
+
+function createObSelectOption(label, value) {
+  const option = document.createElement('option');
+  option.textContent = label;
+  option.value = value;
+  return option;
+}
+
+for (const [key, title] of Object.entries(obRules.formats)) obFormat.add(createObSelectOption(title, key));
 
 function obTarget() {
   return JSON.stringify([obBaseInput.value.trim().replace(/\/+$/, ''), obModelInput.value.trim()]);
@@ -1112,7 +1120,10 @@ function rebuildObModelOptions(models = []) {
     if (Array.isArray(item?.reported)) obReported.set(id, item.reported);
   }
   if (current && !choices.has(current)) choices.set(current, current);
-  obModelSelect.replaceChildren(...Array.from(choices, ([id, name]) => new Option(name, id)), new Option('自定义模型 ID…', ''));
+  obModelSelect.replaceChildren(
+    ...Array.from(choices, ([id, name]) => createObSelectOption(name, id)),
+    createObSelectOption('自定义模型 ID…', ''),
+  );
   obModelSelect.value = current;
   obModelSelect.__aqSync?.();
   syncObExternalModel();
