@@ -348,8 +348,11 @@ export function sniffExternalToolIntents(promptText = '', { hasBridgeSessionAuth
   if (EXT_SEARCH_INTENT_RE.test(activeText)) {
     matchedTools.add('web_search');
     matchedTools.add('get_current_time');
-  } else if (detectSuspectedMeme({ unreadMessages: [{ plain: activeText }], directedWake: true }).suspected) {
-    matchedTools.add('web_search');
+  } else {
+    const memeProbe = detectSuspectedMeme({ unreadMessages: [{ plain: activeText }], directedWake: true });
+    if (memeProbe.suspected && memeProbe.category !== 'short_drop') {
+      matchedTools.add('web_search');
+    }
   }
   if (EXT_IMAGE_INTENT_RE.test(activeText)) {
     matchedTools.add('web_image_search');
