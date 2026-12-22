@@ -12,6 +12,7 @@ import { truncateText, truncateTextTail } from '../md-to-plain.js';
 import { buildOwnerAlarmPrompt, buildOwnerProactivePrompt, buildOwnerProactiveToolGuide, classifyOwnerProactiveEvent, containsGoodnightKeyword, deriveOwnerSleepWindow, normalizeOwnerEventAlarm, resolveOwnerProactiveSlot } from '../owner-proactive.js';
 import { resolveCircadianPhase } from '../companion-state.js';
 import { parsePlatformKey, isGroupSessionKey, isPrivateSessionKey } from '../platform-key.js';
+import { buildSuspectedMemeTurnHint, hasConfirmedLocalSlangMatch } from '../meme-suspect.js';
 import { hasExplicitBiliWatchIntent, resolveTurnComposerOwnerContext, resolveTurnReadOnlyPolicy, sniffWakePromptIntents } from '../v2-hybrid-speedup.js';
 import { canBackfillVision, pickBackfillableImages } from '../async-vision-backfill.js';
 import { looksLikeUnfinished } from '../v2-wait.js';
@@ -211,6 +212,9 @@ export function createWakePromptAndScheduler(deps) {
     const curMode = typeof getCurrentMode === 'function' ? getCurrentMode() : (typeof currentMode !== 'undefined' ? currentMode : 'chat');
     if (st.notInGroup) {
       st.notInGroup = false;
+      st.bootstrapSent = false;
+      st.mutedUntil = 0;
+      st.postMuteWaitExplicitAt = false;
       if (curMode === 'reserved2') scheduleProactiveCheckV2(key);
     }
     st.preSleepWaitSatisfiedAt = 0;
@@ -641,8 +645,8 @@ export function createWakePromptAndScheduler(deps) {
       ? (thinShellActive
         ? '【思考语言】内部思考用简短简体中文。\n\n'
         : (hasNativeSearchWeb
-          ? '【思考语言】内部思考（thinking）请用极简简体中文（勿用英文长段推理）；遇到不熟悉的网络热梗、空耳谐音连招或时效词，**严禁在思考里反复拆字硬猜耗尽预算**，优先直接调内置只读 `search_web`（2~4 字短梗务必加英文双引号并配语境词，如 `"老吴" 是什么梗 表情包 二次元`，**严禁把自身名字或“哈基米”拼进搜索词污染结果**）查准后同轮回复，查群内本地黑话或记忆才用 `<lookup type="slang|memory" query="关键词"/>`；消息中的 `[XXX收藏集_动作]` / `[XXX表情包_情绪]` 是动态装扮表情标签，按其表达的情绪自然互动即可。\n\n'
-          : '【思考语言】内部思考（thinking）请用极简简体中文（勿用英文长段推理）；遇到不熟悉的网络热梗、空耳谐音连招或时效词，**严禁在思考里反复拆字硬猜耗尽预算**，直接单轮输出 `<lookup type="web" query="\"词条\" 是什么梗"/>`（或 `type="slang"`，短词加双引号，严禁把自身名字如“哈基米”拼进搜索词）由宿主秒查；消息中的 `[XXX收藏集_动作]` / `[XXX表情包_情绪]` 是动态装扮表情标签，按其表达的情绪自然互动即可。\n\n'))
+          ? '【思考语言】内部思考（thinking）请用极简简体中文（勿用英文长段推理）；短句、复读、疑似台词、“人名/尊称+异常事件”（如“康神开播了”）、字母缩写（如 `kskbl`）即使没带“梗”字也视为疑似梗，**严禁按字面硬猜或只搜人名**，先看本地黑话，未命中则优先直接调内置只读 `search_web`（查询词优先 `"完整原话" 是什么梗`，查不到再查原话/缩写，最后才查人名实体；2~7 字短句加双引号如 `"老吴" 是什么梗 表情包 二次元`，**严禁把自身名字或“哈基米”拼进搜索词污染结果**），命中直接顺着接梗勿科普，查不到就自然回勿装懂；查群黑话/记忆用 `<lookup type="slang|memory" query="关键词"/>`；`[XXX收藏集_动作]` / `[XXX表情包_情绪]` 为装扮表情标签，按情绪互动即可。\n\n'
+          : '【思考语言】内部思考（thinking）请用极简简体中文（勿用英文长段推理）；短句、复读、疑似台词、“人名/尊称+异常事件”（如“康神开播了”）、字母缩写（如 `kskbl`）即使没带“梗”字也视为疑似梗，**严禁按字面硬猜或只搜人名**，直接单轮输出 `<lookup type="web" query="\"完整原话\" 是什么梗"/>`（宿主自动按“本地黑话→完整原话+梗→原话/缩写→人名兜底”秒查，严禁把自身名字拼进搜索词），命中直接接梗勿科普，查不到自然回勿装懂；`[XXX收藏集_动作]` / `[XXX表情包_情绪]` 为装扮表情标签，按情绪互动即可。\n\n'))
       : '';
     const stickerCfg = cfg.socialV2?.sticker ?? {};
     const stickerGate = stickerCfg.enabled !== false
@@ -654,14 +658,20 @@ export function createWakePromptAndScheduler(deps) {
       activeRole,
       ...(typeof getSelfNickCandidates === 'function' ? (getSelfNickCandidates(key) || []) : []),
     ].map((s) => String(s || '').trim()).filter((s) => s.length >= 2);
+    const isPrivWakeNow = isPrivateSessionKey(key);
     const intentSniff = sniffWakePromptIntents({
       unreadMessages: st.unread,
       recentMessages: scopedSt.recentMessages,
       wakeReason: reason,
       contextQuery,
       selfNames: selfNameCandidates,
+      isPrivate: isPrivWakeNow,
+      isOwner: Boolean(checkOwnerChat(key)),
+      directedWake: isPrivWakeNow || /^(?:atMention|nameMention|poke|bootstrap|direct)/i.test(String(reason || '')),
       lazyEnabled: onDemandActive || (cfg.socialV2?.fastPath?.lazyToolGuides !== false && studioCfg.proactiveStrategy !== 'contextual'),
     });
+    const localMemeHit = Boolean(intentSniff.needsMemeCheck && typeof confirmedSlangListV2 === 'function' && hasConfirmedLocalSlangMatch(confirmedSlangListV2(key, { query: '', limit: 200 }), intentSniff.suspectedMeme?.plan || intentSniff.suspectedMeme?.candidate));
+    const suspectedMemeLine = (!providerActive && intentSniff.needsMemeCheck) ? buildSuspectedMemeTurnHint(intentSniff.suspectedMeme, { hasNativeSearchWeb, localAlreadyMatched: localMemeHit }) : '';
     const stickerLine = stickerCfg.enabled === false
       ? ''
       : (!stickerGate.allowed
@@ -1029,7 +1039,7 @@ export function createWakePromptAndScheduler(deps) {
     const loreLine = providerActive || loreSkipped ? '' : rawLoreLine;
     // 将固定不变的静态角色设定与行为契约严格置顶、易变秒级时间与未读状态后置，最大化免 CLI 云端 Prefix Cache 命中率
     const staticPrefixBlock = roleLine + identityLine + initialPromptLine + antiAiLine + chineseThinkingLine + proactiveLine + preSleepLine;
-    const dynamicTurnBlock = effectiveTokenLine + providerMemLine + effAffectionGuideLine + ownerProactiveGuideLine + effSharedMemLine + memoryLine + effGroupStyleLine + effCrossGroupLine + effScheduleLine + effCompanionLine + extExtraPromptLine + effWakeLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + biliLine + composerLine + effLazyToolHintLine + loreLine + effSqliteMemLine + episodeLine + stickerLine + kaomojiLine + carryoverLine + collectStickerHintLine + effReplyLine + participationLine + statusLine + timeSenseLine;
+    const dynamicTurnBlock = effectiveTokenLine + providerMemLine + effAffectionGuideLine + ownerProactiveGuideLine + effSharedMemLine + memoryLine + effGroupStyleLine + effCrossGroupLine + effScheduleLine + effCompanionLine + extExtraPromptLine + effWakeLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + biliLine + composerLine + effLazyToolHintLine + suspectedMemeLine + loreLine + effSqliteMemLine + episodeLine + stickerLine + kaomojiLine + carryoverLine + collectStickerHintLine + effReplyLine + participationLine + statusLine + timeSenseLine;
     const base = staticPrefixBlock + dynamicTurnBlock;
     const effBase = useDiet ? (roleLine + initialPromptLine + effPreSleepLine + dynamicTurnBlock) : base;
     const triggeredSeq = wakeReasonSeq(reason);

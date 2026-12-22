@@ -1,10 +1,14 @@
 // 把 agent 的 Markdown 回复转成适合 QQ 发送的纯文本。
 export function mdToPlain(md) {
   let s = String(md ?? '');
-  // 代码块：保留内容，去掉围栏（内容尾部换行去掉，围栏后的换行自然保留一个分隔）
-  s = s.replace(/```[a-zA-Z0-9_+-]*\n?([\s\S]*?)```/g, (_, body) => body.replace(/\n+$/, ''));
-  // 行内代码
-  s = s.replace(/`([^`\n]+)`/g, '$1');
+  const codeSlots = [];
+  const stashCode = (text) => {
+    const idx = codeSlots.push(text) - 1;
+    return `\u0000CODE${idx}\u0000`;
+  };
+  // 代码块与行内代码先保护起来，避免内部算式（3*4*5）、双下划线（__init__）或井号注释被当成 Markdown 语法剥离
+  s = s.replace(/```[a-zA-Z0-9_+-]*\n?([\s\S]*?)```/g, (_, body) => stashCode(body.replace(/\n+$/, '')));
+  s = s.replace(/`([^`\n]+)`/g, (_, code) => stashCode(code));
   // 图片/链接：保留文字，链接附在括号里（QQ 可点）。
   // 候选长度必须有界：`[^\]]*` 在大量 "!["（模型被诱导输出）时每次都要扫到串尾，
   // 整体是 O(n²)，会把 QQ 收发/定时器所在的事件循环卡住若干秒。排除换行 + 上限 500
@@ -14,13 +18,16 @@ export function mdToPlain(md) {
   // 粗体/斜体/删除线标记
   s = s.replace(/\*\*\*([^*]+)\*\*\*/g, '$1');
   s = s.replace(/\*\*([^*]+)\*\*/g, '$1');
-  // 单个 * 的斜体有两个判定条件，缺一就会被当成普通符号吃掉：
-  //   ① 不能跨行（`[^*]+` 会吞换行，把行首 `* ` 列表项和乘法式当成一对标记）；
-  //   ② 开标记后、闭标记前都不能是空白（Markdown 的强调分隔符本来就不允许空格贴边），
-  //      否则 "2 * 3 * 4" 这种乘法式会被整段删掉。
-  s = s.replace(/\*(?!\s)([^*\n]*?[^\s*])\*/g, '$1');
+  // 单个 * 的斜体判定：
+  //   ① 不能跨行；② 开标记后、闭标记前都不能是空白；
+  //   ③ 两侧紧邻数字/字母/下划线/括号时（如 "3*4*5等于60"、"a*b*c"、"(2+3)*(4+5)*6"）视为乘号保留。
+  s = s.replace(/(?<![0-9A-Za-z_*)])\*(?!\s)([^*\n]*?[^\s*])\*(?![0-9A-Za-z_*(])/g, '$1');
   s = s.replace(/~~([^~]+)~~/g, '$1');
-  s = s.replace(/__([^_]+)__/g, '$1');
+  // 双下划线强调：不拆词内连写（foo__bar__baz），且保留 Python/JS/C++ 常见魔法方法与双下划线标识符（如 __init__、__name__）
+  const DUNDER_IDENT_RE = /^(?:init|main|name|file|doc|dict|class|module|package|spec|all|version|author|slots|bases|mro|subclasses|annotations|builtins|import|loader|path|cached|debug|proto|dirname|filename|esModule|typename|cplusplus|attribute|stdcall|cdecl|fastcall|x86_64|aarch64|arm64|linux|APPLE|WIN32|GNUC|[a-z][a-z0-9]*(?:_[a-z0-9]+)+|(?:get|set|del)(?:attr|item|slice)|(?:r|i)?(?:add|sub|mul|matmul|truediv|floordiv|mod|pow|lshift|rshift|and|xor|or)|eq|ne|lt|le|gt|ge|len|iter|next|reversed|contains|call|enter|exit|new|del|repr|str|bytes|format|hash|bool|dir|sizeof|copy|deepcopy|reduce|await|aiter|anext|aenter|aexit)$/i;
+  s = s.replace(/(?<![0-9A-Za-z_])__(?!\s)([^_\n]*?[^\s_])__(?![0-9A-Za-z_])/g, (full, inner) => (
+    DUNDER_IDENT_RE.test(inner) ? full : inner
+  ));
   // 标题符
   s = s.replace(/^#{1,6}\s+/gm, '');
   // 引用符
@@ -31,6 +38,9 @@ export function mdToPlain(md) {
   // 表格：按行保留文本
   s = s.split('\n').filter((line) => !/^\s*\|?[\s:|-]+\|?\s*$/.test(line) || line.includes('|') === false || /\S/.test(line.replace(/[\s:|-]/g, ''))).join('\n');
   s = s.replace(/^\s*\|/gm, '').replace(/\|\s*$/gm, '');
+  if (codeSlots.length > 0) {
+    s = s.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeSlots[Number(idx)] ?? '');
+  }
   // 折叠的连续空行
   s = s.replace(/\n{3,}/g, '\n\n');
   return s.trim();

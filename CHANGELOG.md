@@ -1,5 +1,12 @@
 # Changelog
 
+## v4.5.2 (2026-12-22)
+
+- **通用疑似梗识别、级联查梗与当场接梗**：新增 `src/meme-suspect.js` 并接入主唤醒构建器、宿主 `<lookup/>`、外部聊天工具嗅探与微信适配器。对未带“梗”字的短句、复读、疑似台词、“人名/尊称 + 异常事件”（如“康神开播了”）、字母缩写（如 `kskbl`）及追问纠偏（如“不是梗吗”）自动触发“先查本地 `slang` → 联网搜 `"完整原话" 是什么梗` → 原话/缩写 → 最后搜人名实体”四级级联，命中直接顺着接梗互动不做百科解释，仅兜底命中人名或未查到时按字面自然回应不硬编。
+- **回复文本与跑团算术修复**：修复 `mdToPlain` 误吞紧邻乘号（`3*4*5`）与双下划线标识符（`__init__`）的问题，并对代码块/行内代码做前置保护；为跑团掷骰引擎（`.r` / `.rh`）补齐乘法（`*` / `×`）、除法（`/` / `÷`）与圆括号求值支持（如 CoC 车卡 `.r 3d6*5`、`.r (2d6+6)*5 体型`），不再将 `*5` 误切为投骰原因。
+- **闹钟、控制台开关与媒体发送修复**：修复在设定时间刚过 5 分钟宽限期内新建闹钟（如 `08:03` 新建 `每天 08:00`）会立即误触发一次的问题；修复侧栏抖音开关重开后未调用 `douyinWatch.syncChatPoller()` 恢复私信自动回复的问题；修复 AI 编曲 `compose-music` 未登记 `sendToolSucceededSessions` 集合的问题；修复侧栏微信白名单跳转调用不存在的 `loadObContacts` 问题；修复微信 `wechat-send-file` 使用相对路径抛 `catWsRoot is not defined` 的问题。
+- **退群重进、HTTP 断连、macOS 微信发现与凭据同步修复**：修复微信 `WinUiaDriver` 新进群/退群重进首条消息被 `prev === undefined` 吞掉及 QQ 退群重进残留禁言退避态导致首条消息丢失的问题；修复 `postOneBotJsonKeepAlive` 与桌宠本地管理请求在 HTTP 响应流中途断开时永久挂起的问题；修复 macOS `MacAxDriver` 自动发现会话失效（`discovered` 未定义及未接入 `onDiscoveredChats`）的问题；修复 `syncBotAgyHomeCredentials` 因缺少原子写函数导致凭据“上次同步时间”始终读回 `0` 的问题。
+
 ## v4.5.1 (2026-12-22)
 
 - **紧急热修**：修复 `v4.5.0` 中 `src/bridge/incoming-command-and-chat-handler.js` 的 `dispatchIncoming` 漏解构 `quotedMessageId` 导致群聊与私聊消息入队直接抛出 `ReferenceError: quotedMessageId is not defined` 而无法回复的严重回归，并补充端到端回归测试。

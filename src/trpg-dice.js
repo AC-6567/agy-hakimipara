@@ -224,7 +224,13 @@ function rollBonusOrPenaltyDie(kind, count = 1) {
  * 解析并投掷一次表达式（不含 `#` 重复前缀）：支持 `d100`, `d`, `3d6+2`, `2d20kh1`, `4d6k3`, `2d20kl1`, `4df`, `b1`, `p2`。
  */
 function rollOnceExpression(singleExpr) {
-  let clean = String(singleExpr || '').replace(/\s+/g, '').toLowerCase();
+  let clean = String(singleExpr || '')
+    .replace(/×/g, '*')
+    .replace(/÷/g, '/')
+    .replace(/（/g, '(')
+    .replace(/）/g, ')')
+    .replace(/\s+/g, '')
+    .toLowerCase();
   if (!clean) throw new Error('骰子表达式不能为空');
   if (clean === 'd') clean = '1d100';
 
@@ -243,44 +249,17 @@ function rollOnceExpression(singleExpr) {
     };
   }
 
-  const norm = /^[+-]/.test(clean) ? clean : `+${clean}`;
-  const tokens = norm.match(/[+-][^+-]+/g);
-  if (!tokens || tokens.join('') !== norm) {
-    throw new Error(`无法解析骰子表达式：${singleExpr}`);
-  }
-  if (tokens.length > 16) {
-    throw new Error('表达式段数过多（最多 16 段）');
-  }
-
-  let total = 0;
-  const detailParts = [];
   let hasDice = false;
-
-  for (let idx = 0; idx < tokens.length; idx += 1) {
-    const tok = tokens[idx];
-    const sign = tok[0] === '-' ? -1 : 1;
-    const body = tok.slice(1);
-    const signPrefix = idx === 0 ? (sign < 0 ? '-' : '') : (sign < 0 ? ' - ' : ' + ');
-
-    if (/^\d+$/.test(body)) {
-      const val = Number(body);
-      if (val > 1_000_000) throw new Error('常数过大');
-      total += sign * val;
-      detailParts.push(`${signPrefix}${val}`);
-      continue;
-    }
-
-    const fateMatch = /^(\d*)df$/.exec(body);
+  const evalDiceAtom = (body) => {
+    const normalizedBody = body === 'd' ? '1d100' : body;
+    const fateMatch = /^(\d*)df$/.exec(normalizedBody);
     if (fateMatch) {
       hasDice = true;
       const fCount = fateMatch[1] ? Number(fateMatch[1]) : 4;
       const fRes = rollFateDiceTerm(fCount);
-      total += sign * fRes.sum;
-      detailParts.push(`${signPrefix}${fRes.detail}`);
-      continue;
+      return { sum: fRes.sum, detail: fRes.detail };
     }
-
-    const dm = /^(\d*)d(\d+)(?:(kh|kl|k)(\d+))?$/.exec(body);
+    const dm = /^(\d*)d(\d+)(?:(kh|kl|k)(\d+))?$/.exec(normalizedBody);
     if (!dm) {
       throw new Error(`非法骰子项：${body}`);
     }
@@ -314,24 +293,142 @@ function rollOnceExpression(singleExpr) {
     }
 
     const sum = kept.reduce((a, b) => a + b, 0);
-    total += sign * sum;
     if (count === 1 && !keepMode) {
-      detailParts.push(`${signPrefix}${sum}`);
-    } else if (keepMode) {
-      detailParts.push(`${signPrefix}[${rolls.join(',')}]取(${kept.join(',')})=${sum}`);
-    } else {
-      detailParts.push(`${signPrefix}[${rolls.join('+')}]`);
+      return { sum, detail: String(sum) };
     }
+    if (keepMode) {
+      return { sum, detail: `[${rolls.join(',')}]取(${kept.join(',')})=${sum}` };
+    }
+    return { sum, detail: `[${rolls.join('+')}]` };
+  };
+
+  if (!/[*/()]/.test(clean)) {
+    const norm = /^[+-]/.test(clean) ? clean : `+${clean}`;
+    const tokens = norm.match(/[+-][^+-]+/g);
+    if (!tokens || tokens.join('') !== norm) {
+      throw new Error(`无法解析骰子表达式：${singleExpr}`);
+    }
+    if (tokens.length > 16) {
+      throw new Error('表达式段数过多（最多 16 段）');
+    }
+
+    let total = 0;
+    const detailParts = [];
+    for (let idx = 0; idx < tokens.length; idx += 1) {
+      const tok = tokens[idx];
+      const sign = tok[0] === '-' ? -1 : 1;
+      const body = tok.slice(1);
+      const signPrefix = idx === 0 ? (sign < 0 ? '-' : '') : (sign < 0 ? ' - ' : ' + ');
+
+      if (/^\d+$/.test(body)) {
+        const val = Number(body);
+        if (val > 1_000_000) throw new Error('常数过大');
+        total += sign * val;
+        detailParts.push(`${signPrefix}${val}`);
+        continue;
+      }
+
+      const rolled = evalDiceAtom(body);
+      total += sign * rolled.sum;
+      detailParts.push(`${signPrefix}${rolled.detail}`);
+    }
+
+    if (!hasDice && tokens.length === 1) {
+      throw new Error(`未包含骰子（例如 1d100 或 2d6+3）：${singleExpr}`);
+    }
+
+    return {
+      expr: clean,
+      total,
+      detail: detailParts.join(''),
+    };
   }
 
-  if (!hasDice && tokens.length === 1) {
-    throw new Error(`未包含骰子（例如 1d100 或 2d6+3）：${singleExpr}`);
+  // 含乘除或括号（如 CoC 车卡 `3d6*5`、`(2d6+6)*5`）的递归下降求值器
+  let pos = 0;
+  let atomCount = 0;
+  const guardMagnitude = (v) => {
+    if (!Number.isFinite(v) || Math.abs(v) > 1_000_000_000) {
+      throw new Error('表达式计算结果超出安全范围');
+    }
+    return v;
+  };
+  const parsePrimary = () => {
+    if (pos >= clean.length) throw new Error(`无法解析骰子表达式：${singleExpr}`);
+    if (clean[pos] === '(') {
+      pos += 1;
+      const inner = parseAddSub();
+      if (clean[pos] !== ')') throw new Error(`骰子表达式括号不匹配：${singleExpr}`);
+      pos += 1;
+      return { val: inner.val, detail: `(${inner.detail})` };
+    }
+    const rem = clean.slice(pos);
+    const tokM = /^(?:\d*df|\d*d\d+(?:(?:kh|kl|k)\d+)?|d(?=[+\-*/)]|$)|\d+|[^+\-*/()]+)/.exec(rem);
+    if (!tokM || !tokM[0]) throw new Error(`无法解析骰子表达式：${singleExpr}`);
+    const tok = tokM[0];
+    pos += tok.length;
+    atomCount += 1;
+    if (atomCount > 16) throw new Error('表达式段数过多（最多 16 段）');
+    if (/^\d+$/.test(tok)) {
+      const val = Number(tok);
+      if (val > 1_000_000) throw new Error('常数过大');
+      return { val, detail: String(val) };
+    }
+    const rolled = evalDiceAtom(tok);
+    return { val: rolled.sum, detail: rolled.detail };
+  };
+  const parseUnary = () => {
+    if (clean[pos] === '+') {
+      pos += 1;
+      return parseUnary();
+    }
+    if (clean[pos] === '-') {
+      pos += 1;
+      const sub = parseUnary();
+      return { val: guardMagnitude(-sub.val), detail: `-${sub.detail}` };
+    }
+    return parsePrimary();
+  };
+  const parseMulDiv = () => {
+    let left = parseUnary();
+    while (pos < clean.length && (clean[pos] === '*' || clean[pos] === '/')) {
+      const op = clean[pos];
+      pos += 1;
+      const right = parseUnary();
+      if (op === '*') {
+        left = { val: guardMagnitude(left.val * right.val), detail: `${left.detail}*${right.detail}` };
+      } else {
+        if (right.val === 0) throw new Error('除数不能为 0');
+        left = { val: guardMagnitude(Math.trunc(left.val / right.val)), detail: `${left.detail}/${right.detail}` };
+      }
+    }
+    return left;
+  };
+  const parseAddSub = () => {
+    let left = parseMulDiv();
+    while (pos < clean.length && (clean[pos] === '+' || clean[pos] === '-')) {
+      const op = clean[pos];
+      pos += 1;
+      const right = parseMulDiv();
+      left = op === '+'
+        ? { val: guardMagnitude(left.val + right.val), detail: `${left.detail} + ${right.detail}` }
+        : { val: guardMagnitude(left.val - right.val), detail: `${left.detail} - ${right.detail}` };
+    }
+    return left;
+  };
+
+  const evaluated = parseAddSub();
+  if (pos !== clean.length) {
+    throw new Error(`无法解析骰子表达式：${singleExpr}`);
+  }
+  if (!hasDice && atomCount <= 1) {
+    throw new Error(`未包含骰子（例如 1d100 或 3d6*5）：${singleExpr}`);
   }
 
   return {
     expr: clean,
-    total,
-    detail: detailParts.join(''),
+    total: evaluated.val,
+    detail: evaluated.detail,
   };
 }
 

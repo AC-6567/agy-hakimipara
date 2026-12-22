@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { detectSuspectedMeme } from './meme-suspect.js';
 import { sniffOptionalChatToolIntents } from './optional-chat-tool-intents.js';
 import { webImageSearch, webSearch } from './web-search.js';
 
@@ -347,6 +348,8 @@ export function sniffExternalToolIntents(promptText = '', { hasBridgeSessionAuth
   if (EXT_SEARCH_INTENT_RE.test(activeText)) {
     matchedTools.add('web_search');
     matchedTools.add('get_current_time');
+  } else if (detectSuspectedMeme({ unreadMessages: [{ plain: activeText }], directedWake: true }).suspected) {
+    matchedTools.add('web_search');
   }
   if (EXT_IMAGE_INTENT_RE.test(activeText)) {
     matchedTools.add('web_image_search');

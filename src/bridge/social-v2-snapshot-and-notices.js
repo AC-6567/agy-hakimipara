@@ -538,6 +538,32 @@ export function createSnapshotAndNoticesRuntime({
     }
   }
 
+  function handleGroupDecreaseNotice(event) {
+    if (!event || event.notice_type !== 'group_decrease') return;
+    const gid = event.group_id ?? event.groupId;
+    const uid = event.user_id ?? event.userId;
+    if (gid == null) return;
+    const channel = event?._channel === 'wechat' ? 'wechat' : 'qq';
+    const selfId = String(event.self_id ?? (channel === 'wechat' ? wechatHealth.selfId : getSelfUserId()) ?? '');
+    const sub = String(event.sub_type || '').toLowerCase();
+    const isSelfLeft = sub === 'kick_me' || (selfId && uid != null && String(uid) === selfId);
+    if (!isSelfLeft) return;
+    const key = convKey('group', String(gid), channel);
+    const cKey = canonicalV2Key(key);
+    groupMutedFallback.delete(key);
+    if (cKey) groupMutedFallback.delete(cKey);
+    const st = getSocialV2().conversations.get(cKey || key);
+    if (st) {
+      st.notInGroup = true;
+      st.bootstrapSent = false;
+      st.mutedUntil = 0;
+      st.postMuteWaitExplicitAt = false;
+      clearSocialV2Timers(cKey || key);
+      cancelSocialTimers(cKey || key);
+      saveSocialV2State({ key: cKey || key });
+    }
+  }
+
   async function handleGroupIncreaseNotice(event) {
     if (!event || event.notice_type !== 'group_increase') return;
     const gid = event.group_id ?? event.groupId;
@@ -550,6 +576,21 @@ export function createSnapshotAndNoticesRuntime({
       try { getJoinRequestManager?.()?.markExternalGroupIncrease?.(gid, uid, event.operator_id ?? ''); } catch {}
     }
     const key = convKey('group', String(gid), channel);
+    const selfIdNow = String(event.self_id ?? (channel === 'wechat' ? wechatHealth.selfId : getSelfUserId()) ?? '');
+    if (selfIdNow && String(uid) === selfIdNow) {
+      const cKey = canonicalV2Key(key);
+      groupMutedFallback.delete(key);
+      if (cKey) groupMutedFallback.delete(cKey);
+      const stSelf = getSocialV2().conversations.get(cKey || key);
+      if (stSelf) {
+        stSelf.notInGroup = false;
+        stSelf.bootstrapSent = false;
+        stSelf.mutedUntil = 0;
+        stSelf.postMuteWaitExplicitAt = false;
+        saveSocialV2State({ key: cKey || key });
+      }
+      return;
+    }
     if (!allowed('group', gid, cfg, channel)) return;
     if (!modeAllowed(key, 'group', String(gid), cfg, currentMode, channel)) return;
     if (shouldBlockSilentReply(key) || isGroupMutedNow(key)) return;
@@ -1034,6 +1075,7 @@ export function createSnapshotAndNoticesRuntime({
     markGroupMuted,
     handleGroupBanNotice,
     handleGroupIncreaseNotice,
+    handleGroupDecreaseNotice,
     readThroughSeqV2,
     noteModelMessagesV2,
     requestedReadThroughSeqV2,

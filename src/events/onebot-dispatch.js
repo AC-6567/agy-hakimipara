@@ -17,6 +17,7 @@ export function attachOneBotEventDispatch(bot, ctx) {
     handlePokeNotice,
     handleGroupBanNotice,
     handleGroupIncreaseNotice,
+    handleGroupDecreaseNotice,
     handleRecallNotice,
     handleRequestEvent,
     noteUpstreamPacket,
@@ -86,6 +87,15 @@ export function attachOneBotEventDispatch(bot, ctx) {
       await handleGroupIncreaseNotice(event);
     } catch (error) {
       log?.('处理新人入群事件出错:', error?.message ?? error);
+    }
+  });
+
+  bot.onNotice('group_decrease', (event) => {
+    if (!eventFromMatchedPeer(event)) return;
+    try {
+      handleGroupDecreaseNotice?.(event);
+    } catch (error) {
+      log?.('处理退群/踢群事件出错:', error?.message ?? error);
     }
   });
 

@@ -1628,7 +1628,10 @@ export function createConsoleAdminRoutes(ctx) {
           applyBoolFlag('douyin', (en) => {
             cfg.douyin = { ...(cfg.douyin ?? {}), enabled: en };
             file.douyin = { ...(file.douyin ?? {}), enabled: en };
-            try { ctx.scheduleDouyinWatch?.(); } catch {}
+            try {
+              if (!en) ctx.douyinWatch?.stopAutonomousWatch?.('侧栏关闭抖音开关', { pauseBrowser: false });
+              ctx.douyinWatch?.syncChatPoller?.();
+            } catch {}
           });
           applyBoolFlag('ncm', (en) => {
             cfg.ncm = { ...(cfg.ncm ?? {}), enabled: en };

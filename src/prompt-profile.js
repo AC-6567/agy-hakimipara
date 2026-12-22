@@ -124,7 +124,7 @@ export function buildThinShellProtocolBlock({
   if (preSleepEnabled && preSleepLine) return preSleepLine;
   const stickerAttr = stickerAllowed ? ' sticker="可选表情ID"' : '';
   const lookupTypes = hasNativeSearchWeb ? 'memory|history|slang' : 'memory|history|slang|web';
-  const webNote = hasNativeSearchWeb ? '（实时新梗可调 search_web）' : '';
+  const webNote = hasNativeSearchWeb ? '（疑似新梗/台词/缩写/“人名+异常事件”先调 search_web 搜 `"完整原话" 是什么梗`，命中直接接梗勿科普）' : '';
   if (fastTagEnabled && enforceTextReadOnly) {
     return `【发消息规矩】发言输出 \`<cat-reply seq="快照readThroughSeq"${stickerAttr} reply="可选引用messageId">内容（多条用 || 分隔）</cat-reply>\`；潜水不回输出 \`<cat-silent seq="快照readThroughSeq"/>\`；查记忆/旧账/黑话输出 \`<lookup type="${lookupTypes}" query="关键词"/>\`${webNote}。\n\n`;
   }

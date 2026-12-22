@@ -291,23 +291,88 @@ export function resolveRollExprWithSheet(rawRest = '', {
     body = repM[2].trim();
   }
 
-  // 支持带空格的加减连接，如 `1d3 + db 挥拳` 或 `{手枪} + 2 射击`，但遇到非运算符后的普通文字即切为 reason
-  const exprScanner = /^((?:[+-]?\s*(?:\{[^{}\s]{1,24}\}|&[^\s+-]{1,24}|\d*d(?:\d+|f)(?:(?:kh|kl|k)\d+)?|[bp]\d*(?=\s|$|[^\x00-\x7f])|db(?=\s|$|[+-])|d(?=[\s+\-#]|$)|[^\s+-]{1,24}))(?:\s*[+-]\s*(?:\{[^{}\s]{1,24}\}|&[^\s+-]{1,24}|\d*d(?:\d+|f)(?:(?:kh|kl|k)\d+)?|db|\d+|[^\s+-]{1,24}))*)\s*(.*)$/is;
-  const m = exprScanner.exec(body);
-  if (!m || !m[1]) {
+  // 支持四则运算与括号连接，如 `3d6*5`、`(2d6+6)*5 体型`、`1d3 + db 挥拳`、`1d6+2伤害`，遇到非运算符后的普通文字即切为 reason
+  const normOp = (ch) => (ch === '×' ? '*' : (ch === '÷' ? '/' : (ch === '（' ? '(' : (ch === '）' ? ')' : ch))));
+  const atomRe = /^(?:\{[^{}\s]{1,24}\}|&[^\s+\-*/×÷()（）]{1,24}|\d*d(?:\d+|f)(?:(?:kh|kl|k)\d+)?|db(?=\s|$|[+\-*/×÷)）])|d(?=[\s+\-*/×÷#&)）]|$)|\d+)/i;
+  const bareIdentRe = /^[^\s+\-*/×÷()（）\d][^\s+\-*/×÷()（）]{0,23}/;
+  const scanMathPrefix = (src) => {
+    const bpHead = /^([bp]\d*)(?=\s|$|[^\x00-\x7f+\-*/×÷()（）])/i.exec(src);
+    if (bpHead) {
+      return { candidate: bpHead[1], tailReason: src.slice(bpHead[1].length).trim() };
+    }
+    let pos = 0;
+    let depth = 0;
+    let termCount = 0;
+    while (pos < src.length) {
+      if (termCount > 0) {
+        let ws = pos;
+        while (ws < src.length && /\s/.test(src[ws])) ws += 1;
+        const opCh = ws < src.length ? normOp(src[ws]) : '';
+        if (!['+', '-', '*', '/'].includes(opCh)) break;
+        pos = ws + 1;
+      }
+      while (pos < src.length && /\s/.test(src[pos])) pos += 1;
+      while (pos < src.length) {
+        const ch = normOp(src[pos]);
+        if (ch === '+' || ch === '-') {
+          pos += 1;
+          while (pos < src.length && /\s/.test(src[pos])) pos += 1;
+        } else if (ch === '(') {
+          depth += 1;
+          pos += 1;
+          while (pos < src.length && /\s/.test(src[pos])) pos += 1;
+        } else {
+          break;
+        }
+      }
+      const rem = src.slice(pos);
+      const am = atomRe.exec(rem) || bareIdentRe.exec(rem);
+      if (!am) {
+        if (termCount > 0 || depth > 0) {
+          throw new Error(`无法解析骰子表达式：${src}`);
+        }
+        return null;
+      }
+      pos += am[0].length;
+      termCount += 1;
+      while (depth > 0 && pos < src.length) {
+        let ws = pos;
+        while (ws < src.length && /\s/.test(src[ws])) ws += 1;
+        if (ws < src.length && normOp(src[ws]) === ')') {
+          depth -= 1;
+          pos = ws + 1;
+        } else {
+          break;
+        }
+      }
+    }
+    if (depth !== 0) {
+      throw new Error(`骰子表达式括号不匹配：${src}`);
+    }
+    return termCount > 0
+      ? { candidate: src.slice(0, pos).trim(), tailReason: src.slice(pos).trim() }
+      : null;
+  };
+
+  const scanned = scanMathPrefix(body);
+  if (!scanned || !scanned.candidate) {
     return { expr: defaultExpr, rawExpr: defaultExpr, reason: s, expanded: false };
   }
 
-  const candidate = m[1].trim();
-  const tailReason = String(m[2] || '').trim();
+  const candidate = scanned.candidate
+    .replace(/×/g, '*')
+    .replace(/÷/g, '/')
+    .replace(/（/g, '(')
+    .replace(/）/g, ')');
+  const tailReason = scanned.tailReason;
 
   // 判断 candidate 是否真是骰子/宏表达式（绝不能把纯理由 `.r 侦查` 当成骰子！）
-  const hasExplicitDiceOrBrace = /(?:\d*d(?:\d+|f)|\bd(?=[+\-\s]|$)|^[bp]\d*$|[{&]|\bdb\b)/i.test(candidate);
-  const singleMacroHit = !hasExplicitDiceOrBrace && !/[+-]/.test(candidate)
+  const hasExplicitDiceOrBrace = /(?:\d*d(?:\d+|f)|\bd(?=[+\-*/)\s]|$)|^[bp]\d*$|[{&]|\bdb\b)/i.test(candidate);
+  const singleMacroHit = !hasExplicitDiceOrBrace && !/[+\-*/()]/.test(candidate)
     ? (Object.prototype.hasOwnProperty.call(macros, candidate)
       || Object.keys(macros).some((k) => k.toLowerCase() === candidate.toLowerCase()))
     : false;
-  const compoundWithDice = !hasExplicitDiceOrBrace && /[+-]/.test(candidate) && /\d/.test(candidate);
+  const compoundWithDice = !hasExplicitDiceOrBrace && /[+\-*/]/.test(candidate) && /\d/.test(candidate);
 
   if (!hasExplicitDiceOrBrace && !singleMacroHit && !compoundWithDice) {
     return { expr: defaultExpr, rawExpr: defaultExpr, reason: s, expanded: false };
@@ -319,7 +384,7 @@ export function resolveRollExprWithSheet(rawRest = '', {
       throw new Error('角色卡宏嵌套层数超过上限（最多 4 层）');
     }
     // 1. 先替换 `{变量}` 与 `&宏名`
-    let step = exprStr.replace(/\{([^{}\s]{1,24})\}|&([^\s+-]{1,24})/g, (_full, braceKey, ampKey) => {
+    let step = exprStr.replace(/\{([^{}\s]{1,24})\}|&([^\s+\-*/()]{1,24})/g, (_full, braceKey, ampKey, offset, fullStr) => {
       const key = braceKey || ampKey;
       const found = lookupToken(key, visited);
       if (!found) {
@@ -328,36 +393,60 @@ export function resolveRollExprWithSheet(rawRest = '', {
       expandedFlag = true;
       const nextVisited = new Set(visited);
       nextVisited.add(key.toLowerCase());
-      return expandRecursive(found.val, depth + 1, nextVisited);
+      const sub = expandRecursive(found.val, depth + 1, nextVisited).replace(/\s+/g, '');
+      const prevNonWs = fullStr.slice(0, offset).trimEnd().slice(-1);
+      const nextNonWs = fullStr.slice(offset + _full.length).trimStart().slice(0, 1);
+      return ((prevNonWs === '*' || prevNonWs === '/' || nextNonWs === '*' || nextNonWs === '/') && /[+\-*/]/.test(sub))
+        ? `(${sub})`
+        : sub;
     });
 
     // 2. 替换裸项（如 `db` 或已注册的武器宏名，保留合法骰子项如 `1d6`, `4df`, `2d20kh1`, `b1`, 纯数字）
-    const compact = step.replace(/\s+/g, '');
+    const compact = step.replace(/×/g, '*').replace(/÷/g, '/').replace(/（/g, '(').replace(/）/g, ')').replace(/\s+/g, '');
     if (/^[bp]\d*$/i.test(compact) || /^d$/i.test(compact)) return compact;
 
-    const signed = /^[+-]/.test(compact) ? compact : `+${compact}`;
-    const terms = signed.match(/[+-][^+-]+/g);
-    if (!terms || terms.join('') !== signed) return compact;
+    if (!/[*/()]/.test(compact)) {
+      const signed = /^[+-]/.test(compact) ? compact : `+${compact}`;
+      const terms = signed.match(/[+-][^+-]+/g);
+      if (!terms || terms.join('') !== signed) return compact;
 
-    const rebuilt = terms.map((term) => {
-      const sign = term[0];
-      const atom = term.slice(1);
-      if (/^\d+$/.test(atom) || /^\d*d(?:\d+|f)(?:(?:kh|kl|k)\d+)?$/i.test(atom)) {
-        return `${sign}${atom}`;
+      const rebuilt = terms.map((term) => {
+        const sign = term[0];
+        const atom = term.slice(1);
+        if (/^\d+$/.test(atom) || /^\d*d(?:\d+|f)(?:(?:kh|kl|k)\d+)?$/i.test(atom)) {
+          return `${sign}${atom}`;
+        }
+        const found = lookupToken(atom, visited);
+        if (!found) return `${sign}${atom}`;
+        expandedFlag = true;
+        const nextVisited = new Set(visited);
+        nextVisited.add(atom.toLowerCase());
+        const sub = expandRecursive(found.val, depth + 1, nextVisited).replace(/\s+/g, '');
+        const subSigned = /^[+-]/.test(sub) ? sub : `+${sub}`;
+        if (sign === '+') return subSigned;
+        return subSigned.replace(/[+-]/g, (ch) => (ch === '+' ? '-' : '+'));
+      }).join('');
+
+      return rebuilt.replace(/^\+/, '') || '0';
+    }
+
+    return compact.replace(/[^+\-*/()]+/g, (atom, offset, fullStr) => {
+      if (/^\d+$/.test(atom) || /^\d*d(?:\d+|f)(?:(?:kh|kl|k)\d+)?$/i.test(atom) || /^d$/i.test(atom)) {
+        return atom;
       }
       const found = lookupToken(atom, visited);
-      if (!found) return `${sign}${atom}`;
+      if (!found) return atom;
       expandedFlag = true;
       const nextVisited = new Set(visited);
       nextVisited.add(atom.toLowerCase());
       const sub = expandRecursive(found.val, depth + 1, nextVisited).replace(/\s+/g, '');
-      // 处理符号合并（如 `+` 遇 `-2` -> `-2`；`-` 遇 `-2` -> `+2`；`+` 遇 `+1d4` -> `+1d4`）
-      const subSigned = /^[+-]/.test(sub) ? sub : `+${sub}`;
-      if (sign === '+') return subSigned;
-      return subSigned.replace(/[+-]/g, (ch) => (ch === '+' ? '-' : '+'));
-    }).join('');
-
-    return rebuilt.replace(/^\+/, '') || '0';
+      const prevCh = fullStr[offset - 1] || '';
+      const nextCh = fullStr[offset + atom.length] || '';
+      if ((prevCh === '*' || prevCh === '/' || nextCh === '*' || nextCh === '/' || prevCh === '-') && /[+\-*/]/.test(sub)) {
+        return `(${sub})`;
+      }
+      return sub.replace(/^\+/, '');
+    }).replace(/\+\+/g, '+').replace(/\+-|-\+/g, '-').replace(/--/g, '+');
   };
 
   const finalBody = expandRecursive(candidate, 0, new Set());

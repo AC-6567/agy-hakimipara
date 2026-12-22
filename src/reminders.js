@@ -102,6 +102,12 @@ function sanitizeReminderItem(raw) {
   };
 }
 
+function dateStrToBeijingMinuteEndMs(dateStr, targetMinutes) {
+  const [y, mo, d] = String(dateStr || '').split('-').map(Number);
+  if (!y || !mo || !d || targetMinutes < 0) return -1;
+  return Date.UTC(y, mo - 1, d, 0, targetMinutes, 0, 0) - BJ_OFFSET_MS + 59_999;
+}
+
 /**
  * 纯函数：按北京时间判定当前时刻应触发的提醒列表，返回 `{ dueItems, nextItems }`。
  */
@@ -119,16 +125,23 @@ export function evaluateDueReminders(items = [], nowMs = Date.now()) {
       continue;
     }
     const targetMinutes = timeToMinutes(item.time);
+    const createdAt = Number(item.createdAt) || 0;
     let hitDateStr = '';
 
-    // 1) 当天窗口检查
+    // 1) 当天窗口检查（若闹钟是在当天设定分钟结束之后才新建的，如 08:03 新建每天 08:00，跳过当天等待下一周期）
     if (
       item.lastTriggeredDate !== bj.dateStr
       && !(item.scheduleType === 'weekdays' && (bj.weekday === 0 || bj.weekday === 6))
       && !(item.scheduleType === 'once' && item.date !== bj.dateStr)
     ) {
       const deltaToday = bj.minutesOfDay - targetMinutes;
-      if (targetMinutes >= 0 && deltaToday >= 0 && deltaToday <= TRIGGER_GRACE_MINUTES) {
+      const todayEndMs = dateStrToBeijingMinuteEndMs(bj.dateStr, targetMinutes);
+      if (
+        targetMinutes >= 0
+        && deltaToday >= 0
+        && deltaToday <= TRIGGER_GRACE_MINUTES
+        && !(createdAt > 0 && todayEndMs > 0 && createdAt > todayEndMs)
+      ) {
         hitDateStr = bj.dateStr;
       }
     }
@@ -142,7 +155,13 @@ export function evaluateDueReminders(items = [], nowMs = Date.now()) {
       && !(item.scheduleType === 'once' && item.date !== prevBj.dateStr)
     ) {
       const deltaPrev = (bj.minutesOfDay + 1440) - targetMinutes;
-      if (targetMinutes >= 0 && deltaPrev >= 0 && deltaPrev <= TRIGGER_GRACE_MINUTES) {
+      const prevEndMs = dateStrToBeijingMinuteEndMs(prevBj.dateStr, targetMinutes);
+      if (
+        targetMinutes >= 0
+        && deltaPrev >= 0
+        && deltaPrev <= TRIGGER_GRACE_MINUTES
+        && !(createdAt > 0 && prevEndMs > 0 && createdAt > prevEndMs)
+      ) {
         hitDateStr = prevBj.dateStr;
       }
     }

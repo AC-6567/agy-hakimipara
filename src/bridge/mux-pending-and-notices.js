@@ -16,6 +16,7 @@ import {
 import { SLANG_STATUS, slangScopeVisible } from '../slang-learner.js';
 import { detectEmptyToolPromise, buildEmptyPromiseNudgePrompt } from '../empty-promise-guard.js';
 import { lookupMemeOnline, sanitizeMemeLookupTerm } from '../web-search.js';
+import { cleanSuspectedMemePhrase } from '../meme-suspect.js';
 import { SENSITIVE_RE } from '../sensitive.js';
 
 const HARD_PROOF_OR_CODE_RE = /(?:证明|推导|微积分|矩阵|定理|方程|复杂度|源码|编译|报错|stack\s*trace|function\s*\(|```|\$\$|\\frac|\\int|\\sum)/i;
@@ -247,7 +248,8 @@ export function createMuxPendingAndNoticeHelpers({
 
   function queryConfirmedSlangForLookup(q, sc) {
     const entries = Array.isArray(getSlangEntries?.()) ? getSlangEntries() : [];
-    const kw = String(q || '').trim().toLowerCase();
+    const cleaned = cleanSuspectedMemePhrase(q).phrase;
+    const kw = String(cleaned || q || '').trim().toLowerCase();
     const scoreHit = (e) => {
       if (!kw) return 1;
       const c = String(e.content || e.term || '').toLowerCase();

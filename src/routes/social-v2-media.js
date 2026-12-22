@@ -1414,8 +1414,9 @@ export function createSocialV2MediaRoutes(ctx) {
         st.lastActionAt = doneTs;
         if (st.wakeConfig) st.wakeConfig.noActionCount = 0;
       }
-      if (ctx.state?.sessions?.[canonicalKey] && typeof ctx.getSendToolSucceededSessions === 'function') {
-        ctx.getSendToolSucceededSessions().add(ctx.state.sessions[canonicalKey]);
+      const composeSid = ctx.state?.sessions?.[canonicalKey] || ctx.state?.sessions?.[key];
+      if (composeSid) {
+        (ctx.sendToolSucceededSessions ?? ctx.getSendToolSucceededSessions?.())?.add?.(composeSid);
       }
       if (body?.throughSeq !== undefined && body?.throughSeq !== null && st && typeof ctx.acknowledgeMessagesV2 === 'function') {
         try {
@@ -1558,7 +1559,8 @@ export function createSocialV2MediaRoutes(ctx) {
         || mediaCacheRoots.some((r) => isInside(r, tgt))
         || (brainRoots.some((r) => isInside(r, tgt)) && !tgt.split(/[\\/]+/).includes('.system_generated'))
       );
-      const resolvedPath = path.isAbsolute(rawFilePath) ? path.resolve(rawFilePath) : path.resolve(catWsRoot, rawFilePath);
+      const cleanedRelPath = String(rawFilePath).replace(/^(?:\.[\\/]+)?cat-workspace[\\/]+/i, '');
+      const resolvedPath = path.isAbsolute(rawFilePath) ? path.resolve(rawFilePath) : path.resolve(catWsRoots[0], cleanedRelPath);
       if (!isAllowedFile(resolvedPath) || !fs.existsSync(resolvedPath)) {
         sendJson({ ok: false, error: '拒绝发送：文件不存在或不在受控工作区目录（cat-workspace / brain / media-cache）内' }, 403);
         return true;

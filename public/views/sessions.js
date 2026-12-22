@@ -42,7 +42,7 @@ window.openSessionsForWechatWhitelist = function openSessionsForWechatWhitelist(
     b.setAttribute('aria-selected', String(on));
   });
   document.getElementById('sessFilterTabs')?.__lgSeg?.sync?.();
-  if (typeof loadObContacts === 'function') void loadObContacts(false);
+  if (typeof fetchContactsQuietly === 'function') void fetchContactsQuietly({ manual: false });
   if (typeof renderUnifiedSessionsTable === 'function') renderUnifiedSessionsTable();
 };
 

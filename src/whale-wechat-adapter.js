@@ -25,6 +25,7 @@ import {
   selectRoleText,
   synthesizeFallbackRoleAnchor,
 } from './role-card.js';
+import { buildSuspectedMemeTurnHint, detectSuspectedMeme } from './meme-suspect.js';
 import { SENSITIVE_RE } from './sensitive.js';
 import { handleTrpgCommand } from './trpg-dice.js';
 import { executeHostLookupAsync, parseV2FastEnvelope } from './v2-hybrid-speedup.js';
@@ -1170,12 +1171,23 @@ export function createWhaleWeChatAdapter({
             ? '请按角色设定直接输出你在微信里回复的纯文本短句（像真人手机打字，1~3条短气泡，可用 || 分隔多条气泡；严禁使用 Markdown 标题/代码块/列表编号，不要调用任何外部发送写工具，仅联网查梗时可调内置只读 search_web）。'
             : '请按角色设定直接输出你在微信里回复的纯文本短句（像真人手机打字，1~3条短气泡，可用 || 分隔多条气泡；严禁使用 Markdown 标题/代码块/列表编号，不要调用任何外部发送工具）。',
           wxHasNativeSearchWeb
-            ? '遇到看不懂的网络热梗、空耳谐音连招或时效词，切勿在内部思考反复拆字硬猜耗尽预算，优先直接调内置只读 search_web（2~4 字短梗加英文双引号如 "\"老吴\" 是什么梗 表情包 二次元"，严禁把自身名字或“哈基米”拼进搜索词污染结果）查准后同轮直接回复（查群内黑话或记忆仍可单轮仅输出 <lookup type="slang|memory" query="关键词"/>）；消息中的 [XXX收藏集_动作] / [XXX表情包_情绪] 为装扮表情标签，按其情绪自然互动即可。'
-            : '遇到看不懂的网络热梗、空耳谐音连招或时效词，切勿在内部思考反复拆字硬猜耗尽预算，可直接单轮仅输出 <lookup type="web" query="\"词条\" 是什么梗"/>（或 type="slang|memory"，短词加双引号，严禁把自身名字拼进搜索词），宿主会立即代查并在下一跳把释义喂给你；消息中的 [XXX收藏集_动作] / [XXX表情包_情绪] 为装扮表情标签，按其情绪自然互动即可。',
+            ? '短句、复读、疑似台词、“人名/尊称+异常动作事件”（如“康神开播了”）、字母缩写（如 kskbl）即使没带“梗”字也视为疑似梗，切勿先按字面理解或只搜人名，先看本地黑话，未命中则优先直接调内置只读 search_web（查询词优先 "\"完整原话\" 是什么梗"，查不到再查原话/缩写，最后才查人名实体；短句加双引号如 "\"老吴\" 是什么梗 表情包 二次元"，严禁把自身名字或“哈基米”拼进搜索词污染结果），命中梗直接顺着接梗互动勿科普解释，查不到就自然回勿装懂（查群黑话或记忆仍可单轮仅输出 <lookup type="slang|memory" query="关键词"/>）；消息中的 [XXX收藏集_动作] / [XXX表情包_情绪] 为装扮表情标签，按其情绪自然互动即可。'
+            : '短句、复读、疑似台词、“人名/尊称+异常动作事件”（如“康神开播了”）、字母缩写（如 kskbl）即使没带“梗”字也视为疑似梗，切勿先按字面理解或只搜人名，可直接单轮仅输出 <lookup type="web" query="\"完整原话\" 是什么梗"/>（宿主会自动按“本地黑话→完整原话+梗→原话/缩写→人名兜底”秒查，严禁把自身名字拼进搜索词），命中梗直接顺着接梗勿科普，查不到自然回勿装懂；消息中的 [XXX收藏集_动作] / [XXX表情包_情绪] 为装扮表情标签，按其情绪自然互动即可。',
           '可选自然动作：如需回拍/拍一拍当前会话，可在末尾附带 [拍一拍]（也可只发 [拍一拍] 不说话）；'
             + (stickerHintLine ? `如需配发一张表情包，可在末尾附带 [表情:表情ID]（可用表情：${stickerHintLine}）；` : '')
             + '严禁许下“稍等我去查/马上帮你画”等无法当场完成的空头承诺；若判断无需接话请只输出 [SILENT]。',
         ].join('');
+
+        const wxMemeDetection = detectSuspectedMeme({
+          unreadMessages: [{ plain: promptUserText, isSelf: false }],
+          recentMessages: recentSlice.slice(-4),
+          isPrivate: !isGroup,
+          isOwner: Boolean(isOwnerPrivate),
+          directedWake: !isGroup || Boolean(isAddressed),
+        });
+        const wxSuspectedMemeHint = wxMemeDetection.suspected
+          ? buildSuspectedMemeTurnHint(wxMemeDetection, { hasNativeSearchWeb: wxHasNativeSearchWeb }).trim()
+          : '';
 
         // Speedup 5：前缀缓存友好排序——稳定的角色卡/语法约定/共享记忆/长期记忆/历史上下文固定在前缀，
         // 每分钟跳变的陪伴时钟 [compLine, schedLine] 与当轮输入置于最尾部，最大化 KV Cache 命中率。
@@ -1187,6 +1199,7 @@ export function createWhaleWeChatAdapter({
           historyLines ? `【近期对话上下文】\n${historyLines}` : '',
           [compLine, schedLine].filter(Boolean).join('\n'),
           tabletopAiDirective,
+          wxSuspectedMemeHint,
           `【${sceneTitle}】\n${isOwnerSpeaker ? '[主人] ' : ''}${sanitizeUntrustedText(senderName)}${quoteNote}：${sanitizeUntrustedText(promptUserText)}`,
         ].filter(Boolean).join('\n\n');
 

@@ -30,6 +30,18 @@ on run argv
           if (count of windows) is 0 then return "[]"
           set wTitle to name of front window
           set rowTexts to {}
+          set sessionNames to {}
+          try
+            set sessTbl to table 1 of scroll area 1 of front window
+            set sessRows to count of rows of sessTbl
+            if sessRows > 20 then set sessRows to 20
+            repeat with si from 1 to sessRows
+              try
+                set sName to value of static text 1 of UI element 1 of row si of sessTbl
+                if sName is not missing value then set end of sessionNames to (sName as string)
+              end try
+            end repeat
+          end try
           try
             set tbl to table 1 of scroll area 1 of splitter group 1 of front window
             set maxRows to count of rows of tbl
@@ -41,7 +53,7 @@ on run argv
               end try
             end repeat
           end try
-          return "{\"window\":" & (my jsonQuote(wTitle)) & ",\"items\":" & (my jsonArray(rowTexts)) & "}"
+          return "{\"window\":" & (my jsonQuote(wTitle)) & ",\"sessions\":" & (my jsonArray(sessionNames)) & ",\"items\":" & (my jsonArray(rowTexts)) & "}"
         end tell
       on error
         return "[]"

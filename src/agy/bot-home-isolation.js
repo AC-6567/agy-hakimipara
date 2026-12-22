@@ -310,10 +310,8 @@ export function syncBotAgyHomeCredentials({
   const syncedFiles = [...syncedSet];
   const syncedAt = Date.now();
   try {
-    atomicWriteJson(path.join(dstHome, BOT_HOME_SYNC_META_REL), {
-      syncedAt,
-      syncedFiles,
-    });
+    const metaPayload = JSON.stringify({ syncedAt, syncedFiles }, null, 2) + '\n';
+    atomicCopyBufferRestricted(path.join(dstHome, BOT_HOME_SYNC_META_REL), Buffer.from(metaPayload, 'utf8'));
   } catch {}
 
   const desktopInspection = inspectBotAgyHomeCredentials(srcHome, { platform });

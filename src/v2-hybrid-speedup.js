@@ -22,6 +22,7 @@ import { sniffOptionalChatToolIntents } from './optional-chat-tool-intents.js';
 import { SENSITIVE_RE } from './sensitive.js';
 import { SANDBOX_PROMPT_MARKER } from '../hooks/client-guard.mjs';
 import { parsePlatformKey, isPrivateSessionKey } from './platform-key.js';
+import { cleanSuspectedMemePhrase, detectSuspectedMeme } from './meme-suspect.js';
 
 const XML_ATTR_RE = /([a-zA-Z_][\w-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+))/g;
 
@@ -1177,10 +1178,18 @@ export async function executeHostLookupAsync({
   const lType = String(lookupEnv?.lookupType || 'memory').trim().toLowerCase();
   const query = String(lookupEnv?.query || '').trim().slice(0, 80);
   const isExplicitWebType = lType === 'web' || lType === 'search' || lType === 'net' || lType === 'meme';
+  const isMemeLikeWeb = isExplicitWebType && (
+    lType === 'meme'
+    || /(?:什么梗|啥梗|黑话|空耳|谐音)/i.test(query)
+    || detectSuspectedMeme({ unreadMessages: [{ plain: query }], directedWake: true }).suspected
+  );
 
-  if (!isExplicitWebType) {
+  // 查梗铁律：无论传 type="slang" 还是带梗意图的 type="web|meme"，一律先查本地已确认黑话库，命中零延迟返回
+  if (!isExplicitWebType || (isMemeLikeWeb && typeof querySlangFn === 'function')) {
+    const cleanedPhrase = cleanSuspectedMemePhrase(query).phrase || query;
+    const localEnv = isExplicitWebType ? { ...lookupEnv, lookupType: 'slang', query: cleanedPhrase } : lookupEnv;
     const localRes = executeHostLookup({
-      lookupEnv,
+      lookupEnv: localEnv,
       key,
       readThroughSeq,
       sqliteMemory,
@@ -1189,23 +1198,29 @@ export async function executeHostLookupAsync({
       maxChars,
       nowMs,
     });
-    const shouldFallbackOnline = Boolean(
-      lType === 'slang'
-      && localRes.hitCount === 0
-      && onlineSlangFallback !== false
-      && typeof webLookupFn === 'function'
-      && query,
-    );
-    if (!shouldFallbackOnline) {
-      return { ...localRes, source: 'local' };
+    if (isExplicitWebType) {
+      if (localRes.hitCount > 0) return { ...localRes, lookupType: lType, source: 'local' };
+    } else {
+      const shouldFallbackOnline = Boolean(
+        lType === 'slang'
+        && localRes.hitCount === 0
+        && onlineSlangFallback !== false
+        && typeof webLookupFn === 'function'
+        && query,
+      );
+      if (!shouldFallbackOnline) {
+        return { ...localRes, source: 'local' };
+      }
     }
   }
 
   const lines = [];
+  let matchedTier = 'none';
   if (typeof webLookupFn === 'function' && query) {
     try {
-      const webMode = (lType === 'slang' || lType === 'meme') ? 'slang' : 'web';
+      const webMode = (lType === 'slang' || lType === 'meme' || isMemeLikeWeb) ? 'slang' : 'web';
       const webRes = await webLookupFn(query, { mode: webMode, maxResults: 4 });
+      matchedTier = String(webRes?.matchedTier || (lines.length > 0 ? 'full_meme' : 'none'));
       const items = Array.isArray(webRes)
         ? webRes
         : (Array.isArray(webRes?.results) ? webRes.results : []);
@@ -1216,27 +1231,35 @@ export async function executeHostLookupAsync({
         if (title && snippet) lines.push(`- 【${title}】${snippet}`);
         else if (snippet || title) lines.push(`- ${snippet || title}`);
       }
+      if (lines.length > 0 && matchedTier === 'none') matchedTier = 'full_meme';
     } catch {}
   }
 
   let bodyText = lines.length > 0
     ? lines.join('\n')
-    : '（本地词库与公开联网检索均未找到该词条的明确释义，可能为群内临时口癖或谐音，可自然顺着语境接话或反问一句，切勿硬编）';
+    : '（本地词库与公开联网检索均未找到该句/词条的确切梗出处，可能只是普通日常表达或小圈子口癖，请正常按字面回答或自然反问一句，切勿硬编装懂）';
+  if (matchedTier === 'entity_only' && lines.length > 0) {
+    bodyText = `（注意：完整原话「${query}」未查到现成网络梗，以下仅为末尾降级查到的相关人物/实体背景；请勿强行装懂编梗，按字面自然回应或随口问一句即可）\n${bodyText}`;
+  }
   if (bodyText.length > maxChars) {
     bodyText = `${bodyText.slice(0, maxChars - 1)}…`;
   }
   const seqHint = readThroughSeq !== null && readThroughSeq !== undefined ? String(readThroughSeq) : '快照readThroughSeq';
+  const replyGuide = (lines.length > 0 && matchedTier !== 'entity_only')
+    ? '若上方已命中网络梗/台词出处，请直接顺着梗意或下句自然接话互动（不要一本正经做百科解释）；'
+    : '若未查到确切梗意，请自然按字面聊或随口问一句（切勿装懂硬编）；';
   const prompt = [
-    `<lookup-result type="${lType}" query="${query.replace(/"/g, "'")}" hits="${lines.length}" source="online">`,
+    `<lookup-result type="${lType}" query="${query.replace(/"/g, "'")}" hits="${lines.length}" source="online" tier="${matchedTier}">`,
     bodyText,
     `</lookup-result>`,
-    `以上为宿主实时联网为你检索到的梗/词条背景参考（本轮查询配额已用完，严禁再次输出 <lookup/>，且不要贴网址或暴露检索过程）。请立即结合角色语气单轮输出 <cat-reply seq="${seqHint}">回复正文</cat-reply> 或 <cat-silent seq="${seqHint}"/> 结束本回合！`,
+    `以上为宿主检索结果（本轮查询配额已用完，严禁再次输出 <lookup/>，且不要贴网址或暴露检索过程）。${replyGuide}请立即结合角色语气单轮输出 <cat-reply seq="${seqHint}">回复正文</cat-reply> 或 <cat-silent seq="${seqHint}"/> 结束本回合！`,
   ].join('\n');
 
   return {
     lookupType: lType,
     query,
     hitCount: lines.length,
+    matchedTier,
     source: 'online',
     bodyText,
     continuationPrompt: prompt,
@@ -1325,6 +1348,9 @@ export function sniffWakePromptIntents({
   wakeReason = '',
   contextQuery = '',
   selfNames = [],
+  isPrivate = false,
+  isOwner = false,
+  directedWake = false,
   lazyEnabled = true,
 } = {}) {
   const reason = String(wakeReason || '').trim();
@@ -1360,6 +1386,10 @@ export function sniffWakePromptIntents({
   const needsReactionOrRecall = REACTION_RECALL_INTENT_RE.test(corpus);
   const needsForward = FORWARD_INTENT_RE.test(corpus);
   const needsQzone = /^qzone/i.test(reason) || QZONE_INTENT_RE.test(corpus);
+  const suspectedMeme = (!isBootstrap && !needsImageGen && !needsImageDelivery && !needsCompose && !needsTrpg && !needsReminder && !needsQzone)
+    ? detectSuspectedMeme({ unreadMessages, recentMessages, wakeReason: reason, isPrivate, isOwner, directedWake, selfNames })
+    : { suspected: false, category: '', candidate: '', abbrevHint: '', entityHint: '', plan: null };
+  const needsMemeCheck = Boolean(suspectedMeme.suspected);
 
   if (!lazyEnabled) {
     return {
@@ -1379,6 +1409,8 @@ export function sniffWakePromptIntents({
       needsReactionOrRecall: true,
       needsForward: true,
       needsQzone: true,
+      needsMemeCheck,
+      suspectedMeme,
       hasSpecialWriteIntent: true,
       compactLazyHint: '',
     };
@@ -1412,6 +1444,8 @@ export function sniffWakePromptIntents({
     needsReactionOrRecall,
     needsForward,
     needsQzone,
+    needsMemeCheck,
+    suspectedMeme,
     hasSpecialWriteIntent: Boolean(
       needsImageGen || needsImageDelivery || needsMusic || needsReminder || needsTrpg || needsVoice
       || needsPoke || needsStickerOp || needsReactionOrRecall || needsForward || needsQzone,

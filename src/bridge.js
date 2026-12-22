@@ -1243,7 +1243,7 @@ async function main() {
 
   const {
     appendSocialV2PokeImpl, recordSentMessagesV2, recordExtensionHistoryV2, hasAtAllWithoutExplicitSelf, isGroupMutedNow,
-    markGroupMuted, handleGroupBanNotice, handleGroupIncreaseNotice, readThroughSeqV2,
+    markGroupMuted, handleGroupBanNotice, handleGroupIncreaseNotice, handleGroupDecreaseNotice, readThroughSeqV2,
     noteModelMessagesV2, requestedReadThroughSeqV2, acknowledgeMessagesV2, wakeReasonSeq,
     findV2MessageBySeq, buildTimeSenseLine, warmIncomingMediaForWake, preCacheWakeSnapshotImages, buildWakeSnapshotV2,
     replyTimingV2, selfIdentityTextV2,
@@ -1674,7 +1674,7 @@ async function main() {
 
   attachOneBotEventDispatch(bot, {
     getCfg: () => cfg,
-    handleIncoming, handlePokeNotice, handleGroupBanNotice, handleGroupIncreaseNotice,
+    handleIncoming, handlePokeNotice, handleGroupBanNotice, handleGroupIncreaseNotice, handleGroupDecreaseNotice,
     handleRecallNotice: event => {
       recallIncoming(event);
       return handleRecallNotice(event);

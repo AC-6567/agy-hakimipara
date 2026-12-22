@@ -163,14 +163,24 @@ function callSidecarAdmin(manifest, { method = 'GET', pathName = '/admin/status'
       headers,
     }, (res) => {
       let raw = '';
+      let done = false;
+      const settle = (val) => {
+        if (done) return;
+        done = true;
+        resolve(val);
+      };
       res.setEncoding('utf8');
       res.on('data', (c) => { raw += c; });
+      res.on('error', () => settle(null));
+      res.on('aborted', () => settle(null));
+      res.on('close', () => { if (!res.complete) settle(null); });
       res.on('end', () => {
-        if (res.statusCode !== 200) return resolve(null);
-        try { resolve(raw ? JSON.parse(raw) : null); } catch { resolve(null); }
+        if (res.statusCode !== 200) return settle(null);
+        try { settle(raw ? JSON.parse(raw) : null); } catch { settle(null); }
       });
     });
     req.on('error', () => resolve(null));
+    req.on('close', () => resolve(null));
     req.setTimeout(timeoutMs, () => {
       req.destroy();
       resolve(null);

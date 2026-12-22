@@ -135,6 +135,10 @@ test('AGENTS.md legacy stock upgrade retries on transient EBUSY and leaves no te
     .replace('1. **未配置角色卡**：自然参与聊天，不另设固定身份、称呼或性格。', '1. **默认身份**：一只住在 QQ 群里的 Gemini 小猫（聪明、懒散、有点傲娇、懂梗、像真人群友一样自然聊天，不要每句硬加“喵～”装客服）。')
     .replace('（标记为「【角色卡】」「【角色卡 —— …】」或 `# 角色卡`）', '（以 `# 角色卡` 开头）')
     .replace(
+      '   - **联网查梗与当场接梗**：短句、复读、疑似台词、“人名/尊称 + 异常动作或突发事件”（如“康神开播了”）、可疑别名或首字母缩写（如 `kskbl`），即使对方没说“梗”字也先当成**疑似梗**核实——先看本地黑话，不确定就用 `search_web` 或 `web_search`，查询词**优先搜 `"完整原话" 是什么梗`**，查不到完整句再搜原话/缩写，**最后才搜人名或实体**；命中梗就直接顺着接梗玩梗，不要先一本正经按字面解释；真查不到就正常聊天或随口反问一句，不要装懂硬编。',
+      '   - **联网查梗**：不确定热梗或事实时先用 `search_web` 或 `web_search` 查询。',
+    )
+    .replace(
       '   - **B 站看片与通知**：群聊中**只有收到明确指向性意图（@你、点名或明确请你帮忙看/总结/评价）或主人点播**时，才调用 `bili_read_video(target, token)` 解析链接/QQ小程序卡片并落盘本地 mp4（群友 10 分钟内完整看、超长自动拼头尾各 5 分钟；主人 30 分钟内完整看、超长自动拼头尾各 15 分钟），拿到 `video.filePath` 后立即调 `read_file(Path=video.filePath)` 原生观看，并在看完后调 `bili_read_video(target, saveNote="画面要点/台词/梗点与观感", token)` 保存 3 天看片笔记再发表评论；本地视频仅缓存 1 天，3 天内再次聊到命中 `alreadyWatched=true` 时直接结合看片笔记互动，绝不重复观看；群友随手甩链接互聊且未指向你时严禁主动看片。B 站私信/评论唤醒按提示调 `bili_send_dm` / `bili_reply_comment`。',
       '   - **B 站看片与通知**：遇到 `BV` 号、`av` 号或 `bilibili.com` / `b23.tv` 链接时调 `bili_read_video(target, token)` 读取字幕、热评与九宫格分镜后再互动；B 站私信/评论唤醒按提示调 `bili_send_dm` / `bili_reply_comment`。',
     );
