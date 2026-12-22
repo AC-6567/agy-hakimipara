@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
   evaluateScopedMcpAccess,
@@ -27,7 +28,7 @@ import { classifyOwnerProactiveEvent } from '../src/owner-proactive.js';
 import { createCompanionStateManager } from '../src/companion-state.js';
 import { DEFAULT_DAY_TYPES, normalizeAgyScheduleConfig } from '../src/agy-daily-schedule.js';
 
-const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 test('Issue #165: group chat unlocks comic drawing & image delivery while keeping casual manga talk locked', () => {
   const comicSniff = sniffWakePromptIntents({
@@ -702,4 +703,90 @@ test('Issue #186: disabling companion schedule injection blocks hardcoded SCHEDU
   const resetAgy = normalizeAgyScheduleConfig({ dayTypes: [] });
   assert.equal(resetAgy.dayTypes.length, DEFAULT_DAY_TYPES.length);
   assert.equal(resetAgy.dayTypes[0].enabled, true);
+});
+
+test('v4.5.1 hotfix: dispatchIncoming 解构 quotedMessageId 并在 reserved2 群消息链路正常透传', async () => {
+  const handlerSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/bridge/incoming-command-and-chat-handler.js'), 'utf8');
+  const dispatchMatch = /async function dispatchIncoming\([\s\S]*?\}\s*=\s*prep;/m.exec(handlerSrc);
+  assert.ok(dispatchMatch, 'dispatchIncoming 应存在 prep 解构');
+  assert.match(dispatchMatch[0], /\bquotedMessageId\b/, 'dispatchIncoming 必须从 prep 解构 quotedMessageId');
+
+  const appended = [];
+  const activities = [];
+  const st = { recentMessages: [], unread: [], lastUnreadSeq: 0, lastReadSeq: 0 };
+  const testCfg = { ownerQQ: '10001', socialV2: { enabled: true, wake: { prob: 0 }, context: { recentLimit: 50 } } };
+  const handler = createIncomingCommandAndChatHandler({
+    MAX_MEDIA_COUNT: 4,
+    MAX_MEDIA_STORE_PER_KEY: 50,
+    getCfg: () => testCfg,
+    getState: () => ({ sessions: {}, sessionPolicies: {} }),
+    getApi: () => ({}),
+    getBot: () => null,
+    getWechatBot: () => null,
+    getCurrentMode: () => 'reserved2',
+    getSocial: () => ({}),
+    getSocialV2: () => ({ paused: false, conversations: new Map([['qq:group:999001', st]]) }),
+    getSocialV2State: () => st,
+    saveSocialV2State: () => {},
+    getSelfUserId: () => '888888',
+    getSelfDisplayName: () => '哈基米',
+    wechatHealth: {},
+    sessionTransportMap: new Map(),
+    qqEntityIds: { groups: new Set(), friends: new Set() },
+    wechatEntityIds: { groups: new Set(), friends: new Set() },
+    messageMediaStore: new Map(),
+    seenForwardIds: new Map(),
+    pending: new Map(),
+    convKey: (kind, id) => `qq:${kind}:${id}`,
+    matchesPlatformScopedList: () => true,
+    modeAllowed: () => true,
+    allowed: () => true,
+    ignoredSender: () => false,
+    isOwnerUser: () => false,
+    isSessionAllowedInCurrentMode: () => true,
+    resolveGroupMemberName: async (_gid, qq) => String(qq),
+    resolveReplyInfo: async () => null,
+    extractMediaFromSegments: () => [],
+    readRoleState: () => ({}),
+    sendToQQ: async () => true,
+    lastSendSucceeded: () => true,
+    appendSocialV2Message: (...args) => {
+      appended.push(args);
+      return { seq: 1, quotedMessageId: args[12] ?? null };
+    },
+    evaluateWakeTriggerV2: () => null,
+    scheduleWakeV2: () => {},
+    extendPendingMessageMergeV2: () => {},
+    resolveSessionWakeOverrideV2: () => null,
+    feedSlangWindow: () => {},
+    isGroupMutedNow: () => false,
+    factCheckAutoCooldown: new Map(),
+    hasAtAllWithoutExplicitSelf: () => false,
+    repeatChain: { observe: () => ({ shouldRepeat: false }) },
+    sanitizeDisplayName: (s) => String(s || '').trim(),
+    sanitizeUntrustedText: (s) => String(s || ''),
+    extractForwardIds: () => [],
+    appendActivity: (s) => activities.push(s),
+    log: () => {},
+  });
+
+  await handler.handleIncoming('group', '999001', {
+    post_type: 'message',
+    message_type: 'group',
+    sub_type: 'normal',
+    group_id: 999001,
+    user_id: 20002,
+    self_id: 888888,
+    message_id: 55501,
+    time: Math.floor(Date.now() / 1000),
+    sender: { card: '群友A', nickname: '群友A' },
+    message: [
+      { type: 'reply', data: { id: '44401' } },
+      { type: 'text', data: { text: '撤回一下' } },
+    ],
+  }, testCfg);
+
+  assert.equal(appended.length, 1, '应成功入队 1 条 reserved2 消息而不抛出 ReferenceError');
+  assert.equal(appended[0][12], '44401', '应将 quotedMessageId 透传给 appendSocialV2Message');
+  assert.ok(activities.some((line) => line.includes('消息已入未读')), '应正常记录未读活动日志');
 });

@@ -984,6 +984,7 @@ export function createIncomingCommandAndChatHandler({
       quotedForwardIds,
       quotedMetaList = [],
       quoteTargetIsSelf,
+      quotedMessageId = null,
       isOwner,
       roleState,
     } = prep;

@@ -1,5 +1,9 @@
 # Changelog
 
+## v4.5.1 (2026-12-22)
+
+- **紧急热修**：修复 `v4.5.0` 中 `src/bridge/incoming-command-and-chat-handler.js` 的 `dispatchIncoming` 漏解构 `quotedMessageId` 导致群聊与私聊消息入队直接抛出 `ReferenceError: quotedMessageId is not defined` 而无法回复的严重回归，并补充端到端回归测试。
+
 ## v4.4.9 (2026-12-21)
 
 - B 站接入新增「白名单好友 UID ↔ 已加入群群友」双向身份绑定面板：支持从已加入的 QQ/微信群下拉选择群友一键绑定并自动并入 `allowMids`（内置防撞主人校验），B 站私信与评论互动自动识别对方群友身份并仅同步该群友在群内的公开印象、群内梗与 6 阶好感度（严格隔离主人私密记忆与其他私聊内容）。

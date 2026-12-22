@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { parseQqJsonCard, parseQqXmlCard } from '../src/qq-card-parser.js';
 import { createBiliClient, normalizeBiliConfig, parseVideoIdentifier } from '../src/bili-client.js';
 import { createBilibiliRoutes } from '../src/routes/bilibili.js';
@@ -219,7 +220,7 @@ try {
   assert.equal(streamFetchCount, 1);
 
   // 验证 guard-hook 允许读取 bili_*.mp4 且拒绝读取 bili-video-cache.json
-  const guardHookPath = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', 'cat-workspace', '.agents', 'plugins', 'qq-cat-runtime', 'guard-hook.mjs');
+  const guardHookPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'cat-workspace', '.agents', 'plugins', 'qq-cat-runtime', 'guard-hook.mjs');
   const guardEnv = { ...process.env, QQ_CAT_DATA_DIR: tmpRoot };
   const allowOut = JSON.parse(
     execFileSync(process.execPath, [guardHookPath], {
