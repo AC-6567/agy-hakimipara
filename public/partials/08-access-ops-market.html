@@ -629,9 +629,33 @@
                   </div>
                   <div class="meta" id="obOpenaiKeyBadge" style="margin:0 0 8px 96px">尚未保存 API Key</div>
                   <div class="row" style="flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:8px">
-                    <label class="u-no-shrink" for="obOpenaiModel" style="min-width:86px">默认模型</label>
-                    <input class="u-flex-1-min220" type="text" id="obOpenaiModel" placeholder="例如 deepseek-chat / gpt-4o-mini">
+                    <label class="u-no-shrink" for="obOpenaiModelSelect" id="obModelLabel" style="min-width:86px">备用模型</label>
+                    <select class="u-flex-1-min220" id="obOpenaiModelSelect" data-no-autosave="1" aria-label="选择模型"></select>
+                    <button type="button" class="small" id="obRefreshModels" title="只查询模型列表，不发起聊天">刷新模型</button>
                   </div>
+                  <div class="row" id="obModelCustomRow" style="flex-wrap:wrap;gap:10px;margin-bottom:8px" hidden>
+                    <label for="obOpenaiModel" style="min-width:86px">自定义 ID</label>
+                    <input class="u-flex-1-min220" type="text" id="obOpenaiModel" maxlength="160" data-no-autosave="1" placeholder="输入服务商提供的模型 ID">
+                  </div>
+                  <div class="meta" id="obModelsMsg" role="status" hidden></div>
+                  <div class="row" id="obReasoningRow" style="flex-wrap:wrap;align-items:center;gap:10px;margin:10px 0 6px" hidden>
+                    <span id="obEffortLabel" style="min-width:86px">思考强度</span>
+                    <div class="row" id="obEffortChoices" role="group" aria-labelledby="obEffortLabel" style="flex-wrap:wrap;gap:6px"></div>
+                  </div>
+                  <div class="row" id="obBudgetRow" style="flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:6px" hidden>
+                    <label for="obThinkingBudget" style="min-width:86px">思考预算</label>
+                    <input type="number" id="obThinkingBudget" data-no-autosave="1" step="1" placeholder="留空使用模型默认值" style="width:180px">
+                    <span class="meta u-m-0" id="obBudgetRange"></span>
+                  </div>
+                  <div class="meta" id="obEffortHint" aria-live="polite"></div>
+                  <details id="obReasoningAdvanced" style="margin:8px 0">
+                    <summary class="meta u-pointer">高级 · 自定义思考参数格式</summary>
+                    <div class="row" style="flex-wrap:wrap;gap:10px;align-items:center;margin-top:6px">
+                      <label for="obReasoningFormat" style="min-width:86px">参数格式</label>
+                      <select class="u-flex-1-min220" id="obReasoningFormat" data-no-autosave="1" aria-label="参数格式"></select>
+                    </div>
+                    <div class="meta">仅在服务商文档明确支持时手动指定，切换端点或模型后重新识别。</div>
+                  </details>
                 </div>
                 <div id="obGeminiFields" hidden>
                   <div class="row" style="flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:8px">

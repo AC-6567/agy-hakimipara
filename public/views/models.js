@@ -18,6 +18,10 @@ function getEffectiveEngineMode(status) {
   return fromStatus;
 }
 
+function externalEffortLabel(ext) {
+  return globalThis.HakimiReasoning.resolve(ext).label;
+}
+
 function getQuotaFallbackMeta(status) {
   const s = status || lastKnownStatus;
   const agy = s?.agy || {};
@@ -25,8 +29,9 @@ function getQuotaFallbackMeta(status) {
   const active = Boolean(isAgy && agy.quotaFallbackActive);
   const backend = String(agy.quotaFallbackBackend || agy.backend || '').trim();
   const reason = String(agy.quotaFallbackReason || '').trim();
-  const providerLabel = backend === 'gemini-api' ? 'Gemini API' : 'OpenAI API';
   const ext = agy.externalApi || {};
+  const providerLabel = backend === 'gemini-api' ? 'Gemini API' : (globalThis.HakimiReasoning.provider(ext.openaiBaseUrl) || 'OpenAI API');
+  const effort = backend === 'openai-compat' ? externalEffortLabel(ext) : '';
   const model = backend === 'gemini-api'
     ? String(ext.geminiModel || agy.defaultModel || '').trim()
     : String(ext.openaiModel || agy.defaultModel || '').trim();
@@ -36,7 +41,7 @@ function getQuotaFallbackMeta(status) {
   const quotaThresholdPercent = Number.isFinite(Number(agy.quotaThresholdPercent))
     ? Number(agy.quotaThresholdPercent)
     : 0;
-  return { active, backend, reason, providerLabel, model, quotaPercent, quotaThresholdPercent };
+  return { active, backend, reason, providerLabel, model, effort, quotaPercent, quotaThresholdPercent };
 }
 
 function isExternalEngineActive(status) {
@@ -58,9 +63,9 @@ function syncQuotaFallbackBanner(status) {
     banner.textContent = '';
     return;
   }
-  const modelPart = fb.model ? `（${fb.model}）` : '';
+  const modelPart = fb.model ? `（${fb.model}${fb.effort ? ` · 思考：${fb.effort}` : ''}）` : '';
   const reasonPart = fb.reason === 'threshold'
-    ? `AGY 剩余额度 ${fb.quotaPercent ?? '?'}% ≤ 阈值 ${fb.quotaThresholdPercent}%`
+    ? `AGY 剩余额度 ${fb.quotaPercent ?? '?'}% · 设定阈值 ${fb.quotaThresholdPercent}%`
     : 'AGY 429 限流冷却中';
   const resumePart = fb.reason === 'threshold' ? '额度恢复后自动切回' : '冷却结束后自动切回';
   banner.textContent = `当前实际回复已由备用 ${fb.providerLabel}${modelPart}接管（${reasonPart}）；下方仍为你配置的 AGY 主模型，${resumePart}。`;
@@ -335,7 +340,7 @@ function syncResolvedModelInputs() {
   if (prevEl) {
     const fb = getQuotaFallbackMeta();
     if (fb.active) {
-      const activeTarget = fb.model || fb.providerLabel;
+      const activeTarget = fb.effort ? `${fb.model} · 思考：${fb.effort}` : (fb.model || fb.providerLabel);
       const modeLabel = fb.reason === 'threshold' ? `备用 ${fb.providerLabel} 阈值接管中` : `备用 ${fb.providerLabel} 兜底中`;
       const agyPart = finalModelId ? `${finalModelId} (effort=${finalEffort})` : '—';
       prevEl.textContent = `${activeTarget}（${modeLabel} · AGY 恢复后：${agyPart}）`;

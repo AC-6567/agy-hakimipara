@@ -2270,7 +2270,8 @@ function updateOverview(status, modeLabel) {
           : (useClientLs ? Boolean(agy.clientLsConnected) : (agy.binaryExists !== undefined ? Boolean(agy.binaryExists) : ready))));
     const activeTurns = Number.isFinite(Number(agy.activeTurns)) ? Number(agy.activeTurns) : currentActiveTurns;
     updateLiveActiveBadge(activeTurns);
-    if (activeModelDisplay) updateLiveModelChip(activeModelDisplay, (isOpenAi || isGeminiApi) ? 'none' : agy.defaultEffort);
+    const fallbackEffort = quotaFallback && isOpenAi ? externalEffortLabel(extCfg) : '';
+    if (activeModelDisplay) updateLiveModelChip(activeModelDisplay, fallbackEffort || ((isOpenAi || isGeminiApi) ? 'none' : agy.defaultEffort));
     const activeEngineShort = isDirectOpenAi
       ? 'OpenAI API'
       : (isDirectGeminiApi
@@ -2292,7 +2293,7 @@ function updateOverview(status, modeLabel) {
       connection.className = 'status-badge online';
     } else {
       const pctText = (agy.quotaPercent !== null && agy.quotaPercent !== undefined && Number.isFinite(Number(agy.quotaPercent)) && Number(agy.quotaThresholdPercent) > 0)
-        ? ` (${Number(agy.quotaPercent)}% ≤ ${Number(agy.quotaThresholdPercent)}%)`
+        ? ` (剩余 ${Number(agy.quotaPercent)}% · 阈值 ${Number(agy.quotaThresholdPercent)}%)`
         : '';
       connection.textContent = isDirectOpenAi
         ? 'OpenAI 兼容 API 就绪'

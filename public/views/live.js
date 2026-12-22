@@ -911,7 +911,10 @@ function applyLiveStatusSnapshot(status) {
   if (!status || typeof status !== 'object') return;
   if (status.backend) currentBackend = String(status.backend);
   if (status.defaultModel || status.defaultEffort) {
-    updateLiveModelChip(status.defaultModel || currentLiveModel, status.defaultEffort !== undefined ? status.defaultEffort : currentLiveEffort);
+    const external = status.quotaFallbackBackend || status.backend;
+    const externalEffort = external === 'openai-compat' && status.externalApi ? externalEffortLabel(status.externalApi) : '';
+    const effort = status.quotaFallbackActive ? (externalEffort || 'none') : (status.defaultEffort ?? currentLiveEffort);
+    updateLiveModelChip(status.defaultModel || currentLiveModel, effort);
   }
   const sessions = Array.isArray(status.sessions) ? status.sessions : [];
   const activeSessionKeys = new Set();
