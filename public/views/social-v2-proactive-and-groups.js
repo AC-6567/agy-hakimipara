@@ -1985,12 +1985,13 @@ function syncTtsEnginePanels() {
   show('v2TtsGoogleCloudPanel', engine === 'googlecloud');
   show('v2TtsBreezePanel', engine === 'breeze');
   show('v2TtsFishPanel', engine === 'fish');
+  show('v2TtsDashscopePanel', engine === 'dashscope');
   show('v2TtsOpenaiPanel', engine === 'openai');
   show('v2TtsGptPanel', engine === 'gptsovits');
   const pill = document.getElementById('v2TtsStatusPill');
   if (pill) {
     const enabled = document.getElementById('v2TtsEnabled')?.checked === true;
-    const names = { edge: 'Edge-TTS', doubao: '豆包语音', system: '系统语音', gemini: 'Gemini TTS', googlecloud: 'Google Cloud TTS', breeze: 'BreezeBlue 云端语音', fish: 'Fish Audio · Drama 3', openai: 'OpenAI 兼容', gptsovits: 'GPT-SoVITS' };
+    const names = { edge: 'Edge-TTS', doubao: '豆包语音', system: '系统语音', gemini: 'Gemini TTS', googlecloud: 'Google Cloud TTS', breeze: 'BreezeBlue 云端语音', fish: 'Fish Audio · Drama 3', dashscope: '阿里云百炼 · DashScope', openai: 'OpenAI 兼容', gptsovits: 'GPT-SoVITS' };
     pill.textContent = `${enabled ? '🟢 已启用' : '⏸ 未启用'} · ${names[engine] || engine}`;
     pill.className = enabled ? 'pill g' : 'pill';
   }
@@ -2041,7 +2042,7 @@ function renderTtsRoleBindingsList() {
   box.innerHTML = entries.map(([roleName, item]) => {
     const summary = [
       item.engine ? `引擎:${item.engine}` : '跟随全局引擎',
-      item.voice || item.doubaoVoice || item.geminiVoice || item.googlecloudVoice || item.breezeVoiceId || item.fishVoiceId || item.openaiVoice || '',
+      item.voice || item.doubaoVoice || item.geminiVoice || item.googlecloudVoice || item.breezeVoiceId || item.fishVoiceId || item.dashscopeVoice || item.openaiVoice || '',
       item.gptsovitsRefAudio ? `参考音频:${item.gptsovitsRefAudio}` : '',
     ].filter(Boolean).join(' · ');
     return `<span class="pill" style="margin:2px 6px 2px 0;display:inline-flex;align-items:center;gap:6px">🎭 <b>${esc(roleName)}</b>（${esc(summary || '默认参数')}）<button type="button" class="small" data-tts-unbind-role="${esc(roleName)}" style="padding:0 6px;min-height:20px">移除</button></span>`;
@@ -2089,10 +2090,18 @@ function collectTtsConfigFromForm() {
     fishApiKey: readTrim('v2TtsFishKey'),
     fishVoiceId: readTrim('v2TtsFishVoice'),
     fishInstructions: readTrim('v2TtsFishInstructions'),
+    dashscopeBaseUrl: readTrim('v2TtsDashscopeBaseUrl') || 'https://dashscope.aliyuncs.com',
+    dashscopeApiKey: readTrim('v2TtsDashscopeKey'),
+    dashscopeModel: readTrim('v2TtsDashscopeModel') || 'qwen-audio-3.1-tts-plus',
+    dashscopeVoice: readTrim('v2TtsDashscopeVoice') || 'Cherry',
+    dashscopeFormat: document.getElementById('v2TtsDashscopeFormat')?.value === 'wav' ? 'wav' : 'mp3',
+    dashscopeSampleRate: Number.isFinite(Number(document.getElementById('v2TtsDashscopeSampleRate')?.value)) ? Number(document.getElementById('v2TtsDashscopeSampleRate').value) : 24000,
+    dashscopeInstruction: readTrim('v2TtsDashscopeInstruction'),
     openaiBaseUrl: readTrim('v2TtsOpenaiBaseUrl'),
     openaiApiKey: readTrim('v2TtsOpenaiKey'),
     openaiModel: readTrim('v2TtsOpenaiModel') || 'tts-1',
     openaiVoice: readTrim('v2TtsOpenaiVoice') || 'alloy',
+    openaiPreserveMarkup: document.getElementById('v2TtsOpenaiPreserveMarkup')?.checked === true,
     gptsovitsUrl: readTrim('v2TtsGptUrl') || 'http://127.0.0.1:9880/tts',
     gptsovitsRefAudio: readTrim('v2TtsGptRefAudio'),
     gptsovitsPromptText: readTrim('v2TtsGptPromptText'),
@@ -2191,9 +2200,18 @@ function fillTtsConfigForm(cfg, extra = {}) {
   setVal('v2TtsFishInstructions', cfg.fishInstructions || '');
   const fishKeyEl = document.getElementById('v2TtsFishKey');
   if (fishKeyEl) fishKeyEl.placeholder = cfg.hasFishApiKey ? '已保存 Key（留空保持不变）' : '输入 Fish Audio Bearer API Key（留空保持已存 Key）';
+  setVal('v2TtsDashscopeBaseUrl', cfg.dashscopeBaseUrl || 'https://dashscope.aliyuncs.com');
+  setVal('v2TtsDashscopeModel', cfg.dashscopeModel || 'qwen-audio-3.1-tts-plus');
+  setVal('v2TtsDashscopeVoice', cfg.dashscopeVoice || 'Cherry');
+  setVal('v2TtsDashscopeFormat', cfg.dashscopeFormat === 'wav' ? 'wav' : 'mp3');
+  setVal('v2TtsDashscopeSampleRate', cfg.dashscopeSampleRate || 24000);
+  setVal('v2TtsDashscopeInstruction', cfg.dashscopeInstruction || '');
+  const dsKeyEl = document.getElementById('v2TtsDashscopeKey');
+  if (dsKeyEl) dsKeyEl.placeholder = cfg.hasDashscopeApiKey ? '已保存 Key（留空保持不变）' : '输入阿里云百炼 sk-... API Key（留空保留已存）';
   setVal('v2TtsOpenaiBaseUrl', cfg.openaiBaseUrl || '');
   setVal('v2TtsOpenaiModel', cfg.openaiModel || 'tts-1');
   setVal('v2TtsOpenaiVoice', cfg.openaiVoice || 'alloy');
+  setChk('v2TtsOpenaiPreserveMarkup', cfg.openaiPreserveMarkup === true);
   const okEl = document.getElementById('v2TtsOpenaiKey');
   if (okEl) okEl.placeholder = cfg.hasOpenaiApiKey ? '已保存 Key（留空保持不变）' : '输入 Bearer Key';
   setVal('v2TtsGptUrl', cfg.gptsovitsUrl || 'http://127.0.0.1:9880/tts');
@@ -2273,6 +2291,7 @@ document.getElementById('v2TtsRoleBindAddBtn')?.addEventListener('click', () => 
     else if (targetEng === 'googlecloud') entry.googlecloudVoice = voiceId;
     else if (targetEng === 'breeze') entry.breezeVoiceId = voiceId;
     else if (targetEng === 'fish') entry.fishVoiceId = voiceId;
+    else if (targetEng === 'dashscope') entry.dashscopeVoice = voiceId;
     else if (targetEng === 'openai') entry.openaiVoice = voiceId;
     else entry.voice = voiceId;
   }
@@ -2338,7 +2357,7 @@ document.getElementById('v2TtsSaveBtn')?.addEventListener('click', async functio
   try {
     const r = await api('/api/voice/tts/config', 'POST', { config: collectTtsConfigFromForm() });
     if (r?.ok && r.config) {
-      for (const kid of ['v2TtsDoubaoKey', 'v2TtsGeminiKey', 'v2TtsGcKey', 'v2TtsBreezeApiKey', 'v2TtsFishKey', 'v2TtsOpenaiKey']) {
+      for (const kid of ['v2TtsDoubaoKey', 'v2TtsGeminiKey', 'v2TtsGcKey', 'v2TtsBreezeApiKey', 'v2TtsFishKey', 'v2TtsDashscopeKey', 'v2TtsOpenaiKey']) {
         const kel = document.getElementById(kid);
         if (kel) kel.value = '';
       }

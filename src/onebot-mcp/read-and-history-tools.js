@@ -629,10 +629,15 @@ export function registerBiliAndDouyinMcpTools({
   server,
   agentApi,
   agentApiLongPoll,
+  desktopOwnerHeaders = () => ({}),
   serializeModelData,
   errorText,
   unquoteJsonString = (v) => v,
 }) {
+  const callerAuthHeaders = (rawTok) => {
+    const clean = String(rawTok || '').trim();
+    return clean ? { 'x-agent-token': clean } : desktopOwnerHeaders();
+  };
   // ── Bilibili 联动与看片安全工具集 ────────────────────────────────────────────
   server.tool(
     'bili_status',
@@ -645,7 +650,7 @@ export function registerBiliAndDouyinMcpTools({
         const tok = String(token || '').trim();
         const data = await agentApi('/api/bili/agent/status', {
           timeoutMs: 15000,
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          headers: callerAuthHeaders(tok),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -701,7 +706,7 @@ export function registerBiliAndDouyinMcpTools({
     }
     try {
       const data = await agentApi('/api/bili/agent/' + route + '?' + q, {
-        timeoutMs: 30000, ...(token ? { headers: { 'x-agent-token': token } } : {}),
+        timeoutMs: 30000, headers: callerAuthHeaders(token),
       });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch {
@@ -759,7 +764,7 @@ export function registerBiliAndDouyinMcpTools({
               note: noteText,
             }),
             timeoutMs: 20000,
-            ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+            headers: callerAuthHeaders(tok),
           });
           return {
             content: [{
@@ -783,7 +788,7 @@ export function registerBiliAndDouyinMcpTools({
         });
         const data = await agentApi(`/api/bili/agent/video?${q.toString()}`, {
           timeoutMs: 240000,
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          headers: callerAuthHeaders(tok),
         });
         const visualObj = data?.visual && typeof data.visual === 'object' ? data.visual : null;
         const videoObj = data?.video && typeof data.video === 'object' ? data.video : null;
@@ -863,7 +868,7 @@ export function registerBiliAndDouyinMcpTools({
         const tok = String(token || '').trim();
         const data = await agentApi(`/api/bili/agent/search?${q.toString()}`, {
           timeoutMs: 25000,
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          headers: callerAuthHeaders(tok),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -886,7 +891,7 @@ export function registerBiliAndDouyinMcpTools({
         const tok = String(token || '').trim();
         const data = await agentApi(`/api/bili/agent/inbox?${q.toString()}`, {
           timeoutMs: 25000,
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          headers: callerAuthHeaders(tok),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -909,7 +914,7 @@ export function registerBiliAndDouyinMcpTools({
         const tok = String(token || '').trim();
         const data = await agentApi(`/api/bili/agent/dm-history?${q.toString()}`, {
           timeoutMs: 25000,
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          headers: callerAuthHeaders(tok),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -932,7 +937,7 @@ export function registerBiliAndDouyinMcpTools({
         const tok = String(token || '').trim();
         const data = await agentApi('/api/bili/agent/send-dm', {
           method: 'POST',
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          headers: callerAuthHeaders(tok),
           body: JSON.stringify({
             toMid: String(toMid || ''),
             text: unquoteJsonString(String(text || '')),
@@ -965,7 +970,7 @@ export function registerBiliAndDouyinMcpTools({
         const tok = String(token || '').trim();
         const data = await agentApi('/api/bili/agent/send-comment', {
           method: 'POST',
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          headers: callerAuthHeaders(tok),
           body: JSON.stringify({
             bvid: String(bvid || ''),
             oid: String(oid || ''),
@@ -995,7 +1000,7 @@ export function registerBiliAndDouyinMcpTools({
       try {
         const tok = String(token || '').trim();
         const data = await agentApi('/api/douyin/agent/status', {
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          headers: callerAuthHeaders(tok),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -1017,7 +1022,7 @@ export function registerBiliAndDouyinMcpTools({
           method: 'POST',
           body: JSON.stringify({}),
           timeoutMs: 30000,
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          headers: callerAuthHeaders(tok),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -1040,7 +1045,7 @@ export function registerBiliAndDouyinMcpTools({
           method: 'POST',
           body: JSON.stringify({ query }),
           timeoutMs: 30000,
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          headers: callerAuthHeaders(tok),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -1064,7 +1069,7 @@ export function registerBiliAndDouyinMcpTools({
           method: 'POST',
           body: JSON.stringify({ index, url }),
           timeoutMs: 30000,
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          headers: callerAuthHeaders(tok),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -1087,7 +1092,7 @@ export function registerBiliAndDouyinMcpTools({
           method: 'POST',
           body: JSON.stringify({ url }),
           timeoutMs: 30000,
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          headers: callerAuthHeaders(tok),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -1109,7 +1114,7 @@ export function registerBiliAndDouyinMcpTools({
           method: 'POST',
           body: JSON.stringify({ action: 'next' }),
           timeoutMs: 20000,
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          headers: callerAuthHeaders(tok),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -1131,7 +1136,7 @@ export function registerBiliAndDouyinMcpTools({
           method: 'POST',
           body: JSON.stringify({ action: 'previous' }),
           timeoutMs: 20000,
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          headers: callerAuthHeaders(tok),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -1154,7 +1159,7 @@ export function registerBiliAndDouyinMcpTools({
           method: 'POST',
           body: JSON.stringify({ action }),
           timeoutMs: 15000,
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          headers: callerAuthHeaders(tok),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -1178,7 +1183,7 @@ export function registerBiliAndDouyinMcpTools({
           method: 'POST',
           body: JSON.stringify({ seconds, frames }),
           timeoutMs: 35000,
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          headers: callerAuthHeaders(tok),
         });
         const content = [];
         const meta = {
@@ -1217,7 +1222,7 @@ export function registerBiliAndDouyinMcpTools({
           method: 'POST',
           body: JSON.stringify({ action, date }),
           timeoutMs: 30000,
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          headers: callerAuthHeaders(tok),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -1240,7 +1245,7 @@ export function registerBiliAndDouyinMcpTools({
           method: 'POST',
           body: JSON.stringify({ seconds }),
           timeoutMs: 35000,
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          headers: callerAuthHeaders(tok),
         });
         const lines = [];
         if (data?.filePath) {
@@ -1273,7 +1278,7 @@ export function registerBiliAndDouyinMcpTools({
           method: 'POST',
           body: JSON.stringify({ mode }),
           timeoutMs: 15000,
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          headers: callerAuthHeaders(tok),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -1295,7 +1300,7 @@ export function registerBiliAndDouyinMcpTools({
           method: 'POST',
           body: JSON.stringify({ action: 'status' }),
           timeoutMs: 15000,
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          headers: callerAuthHeaders(tok),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -1318,7 +1323,7 @@ export function registerBiliAndDouyinMcpTools({
           method: 'POST',
           body: JSON.stringify({ action: 'forward', recipientName }),
           timeoutMs: 25000,
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          headers: callerAuthHeaders(tok),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -1342,7 +1347,7 @@ export function registerBiliAndDouyinMcpTools({
           method: 'POST',
           body: JSON.stringify({ action: 'comment', text, ...(Array.isArray(mentions) && mentions.length ? { mentions } : {}) }),
           timeoutMs: 25000,
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          headers: callerAuthHeaders(tok),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -1367,7 +1372,7 @@ export function registerBiliAndDouyinMcpTools({
           method: 'POST',
           body: JSON.stringify({ recipientName, text, ...(Array.isArray(mentions) && mentions.length ? { mentions } : {}) }),
           timeoutMs: 25000,
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          headers: callerAuthHeaders(tok),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {

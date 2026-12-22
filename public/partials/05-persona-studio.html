@@ -604,7 +604,8 @@
           <option value="googlecloud">Google Cloud TTS（独立配额 · 普通话/粤语 · 需 Key）</option>
           <option value="breeze">BreezeBlue 云端语音（原生 xi-api-key · breeze-tts-2）</option>
           <option value="fish">Fish Audio · Drama 3（官方高表现力 · 需 Key）</option>
-          <option value="openai">OpenAI 兼容 TTS（硅基流动 / 中转）</option>
+          <option value="dashscope">阿里云百炼 · DashScope（Qwen-TTS / CosyVoice · 需 Key）</option>
+          <option value="openai">OpenAI 兼容 TTS（硅基流动 / 本地 Irodori / 中转）</option>
           <option value="gptsovits">本地 GPT-SoVITS / CosyVoice（HTTP 克隆音色）</option>
         </select>
       </div>
@@ -804,6 +805,30 @@
         </div>
         <div class="meta u-mt-4">官方 <code>drama-3</code> 模型直连 <code>api.fish.audio/v1/tts</code>，支持台词内联 <code>[笑]</code> 等舞台动作与 <code>&lt;whisper&gt;...&lt;/whisper&gt;</code>、<code>&lt;emphasis&gt;...&lt;/emphasis&gt;</code> 情绪标签（按 Fish Audio 账户 API 额度计费）。</div>
       </div>
+      <div id="v2TtsDashscopePanel" hidden>
+        <div class="row">
+          <label class="u-flex-1">Base URL</label><input class="u-flex-2" type="text" id="v2TtsDashscopeBaseUrl" value="https://dashscope.aliyuncs.com" placeholder="https://dashscope.aliyuncs.com">
+        </div>
+        <div class="row">
+          <label class="u-flex-1">API Key</label><input class="u-flex-2" type="password" id="v2TtsDashscopeKey" placeholder="输入阿里云百炼 sk-... API Key（留空保留已存）">
+        </div>
+        <div class="row">
+          <label class="u-flex-1">模型</label><input class="u-flex-1" type="text" id="v2TtsDashscopeModel" value="qwen-audio-3.1-tts-plus">
+          <label class="u-flex-1">音色 Voice</label><input class="u-flex-1" type="text" id="v2TtsDashscopeVoice" value="Cherry" placeholder="系统音色如 Cherry 或复刻音色 ID">
+        </div>
+        <div class="row">
+          <label class="u-flex-1">输出格式</label>
+          <select class="u-flex-1" id="v2TtsDashscopeFormat">
+            <option value="mp3" selected>MP3</option>
+            <option value="wav">WAV</option>
+          </select>
+          <label class="u-flex-1">采样率 (Hz)</label><input class="u-flex-1" type="number" id="v2TtsDashscopeSampleRate" value="24000" min="8000" max="48000" step="1000">
+        </div>
+        <div class="row">
+          <label class="u-flex-1">语气指令（可选）</label><input class="u-flex-2" type="text" id="v2TtsDashscopeInstruction" placeholder="如：温柔自然、带一点俏皮笑意（可选）">
+        </div>
+        <div class="meta u-mt-4">原生对接百炼 <code>SpeechSynthesizer</code>，兼容 <code>qwen-audio-3.1-tts-plus</code> / <code>cosyvoice</code> 等系统与声音复刻音色（自动处理 JSON 音频下载与 Base64 直出）。</div>
+      </div>
       <div id="v2TtsOpenaiPanel" hidden>
         <div class="row">
           <label class="u-flex-1">Base URL</label><input class="u-flex-2" type="text" id="v2TtsOpenaiBaseUrl" placeholder="https://api.siliconflow.cn/v1">
@@ -814,6 +839,9 @@
         <div class="row">
           <label class="u-flex-1">模型</label><input class="u-flex-1" type="text" id="v2TtsOpenaiModel" value="tts-1">
           <label class="u-flex-1">音色 Voice</label><input class="u-flex-1" type="text" id="v2TtsOpenaiVoice" value="alloy">
+        </div>
+        <div class="row u-mt-6">
+          <label class="u-inline-check"><input type="checkbox" id="v2TtsOpenaiPreserveMarkup">保留内联表演标签（适配 Irodori-TTS v5 等本地模型：向 TTS 发送 <code>[sigh]</code> / <code>&lt;soft&gt;</code> 标签，聊天展示文本自动剥离）</label>
         </div>
       </div>
       <div id="v2TtsGptPanel" hidden>
@@ -856,6 +884,7 @@
             <option value="googlecloud">Google Cloud</option>
             <option value="breeze">Breeze</option>
             <option value="fish">Fish Audio (Drama 3)</option>
+            <option value="dashscope">阿里云百炼 (DashScope)</option>
             <option value="openai">OpenAI TTS</option>
             <option value="gptsovits">GPT-SoVITS</option>
           </select>

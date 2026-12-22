@@ -18,7 +18,14 @@ import { generateImageViaComfyUi, generateImageViaOpenAiCompat } from '../ref-im
 import { formatForwardResponse } from '../forward.js';
 import { DEFAULT_INLINE_MCP_TOTAL_BYTES, getImageDimensions, mimeFromBuffer, mimeFromUrl } from '../bridge/media-pipeline.js';
 import { truncateText } from '../md-to-plain.js';
-import { extractVideoStoryboardGrid, prepareNativeAudioFile, prepareNativeVideoFile } from '../native-media.js';
+import {
+  LOCAL_VIDEO_POLICY_DEFAULTS,
+  extractVideoStoryboardGrid,
+  lookupLocalVideoCacheByMessage,
+  prepareLocalVideoWithCache,
+  prepareNativeAudioFile,
+  saveLocalVideoWatchNote,
+} from '../native-media.js';
 import { SENSITIVE_RE } from '../sensitive.js';
 import { sanitizeCanonicalFactKey } from '../semantic-backend.js';
 import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
@@ -91,6 +98,14 @@ function reserveGroupImageQuotaSync(ctx, kind, id, key, hasAt = false) {
  * 创建二代贴图、语音、长等待、工具日志、记忆、转发与媒体发送路由处理器。
  * @param {object} ctx - 共享桥接上下文
  */
+
+function resolveVideoCallerIsOwner(ctx, sessionKey, agentToken) {
+  if (!agentToken && ctx.currentMode !== 'reserved2') return true;
+  if (agentToken && typeof ctx.isOwnerAgentToken === 'function' && ctx.isOwnerAgentToken(agentToken)) return true;
+  if (typeof ctx.isOwnerChatSessionKey === 'function' && ctx.isOwnerChatSessionKey(sessionKey)) return true;
+  if (typeof ctx.isOwnerSessionKey === 'function' && ctx.isOwnerSessionKey(sessionKey)) return true;
+  return false;
+}
 
 export function createWaitAndInspectRoutes(ctx) {
   return async function handleWaitAndInspectRoutes(req, res, url, { readBody, sendJson, closedAgentMedia = false }) {
@@ -651,10 +666,28 @@ export function createWaitAndInspectRoutes(ctx) {
         const videos = [];
         if (videoMedia.length) {
           const cacheDir = path.join(ctx.STATE_DIR, 'media-cache');
+          const agentTok = String(req.headers['x-agent-token'] ?? '').trim();
+          const isOwner = resolveVideoCallerIsOwner(ctx, canonKey || key, agentTok);
+          const forceRewatch = body.forceRewatch === true || body.forceRewatch === '1' || body.forceRewatch === 'true';
+          const rawMaxBytes = isOwner ? LOCAL_VIDEO_POLICY_DEFAULTS.ownerRawMaxBytes : LOCAL_VIDEO_POLICY_DEFAULTS.groupRawMaxBytes;
           for (let i = 0; i < videoMedia.length; i += 1) {
             const item = videoMedia[i];
+            const fwdRef = `fwd:${ctx.forwardMediaKey?.(item) || i}`;
             try {
-              const fetched = await ctx.fetchOneBotAvBuffer(item, { sessionKey: canonKey || key });
+              if (videoMode !== 'grid') {
+                const cachedHit = lookupLocalVideoCacheByMessage({
+                  stateDir: ctx.STATE_DIR,
+                  sessionKey: canonKey || key,
+                  messageId: fwdRef,
+                  isOwner,
+                  forceRewatch,
+                });
+                if (cachedHit && cachedHit[0]) {
+                  videos.push({ ...cachedHit[0], index: i + 1, ...(item.summary ? { summary: item.summary } : {}) });
+                  continue;
+                }
+              }
+              const fetched = await ctx.fetchOneBotAvBuffer(item, { sessionKey: canonKey || key, maxBytes: rawMaxBytes });
               if (!fetched?.buffer) {
                 videos.push({
                   index: i + 1,
@@ -670,16 +703,19 @@ export function createWaitAndInspectRoutes(ctx) {
                   ? { index: i + 1, ok: true, mode: 'grid', mimeType: grid.mimeType, data: grid.data, bytes: grid.bytes, ...(item.summary ? { summary: item.summary } : {}) }
                   : { index: i + 1, ok: false, error: grid.error, ...(item.summary ? { summary: item.summary } : {}) });
               } else {
-                const prep = await prepareNativeVideoFile({ buffer: fetched.buffer, cacheDir });
+                const prep = await prepareLocalVideoWithCache({
+                  buffer: fetched.buffer,
+                  stateDir: ctx.STATE_DIR,
+                  cacheDir,
+                  sessionKey: canonKey || key,
+                  messageId: fwdRef,
+                  isOwner,
+                  forceRewatch,
+                });
                 if (prep.ok) {
                   videos.push({
                     index: i + 1,
-                    ok: true,
-                    mode: 'native',
-                    filePath: prep.filePath,
-                    mimeType: prep.mimeType,
-                    bytes: prep.bytes,
-                    transcoded: prep.transcoded,
+                    ...prep,
                     ...(item.summary ? { summary: item.summary } : {}),
                   });
                 } else {
@@ -1302,11 +1338,35 @@ export function createWaitAndInspectRoutes(ctx) {
       }
 
       const cacheDir = path.join(ctx.STATE_DIR, 'media-cache');
+      const isOwner = resolveVideoCallerIsOwner(ctx, target.key, agentToken);
+      const forceRewatch = url.searchParams.get('forceRewatch') === '1' || url.searchParams.get('forceRewatch') === 'true';
+
+      if (isVideo && mode !== 'grid') {
+        const cachedHits = lookupLocalVideoCacheByMessage({
+          stateDir: ctx.STATE_DIR,
+          sessionKey: target.key,
+          messageId,
+          isOwner,
+          forceRewatch,
+        });
+        if (cachedHits && cachedHits.length) {
+          sendJson({
+            ok: true,
+            messageId,
+            videos: cachedHits,
+          });
+          return true;
+        }
+      }
+
+      const rawMaxBytes = isVideo
+        ? (isOwner ? LOCAL_VIDEO_POLICY_DEFAULTS.ownerRawMaxBytes : LOCAL_VIDEO_POLICY_DEFAULTS.groupRawMaxBytes)
+        : 0;
       const results = [];
       for (let i = 0; i < Math.min(2, mediaList.length); i += 1) {
         const item = mediaList[i];
         try {
-          const fetched = await ctx.fetchOneBotAvBuffer(item, { messageId, sessionKey: target.key });
+          const fetched = await ctx.fetchOneBotAvBuffer(item, { messageId, sessionKey: target.key, maxBytes: rawMaxBytes });
           if (!fetched?.buffer) {
             results.push({ index: i + 1, ok: false, error: fetched?.error || '未能从 OneBot 获取媒体文件' });
             continue;
@@ -1318,10 +1378,23 @@ export function createWaitAndInspectRoutes(ctx) {
                 ? { index: i + 1, ok: true, mode: 'grid', mimeType: grid.mimeType, data: grid.data, bytes: grid.bytes }
                 : { index: i + 1, ok: false, error: grid.error });
             } else {
-              const prep = await prepareNativeVideoFile({ buffer: fetched.buffer, cacheDir });
-              results.push(prep.ok
-                ? { index: i + 1, ok: true, mode: 'native', filePath: prep.filePath, mimeType: prep.mimeType, bytes: prep.bytes, transcoded: prep.transcoded }
-                : { index: i + 1, ok: false, error: prep.error });
+              const prep = await prepareLocalVideoWithCache({
+                buffer: fetched.buffer,
+                stateDir: ctx.STATE_DIR,
+                cacheDir,
+                sessionKey: target.key,
+                messageId,
+                isOwner,
+                forceRewatch,
+              });
+              if (prep.ok) {
+                results.push({ index: i + 1, ...prep });
+              } else {
+                const grid = await extractVideoStoryboardGrid({ buffer: fetched.buffer });
+                results.push(grid.ok
+                  ? { index: i + 1, ok: true, mode: 'grid', mimeType: grid.mimeType, data: grid.data, bytes: grid.bytes, fallbackReason: prep.error }
+                  : { index: i + 1, ok: false, error: prep.error || grid.error });
+              }
             }
           } else {
             const prep = await prepareNativeAudioFile({ buffer: fetched.buffer, cacheDir });
@@ -1339,6 +1412,53 @@ export function createWaitAndInspectRoutes(ctx) {
         ...(transcript ? { transcript } : {}),
         [isVideo ? 'videos' : 'audios']: results,
       });
+      return true;
+    }
+
+    // ── 本地视频 3 天看片笔记保存端点（与 /api/bili/agent/video-note 对齐） ─────
+    if (req.method === 'POST' && url.pathname === '/api/images/video-note') {
+      const body = await readBody();
+      const key = String(body?.key ?? '').trim();
+      const messageId = String(body?.messageId ?? '').trim();
+      const videoKey = String(body?.videoKey ?? body?.keyHash ?? '').trim();
+      const note = String(body?.note ?? body?.watchNote ?? body?.saveNote ?? '').trim();
+      const agentToken = String(req.headers['x-agent-token'] ?? body?.token ?? '').trim();
+      const target = validateRouteSessionTarget(key, body?.platform, ctx);
+      if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
+      if (!messageId && !videoKey) { sendJson({ ok: false, error: 'messageId 或 videoKey 至少提供一个' }, 400); return true; }
+      if (ctx.currentMode === 'reserved2' && !agentToken) {
+        sendJson({ ok: false, error: 'reserved2 模式保存视频笔记必须携带 agent token' }, 403);
+        return true;
+      }
+      if (ctx.currentMode === 'chat' || ctx.currentMode === 'reserved') {
+        sendJson({ ok: false, error: '一代 chat/reserved 模式禁止保存视频笔记' }, 403);
+        return true;
+      }
+      if (agentToken && !ctx.agentTokenOk(key, agentToken)) {
+        sendJson({ ok: false, error: 'agent token 无效' }, 403);
+        return true;
+      }
+      const { kind, id, platform } = target;
+      if (!ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode, platform)) {
+        sendJson({ ok: false, error: '当前模式不允许操作该会话' }, 403);
+        return true;
+      }
+      if ((agentToken || ctx.currentMode === 'closed-agent') && !ctx.v2ToolEnabled('getImages')) {
+        sendJson({ ok: false, error: '工具未启用：qq_get_message_video' }, 403);
+        return true;
+      }
+      try {
+        const saved = saveLocalVideoWatchNote({
+          stateDir: ctx.STATE_DIR,
+          sessionKey: target.key,
+          messageId,
+          videoKey,
+          note,
+        });
+        sendJson(saved);
+      } catch (err) {
+        sendJson({ ok: false, error: err?.message ?? String(err) }, 400);
+      }
       return true;
     }
 

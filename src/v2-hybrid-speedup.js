@@ -1314,6 +1314,94 @@ export function hasExplicitBiliWatchIntent({
   return BILI_INTENT_RE.test(combinedText) && hasWatchVerb;
 }
 
+const LOCAL_VIDEO_PLACEHOLDER_RE = /\[(?:视频|短视频)(?:\s|\]|:|：|\|)/i;
+
+function messageContainsLocalVideo(m) {
+  if (!m || typeof m !== 'object' || m.isSelf) return false;
+  if (Array.isArray(m.media) && m.media.some((x) => x && x.kind === 'video')) return true;
+  const txt = String(m.plain || m.text || '');
+  return LOCAL_VIDEO_PLACEHOLDER_RE.test(txt);
+}
+
+/**
+ * 判断本轮未读或近 3 条消息中是否存在本地视频（QQ/微信短视频消息）。
+ */
+export function hasLocalVideoInMessages(unreadMessages = [], recentMessages = []) {
+  const unreadList = Array.isArray(unreadMessages) ? unreadMessages.filter((m) => m && !m.isSelf) : [];
+  const recentList = Array.isArray(recentMessages) ? recentMessages.filter((m) => m && !m.isSelf).slice(-3) : [];
+  return [...unreadList, ...recentList].some(messageContainsLocalVideo);
+}
+
+/**
+ * 判断本轮是否存在明确的本地视频观看指向性意图（与 B 站看片门控保持完全一致）。
+ */
+export function hasExplicitLocalVideoWatchIntent({
+  unreadMessages = [],
+  recentMessages = [],
+  wakeReason = '',
+  isPrivate = false,
+  isOwner = false,
+  directedWake = false,
+  selfNames = [],
+} = {}) {
+  const unreadList = Array.isArray(unreadMessages) ? unreadMessages.filter((m) => m && !m.isSelf) : [];
+  const recentList = Array.isArray(recentMessages) ? recentMessages.filter((m) => m && !m.isSelf).slice(-3) : [];
+  const hasLocalVideo = [...unreadList, ...recentList].some(messageContainsLocalVideo);
+  if (!hasLocalVideo) return false;
+
+  if (isPrivate || isOwner) return true;
+
+  const reason = String(wakeReason || '').trim();
+  const stripCardBlocks = (txt) => String(txt || '').replace(/\[(?:分享卡片|音乐分享|转发消息|视频|短视频)[^\]]*\]/g, ' ');
+  const humanUnreadText = unreadList.map((m) => stripCardBlocks(m.plain || m.text || '')).join('\n');
+  const hasWatchVerb = BILI_WATCH_REQUEST_RE.test(humanUnreadText);
+
+  const lowerHumanUnread = humanUnreadText.toLowerCase();
+  const namesDirected = Array.isArray(selfNames)
+    && selfNames.some((raw) => {
+      const n = String(raw || '').trim().toLowerCase();
+      return n.length >= 2 && lowerHumanUnread.includes(n);
+    });
+  const directCallout = Boolean(directedWake)
+    || BILI_DIRECT_WAKE_REASON_RE.test(reason)
+    || /\[@[^\]]+\]/.test(humanUnreadText);
+  const mentionsCat = directCallout || namesDirected || /猫猫|哈基米|基米/.test(humanUnreadText);
+  if (!mentionsCat) return false;
+
+  if (directCallout) return true;
+  return hasWatchVerb;
+}
+
+export function buildLocalVideoTurnPromptLine({
+  unreadMessages = [],
+  recentMessages = [],
+  wakeReason = '',
+  key = '',
+  isPrivate = false,
+  isOwner = false,
+  directedWake = false,
+  selfNames = [],
+  getImagesEnabled = true,
+  cliBound = false,
+  agentToken = '',
+} = {}) {
+  if (!getImagesEnabled || !hasLocalVideoInMessages(unreadMessages, recentMessages)) return '';
+  const explicitWatch = hasExplicitLocalVideoWatchIntent({
+    unreadMessages,
+    recentMessages,
+    wakeReason,
+    isPrivate,
+    isOwner,
+    directedWake,
+    selfNames,
+  });
+  if (!explicitWatch) {
+    return '【本地视频克制】本轮群内出现了群友发送的本地视频，但群友并未明确 @ 你或要求你看视频：**严禁主动调用 `qq_get_message_video` 拉取或用 `read_file` 看视频**，也不要强行抢答评片；随口搭话或直接潜水即可。\n\n';
+  }
+  const tokArg = cliBound ? '' : `, token="${agentToken}"`;
+  return `【看本地视频（已确认明确指向意图）】对方已明确让你看本轮本地视频：先调用 \`qq_get_message_video(key="${key}", messageId="对应消息ID"${tokArg})\` 落盘受控本地视频（群友 10 分钟内完整看、超长自动拼头尾各 5 分钟，主人 30 分钟内完整看、超长自动拼头尾各 15 分钟；原片 ≤28MB 零转码直存）；若返回 \`filePath\` 则立即调 \`read_file(Path=filePath)\` 原生看画面听声音，看完后顺手调 \`qq_get_message_video(key="${key}", messageId="对应消息ID", saveNote="关键画面/台词/梗点与观感"${tokArg})\` 写入 3 天看片笔记再自然发表评论（本地视频仅缓存 1 天，3 天内再次聊到命中 \`alreadyWatched=true\` 时直接用看片笔记回复，切勿重复观看消耗 token）。\n\n`;
+}
+
 const IMAGE_GEN_INTENT_RE = /(?<![动插漫])画(?:一?[张幅个套篇部组下点]\s*(?:(?:四格|多格|条漫|连环画)?(?:漫画|插画)|四格|条漫|图|画|表情包?|海报|梗图)?|图|画(?!面|风|质)|你|自己|本人|自画像|头像|猫猫|小猫|猫咪|哈基米|基米|立绘|壁纸|表情|(?:四格|多格|条漫|连环画)?(?:漫画|插画)|四格|条漫|海报|梗图)|绘制(?:一?[张幅个套篇部组]\s*)?(?:图|图片|画|(?:四格|多格|条漫|连环画)?(?:漫画|插画)|四格|海报|立绘|头像|表情包?)|(?:把|将)[^\n]{1,40}?(?:画成|绘成|做成(?:表情包|梗图|四格|漫画|海报))|(?:把|给)(?:你自己|自己|你|本人|猫猫|哈基米|基米)画|给我画(?:一?[张幅个套篇部组下点]|图|画|你|自己|头像|自拍|照片|猫|哈基米|四格|漫画|插画)|生(?:图|成一?[张幅个套]?(?:图|图片|画|四格|漫画|插画)|一?[张幅个](?:图|画))|(?:来|发|拍|整|搞|出)一?[张幅个套](?:图|画|照|照片|自拍|写真|立绘|合照|四格|漫画|插画)|改图|二创|重绘|换装|自拍|自画像|看看你|发张照|发个照|拍张照|拍个照|穿搭|照片|写真|codex|generate_image/i;
 const IMAGE_DELIVERY_INTENT_RE = /(?:请|帮我|麻烦|快|赶紧)?(?:发|补发|重发|发一下|发出来)(?:刚才|刚刚|上面|之前|那张)?(?:生成|画好?|做好?)?的?(?:图|图片|成图|画)|(?:把|将)(?:刚才|刚刚|上面|之前)(?:生成|画好?|做好?|那张)?的?(?:图|图片|成图|画|四格|漫画|插画)发(?:出来|一下|来看看|群里|过来)?|(?:刚才|刚刚)(?:生成|画好?|画)的(?:图|图片|画|漫画)呢/i;
 export const COMPOSE_MUSIC_INTENT_RE = /(?:编曲|作曲|写(?:一)?首(?:曲|歌|BGM|旋律|钢琴|音乐)|编(?:一)?首|弹(?:一)?首|作(?:一)?首(?:曲|歌)|配乐|伴奏|八音盒|和弦|\bmidi\b|\blofi\b|hakimi_score|fluidsynth)/i;

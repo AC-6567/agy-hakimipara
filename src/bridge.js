@@ -1511,6 +1511,7 @@ async function main() {
     getSocialV2: () => socialV2,
     getBot: () => bot,
     sqliteMemory,
+    semanticAux,
     redactSensitiveText: redactKnownTokensOnly,
     appendActivity,
     log,

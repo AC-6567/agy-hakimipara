@@ -194,7 +194,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '4.5.3' });
+const server = new McpServer({ name: 'onebot-safe', version: '4.5.4' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -517,7 +517,7 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   qq_get_message_images: '查看消息中的图片或表情（多图自动总体积预算压缩防落盘；可选传 imageIndex=1..N 单张放大高清细看）。',
   wechat_pat: '在微信 4.x 会话发送拍一拍（群聊可传 targetUserId 填昵称，传 throughSeq 一步收尾）。',
   wechat_send_file: '向微信 4.x 会话发送 cat-workspace/ 或生图目录下的本地文件/图片（支持 caption 与 throughSeq）。',
-  qq_get_message_video: '提取消息短视频（默认返回受控 mp4 filePath 供 read_file 原生观看，或 mode="grid" 看九宫格）。',
+  qq_get_message_video: '【仅明确指向意图才调】提取消息本地视频并落盘供 read_file 原生看（群友10分钟内完整/超长头尾各5分钟，主人30分钟内完整/超长头尾各15分钟；视频缓存1天，传 saveNote 保存3天看片笔记防重复看）。',
   qq_get_message_audio: '提取消息语音转写及受控音频 filePath（供 read_file 原生收听）。',
   qq_get_forward_msg: '读取合并转发聊天记录及其中包含的图片与短视频（视频返回受控 mp4 filePath 供 read_file 原生观看）。',
   qq_list_stickers: '搜索或按分组查看可用表情包列表（返回 id 与备注）。',
@@ -1361,19 +1361,47 @@ if (cfg.socialV2?.tools?.getImages !== false) {
 
   server.tool(
     'qq_get_message_video',
-    '获取指定 QQ 消息中的短视频。默认 mode="native" 将视频压缩到受控大小后落盘到安全缓存目录并返回 filePath，拿到 filePath 后请立即调用内置 read_file(Path=filePath) 原生观看连续画面并听音轨；若处于不支持原生视频的环境或需省流总览，可传 mode="grid" 直接返回 3×3 九宫格画面。',
+    '获取指定 QQ/微信消息中的本地视频（只读）。注意：群聊中仅当收到群友明确指向性意图（@你、点名或明确请你帮忙看/总结/评价）或主人点播时才调用观看，群友随手互发视频时切勿主动调用。默认 mode="native" 按分级时长落盘本地视频供 read_file 原生观看（群友点播 10 分钟内完整直看、超长自动拼接头尾各 5 分钟；主人点播 30 分钟内完整直看、超长自动拼接头尾各 15 分钟；原片 ≤28MB 零转码直存，超限保留完整时长平滑压缩，失败自动降级九宫格）。本地视频缓存 1 天自动清理，看片笔记与已看去重记录缓存 3 天：首次看完后请传 saveNote="..." 保存 3 天看片笔记，3 天内再次聊到（即使转发到别处）会直接返回 watchNote 笔记，不再重复观看消耗 token（仅当明确要求重看画面细节时传 forceRewatch=true）。',
     {
       key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       messageId: z.union([z.number(), z.string()]).describe('要查看的视频消息 id（或二代本地 seq）'),
       token: z.string().optional().describe('二代会话令牌（reserved2 下必填）'),
-      mode: z.enum(['native', 'grid']).optional().describe('native=返回受控 mp4 路径供 read_file 原生读取（默认）；grid=返回 3×3 抽帧拼图'),
+      mode: z.enum(['native', 'grid']).optional().describe('native=返回受控 mp4 路径供 read_file 原生读取（默认，本地视频缓存1天、看片笔记缓存3天）；grid=返回 3×3 抽帧拼图'),
+      forceRewatch: z.boolean().optional().describe('可选：默认 false（3天内已看过直接复用看片笔记，不重复观看）；仅当对方明确要求重看画面细节时传 true（1天内免拉流复用本地缓存）'),
+      saveNote: z.string().max(2400).optional().describe('可选：首次原生看完视频后传入此参数保存 3 天看片笔记（记录画面细节、关键台词、梗点与观感；传入时仅写入笔记缓存，不会重新拉取或观看视频）'),
+      videoKey: z.string().optional().describe('可选：保存看片笔记时可传入首次观看返回的 videoKey（通常省略即可自动按 key + messageId 匹配）'),
     },
-    async ({ key, messageId, token, mode }) => {
+    async ({ key, messageId, token, mode, forceRewatch = false, saveNote = '', videoKey = '' }) => {
       try {
-        const q = new URLSearchParams({ key, messageId: String(messageId), mode: mode || 'native' });
+        const noteText = String(saveNote || '').trim();
+        if (noteText) {
+          const saved = await agentApi('/api/images/video-note', {
+            method: 'POST',
+            body: JSON.stringify({
+              key,
+              messageId: String(messageId),
+              ...(videoKey ? { videoKey: String(videoKey).trim() } : {}),
+              note: noteText,
+            }),
+            headers: token ? { 'x-agent-token': token } : {},
+            timeoutMs: 20000,
+          });
+          return {
+            content: [{
+              type: 'text',
+              text: `[3天看片笔记已保存] ${saved?.videoKey || messageId}（笔记缓存至 ${saved?.noteExpiresAt || '3天后'}；本地视频文件会在 1 天后自动清理省空间，3 天内再次聊到该视频将直接复用此看片笔记，不再重复观看消耗 token）`,
+            }],
+          };
+        }
+        const q = new URLSearchParams({
+          key,
+          messageId: String(messageId),
+          mode: mode || 'native',
+          ...(forceRewatch ? { forceRewatch: '1' } : {}),
+        });
         const data = await agentApi(`/api/images/video?${q.toString()}`, {
           headers: token ? { 'x-agent-token': token } : {},
-          timeoutMs: 180000,
+          timeoutMs: 240000,
         });
         const videos = Array.isArray(data?.videos) ? data.videos : [];
         if (!videos.length) {
@@ -1383,10 +1411,28 @@ if (cfg.socialV2?.tools?.getImages !== false) {
         const notes = [];
         for (const v of videos) {
           if (v?.ok && v.mode === 'grid' && v.data && v.mimeType) {
-            notes.push(`[视频${v.index} 九宫格画面 (${Math.round((v.bytes || 0) / 1024)}KB)]`);
+            const fb = v.fallbackReason ? `（原生降级：${v.fallbackReason}）` : '';
+            notes.push(`[视频${v.index} 九宫格画面 (${Math.round((v.bytes || 0) / 1024)}KB)${fb}]`);
             content.push({ type: 'image', mimeType: v.mimeType, data: v.data });
           } else if (v?.ok && v.filePath) {
-            notes.push(`[视频${v.index} 已就绪 (${v.mimeType}, ${Math.round((v.bytes || 0) / 1024)}KB)] 请立即调用 read_file(Path=${JSON.stringify(v.filePath)}) 原生观看视频画面与声音。`);
+            const kb = Math.round((Number(v.bytes) || 0) / 1024);
+            const clipHint = v.clipMode === 'head-tail-15m'
+              ? '，已自动拼接头尾各15分钟'
+              : v.clipMode === 'head-tail-5m'
+                ? '，已自动拼接头尾各5分钟'
+                : '';
+            const cacheHint = v.cached ? '，命中1天本地视频缓存免拉流' : '，本地视频缓存1天';
+            const keyArg = v.videoKey ? `, videoKey=${JSON.stringify(v.videoKey)}` : '';
+            notes.push(
+              `[本地视频${v.index} 已就绪 (${v.mimeType || 'video/mp4'}, ${kb}KB${clipHint}${cacheHint})] 请立即调用 read_file(Path=${JSON.stringify(v.filePath)}) 原生观看画面与声音；看完后请顺手调用 qq_get_message_video(key=${JSON.stringify(key)}, messageId=${JSON.stringify(String(messageId))}${keyArg}, saveNote="简明看片笔记：关键画面/台词/梗点/观感", token=...) 将看片笔记缓存 3 天（3天内再次聊到可直接复用笔记，不再重复观看消耗 token）。`,
+            );
+          } else if (v?.ok && v.alreadyWatched && !v.filePath) {
+            const noteLine = v.watchNote
+              ? `\n【3天看片笔记】${v.watchNote}`
+              : '';
+            notes.push(
+              `[本地视频${v.index} 命中3天看片缓存（已看过 ${v.watchCount || 1} 次，免重看省 token；仅当对方明确要求重看细节时传 forceRewatch=true）]${noteLine}`,
+            );
           } else {
             notes.push(`[视频${v.index} 获取失败：${v?.error || '未知原因'}]`);
           }
@@ -1814,7 +1860,7 @@ if (cfg.socialV2?.tools?.sendGeneratedImage !== false) {
 
 registerExtendedMediaTools({ server, cfg, agentApi, agentApiLongPoll, errorText, serializeModelData });
 
-registerBiliAndDouyinMcpTools({ server, agentApi, agentApiLongPoll, serializeModelData, errorText, unquoteJsonString });
+registerBiliAndDouyinMcpTools({ server, agentApi, agentApiLongPoll, desktopOwnerHeaders, serializeModelData, errorText, unquoteJsonString });
 // ── 跨端共享记忆工具集（桌面客户端专属全权限工具 + 猫猫会话受限工具） ──────────
 // 纵深防御：若当前 MCP 进程由聊天沙箱注入了 QQ_BRIDGE_SELF_KEY 或 QQ_BRIDGE_AGENT_TOKEN，物理跳过注册 desktop_* 工具！
 if (!RAW_SELF_KEY_ENV && !BOUND_AGENT_TOKEN_ENV) {
@@ -2106,6 +2152,7 @@ registerScheduleNcmAndAdminTools({
   cfg,
   getConfig,
   agentApi,
+  desktopOwnerHeaders,
   serializeModelData,
   RAW_SELF_KEY_ENV,
   SELF_KEY,

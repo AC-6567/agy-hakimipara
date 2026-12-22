@@ -13,7 +13,7 @@ import { buildOwnerAlarmPrompt, buildOwnerProactivePrompt, buildOwnerProactiveTo
 import { resolveCircadianPhase } from '../companion-state.js';
 import { parsePlatformKey, isGroupSessionKey, isPrivateSessionKey } from '../platform-key.js';
 import { buildSuspectedMemeTurnHint, hasConfirmedLocalSlangMatch } from '../meme-suspect.js';
-import { hasExplicitBiliWatchIntent, resolveTurnComposerOwnerContext, resolveTurnReadOnlyPolicy, sniffWakePromptIntents } from '../v2-hybrid-speedup.js';
+import { buildLocalVideoTurnPromptLine, hasExplicitBiliWatchIntent, resolveTurnComposerOwnerContext, resolveTurnReadOnlyPolicy, sniffWakePromptIntents } from '../v2-hybrid-speedup.js';
 import { canBackfillVision, pickBackfillableImages } from '../async-vision-backfill.js';
 import { looksLikeUnfinished } from '../v2-wait.js';
 import { buildThinShellProtocolBlock, filterExtensionExtraPromptOnDemand, hasQueryRelevanceOverlap, isOnDemandPromptProfile, isThinShellPromptProfile, resolvePromptProfileFromConfig } from '../prompt-profile.js';
@@ -807,6 +807,7 @@ export function createWakePromptAndScheduler(deps) {
         ? `【看 B 站视频（已确认明确指向意图）】对方已明确让你看 B 站视频/卡片：先调用 \`bili_read_video(target${biliTokArg})\` 解析信息并落盘本地 mp4（优先 720P；群友 10 分钟内完整看、超长自动拼头尾各 5 分钟，主人 30 分钟内完整看、超长自动拼头尾各 15 分钟）；若返回 \`video.filePath\` 则立即调 \`read_file(Path=video.filePath)\` 原生看画面听声音，看完后顺手调 \`bili_read_video(target, saveNote="关键画面/台词/梗点与观感"${biliTokArg})\` 写入 3 天看片笔记再在群里自然发表评论（本地视频仅缓存 1 天，3 天内再次聊到命中 \`alreadyWatched=true\` 时直接用看片笔记回复，切勿重复观看消耗 token）。\n\n`
         : '【B 站链接克制】本轮群内出现了 B 站链接或小程序卡片，但群友并未明确 @ 你或要求你看视频：**严禁主动调用 `bili_read_video` 下载或用 `read_file` 看视频**，也不要强行抢答评片；仅凭已有标题随口搭话或直接潜水即可。\n\n')
       : '');
+    const localVideoLine = buildLocalVideoTurnPromptLine({ unreadMessages: st.unread, recentMessages: scopedSt.recentMessages, wakeReason: reason, key, isPrivate: isPrivateSessionKey(key), isOwner: checkOwnerChat(key), directedWake: isDirectedWakeReason(reason), selfNames: selfNameCandidates, getImagesEnabled: v2ToolEnabled('getImages'), cliBound: isCliProcessIdentityBound(), agentToken: st.agentToken });
     const lazyToolHintLine = providerActive ? '' : intentSniff.compactLazyHint || '';
     const preSleepEnabled = cfg.socialV2?.wake?.preSleepWaitEnabled === true && !isPrivateSessionKey(key);
     const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
@@ -1039,7 +1040,7 @@ export function createWakePromptAndScheduler(deps) {
     const loreLine = providerActive || loreSkipped ? '' : rawLoreLine;
     // 将固定不变的静态角色设定与行为契约严格置顶、易变秒级时间与未读状态后置，最大化免 CLI 云端 Prefix Cache 命中率
     const staticPrefixBlock = roleLine + identityLine + initialPromptLine + antiAiLine + chineseThinkingLine + proactiveLine + preSleepLine;
-    const dynamicTurnBlock = effectiveTokenLine + providerMemLine + effAffectionGuideLine + ownerProactiveGuideLine + effSharedMemLine + memoryLine + effGroupStyleLine + effCrossGroupLine + effScheduleLine + effCompanionLine + extExtraPromptLine + effWakeLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + biliLine + composerLine + effLazyToolHintLine + loreLine + effSqliteMemLine + episodeLine + stickerLine + kaomojiLine + carryoverLine + collectStickerHintLine + effReplyLine + participationLine + statusLine + suspectedMemeLine + timeSenseLine;
+    const dynamicTurnBlock = effectiveTokenLine + providerMemLine + effAffectionGuideLine + ownerProactiveGuideLine + effSharedMemLine + memoryLine + effGroupStyleLine + effCrossGroupLine + effScheduleLine + effCompanionLine + extExtraPromptLine + effWakeLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + biliLine + localVideoLine + composerLine + effLazyToolHintLine + loreLine + effSqliteMemLine + episodeLine + stickerLine + kaomojiLine + carryoverLine + collectStickerHintLine + effReplyLine + participationLine + statusLine + suspectedMemeLine + timeSenseLine;
     const base = staticPrefixBlock + dynamicTurnBlock;
     const effBase = useDiet ? (roleLine + initialPromptLine + effPreSleepLine + dynamicTurnBlock) : base;
     const triggeredSeq = wakeReasonSeq(reason);
@@ -1193,7 +1194,7 @@ export function createWakePromptAndScheduler(deps) {
         v2ToolEnabled,
         episodeLine,
         roleLine,
-        optionalSections: [ttsLine, reminderLine, musicLine, biliLine, initialPromptLine, effReplyLine, carryoverLine, loreLine, effSqliteMemLine, effSharedMemLine, timeSenseLine],
+        optionalSections: [ttsLine, reminderLine, musicLine, biliLine, localVideoLine, initialPromptLine, effReplyLine, carryoverLine, loreLine, effSqliteMemLine, effSharedMemLine, timeSenseLine],
         dietMeta,
         auditSections,
       });

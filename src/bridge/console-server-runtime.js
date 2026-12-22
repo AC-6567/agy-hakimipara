@@ -1122,7 +1122,7 @@ export function startConsoleServerRuntime(deps) {
         && typeof v === 'object'
         && !Array.isArray(v)
         && typeof maskTtsConfig === 'function'
-        && ('fishApiKey' in v || 'doubaoApiKey' in v || 'geminiApiKey' in v || 'googlecloudApiKey' in v || 'breezeApiKey' in v || 'openaiApiKey' in v)
+        && ('fishApiKey' in v || 'dashscopeApiKey' in v || 'doubaoApiKey' in v || 'geminiApiKey' in v || 'googlecloudApiKey' in v || 'breezeApiKey' in v || 'openaiApiKey' in v)
           ? maskTtsConfig(v)
           : v
       );

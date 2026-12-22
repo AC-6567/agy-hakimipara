@@ -1,5 +1,13 @@
 # Changelog
 
+## v4.5.4 (2026-12-22)
+
+- **本地聊天视频看片能力与 B 站全面对齐（#187）**：`qq_get_message_video` 与合并转发内短视频新增分级时长点播（群友点播 10 分钟内完整直看、超长自动拼接头尾各 5 分钟；主人点播 30 分钟内完整直看、超长自动拼接头尾各 15 分钟，支持从头尾版自动升级为完整版；完整模式原片 ≤28MB 零转码直存）、1 天本地视频文件缓存 + 3 天 `saveNote` / `watchNote` 按内容哈希跨消息去重缓存（命中零拉流免重看省 token），以及群聊明确指向意图门控（群友互发本地视频未指向机器人时严禁主动拉流评片）。
+- **`/agy` 远程派活智能会话路由与续接（#188）**：新增 `src/remote-task-routing.js`，为 `/agy`（及微信 `#agy`）增加五级会话复用决策（显式 `/agy 新建`、显式 `/agy 继续 T编号` / `/agy T编号`、0-Token 续接短语直通、同名目标直通、轻量语义分流器 `T编号/NEW/ASK`），复用原会话 `conversationId` 与模型 KV-Cache 且不消耗预热池；新增同会话并发续派串行排队与中途取消、重启后任务历史持久化续接、桌面端人工介入隐私防回流检测，并同步放行多管理员 `adminQQs` 派活权限。
+- **OpenAI 兼容 TTS 可选保留内联表演标签（#189）**：`voice.tts` 与控制台 OpenAI 面板新增 `openaiPreserveMarkup` 开关（默认 `false`），开启后向本地 `Irodori-TTS v5` 等后端保留 `[sigh]`、`[chuckle]`、`<soft>...</soft>` 等内联情绪/表演标签，同时在聊天展示文本（`displayText`）中自动剥离标签。
+- **桌面端 Antigravity 直接调用桥接工具鉴权修复（#190）**：为 `bili_read_video` 等全部 `bili_*`、`douyin_*` 与 `qq_qzone` MCP 工具在未传会话 `token` 时补齐 `desktopOwnerHeaders()` 回退，修复桌面端普通对话直接调用返回 `403 agent token 无效或未授权` 的问题，同时严格保持通用 `agentHeaders()` 不隐式携带桌面令牌（P0-3）及活跃非主人猫猫回合期间的跨会话隔离。
+- **新增阿里云百炼（DashScope）原生语音合成引擎支持（#191）**：`src/tts-engine.js` 与控制台语音面板原生接入百炼 `SpeechSynthesizer`（`qwen-audio-3.1-tts-plus` / `cosyvoice` 等系统与声音复刻音色），支持自然语言语气指令（`dashscopeInstruction`）、角色专属声线绑定、密钥脱敏以及 `output.audio.url` 二次免鉴权安全拉取（内置内网/回环 SSRF 拦截）与 `output.audio.data` Base64 / 二进制直出解析。
+
 ## v4.5.3 (2026-12-22)
 
 - **CI 契约与 Prefix Cache 护栏对齐**：将当轮疑似梗提示后置到 `statusLine` 之后以保持跨回合 Prefix Cache 恒定前缀，过滤带昵称呼语的日常寒暄（如“早安呀小猫～”）避免外部聊天后端闲聊挂载冗余工具，并精简薄壳协议查梗备注至 `<260` 字预算内。

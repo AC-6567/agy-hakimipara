@@ -251,7 +251,18 @@ if (cfg.socialV2?.tools?.getForwardMsg !== false) {
                 content.push({ type: 'image', mimeType: v.mimeType, data: v.data });
                 videoTexts.push(`[转发内视频${v.index != null ? ' ' + v.index : ''}${sumTag} 九宫格画面 (${Math.round((v.bytes || 0) / 1024)}KB)]`);
               } else if (v?.ok && v.filePath) {
-                videoTexts.push(`[转发内视频${v.index != null ? ' ' + v.index : ''}${sumTag} 已就绪 (${v.mimeType}, ${Math.round((v.bytes || 0) / 1024)}KB)] 请立即调用 read_file(Path=${JSON.stringify(v.filePath)}) 原生观看视频画面与声音！`);
+                const clipHint = v.clipMode === 'head-tail-15m'
+                  ? '，已自动拼接头尾各15分钟'
+                  : v.clipMode === 'head-tail-5m'
+                    ? '，已自动拼接头尾各5分钟'
+                    : '';
+                const saveHint = v.videoKey
+                  ? `；看完后可调 qq_get_message_video(key=${JSON.stringify(key)}, messageId=${JSON.stringify(String(id))}, videoKey=${JSON.stringify(v.videoKey)}, saveNote="画面要点/台词/梗点与观感", token=...) 保存3天看片笔记`
+                  : '';
+                videoTexts.push(`[转发内视频${v.index != null ? ' ' + v.index : ''}${sumTag} 已就绪 (${v.mimeType || 'video/mp4'}, ${Math.round((v.bytes || 0) / 1024)}KB${clipHint})] 请立即调用 read_file(Path=${JSON.stringify(v.filePath)}) 原生观看视频画面与声音${saveHint}！`);
+              } else if (v?.ok && v.alreadyWatched && !v.filePath) {
+                const noteLine = v.watchNote ? ` — 看片笔记：${v.watchNote}` : '';
+                videoTexts.push(`[转发内视频${v.index != null ? ' ' + v.index : ''}${sumTag} 命中3天看片缓存（免重看省 token）${noteLine}]`);
               } else {
                 videoTexts.push(`[转发内视频${v.index != null ? ' ' + v.index : ''}${sumTag}（获取失败：${v?.error || '未知原因'}）]`);
               }
@@ -352,6 +363,7 @@ export function registerScheduleNcmAndAdminTools({
   cfg,
   getConfig,
   agentApi,
+  desktopOwnerHeaders = () => ({}),
   serializeModelData,
   RAW_SELF_KEY_ENV,
   SELF_KEY,
@@ -764,7 +776,7 @@ server.tool(
       const tok = String(token || '').trim();
       const data = await agentApi('/api/qzone/agent/action', {
         method: 'POST',
-        ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+        headers: tok ? { 'x-agent-token': tok } : desktopOwnerHeaders(),
         body: JSON.stringify({
           action,
           ...(content !== undefined ? { content } : {}),

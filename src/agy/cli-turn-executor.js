@@ -835,6 +835,7 @@ export async function executeAgyCliPrintTurn({
   dataDir = '',
   workspaceDir = '',
   botAgyHome = '',
+  conversationId: existingConversationId = '',
   model = DEFAULT_AGY_MODEL,
   effort = 'low',
   promptText = '',
@@ -860,6 +861,10 @@ export async function executeAgyCliPrintTurn({
   ];
   if (!MODEL_HAS_EFFORT_SUFFIX_RE.test(turnModel) && effort && AGY_ACCEPTED_EFFORT_OPTIONS.includes(effort)) {
     cliArgs.push('--effort', effort);
+  }
+  const reuseConvId = String(existingConversationId || '').trim();
+  if (reuseConvId) {
+    cliArgs.push('--conversation', reuseConvId);
   }
   cliArgs.push(
     '--dangerously-skip-permissions',

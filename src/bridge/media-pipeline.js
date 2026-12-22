@@ -334,7 +334,10 @@ export function createMediaPipeline(ctx) {
     return null;
   }
 
-  async function fetchOneBotAvBuffer(media, { messageId = '', sessionKey = '' } = {}) {
+  async function fetchOneBotAvBuffer(media, { messageId = '', sessionKey = '', maxBytes = 0 } = {}) {
+    const rawCap = Number(maxBytes) > 0
+      ? Math.min(128 * 1024 * 1024, Math.max(MAX_AV_FETCH_BYTES, Math.round(Number(maxBytes))))
+      : MAX_AV_FETCH_BYTES;
     const bot = typeof getBotForMedia === 'function' ? getBotForMedia(media, { messageId, sessionKey }) : getBot();
     if (typeof getBotForMedia === 'function' && !bot) {
       return { error: '媒体所属通道与当前会话平台不匹配，已拒绝跨平台读取' };
@@ -351,7 +354,7 @@ export function createMediaPipeline(ctx) {
       if (!p || p.startsWith('base64://') || /^https?:\/\//i.test(p)) return null;
       if (fs.existsSync(p) && isSafeLocalMediaPath(p)) {
         const st = fs.statSync(p);
-        if (st.isFile() && st.size > 0 && st.size <= MAX_AV_FETCH_BYTES) {
+        if (st.isFile() && st.size > 0 && st.size <= rawCap) {
           return { buffer: fs.readFileSync(p) };
         }
       }
@@ -361,7 +364,7 @@ export function createMediaPipeline(ctx) {
     const tryFileOrBase64FromObj = async (obj) => {
       if (!obj || typeof obj !== 'object') return null;
       const b64 = base64FromMaybe(obj.base64) || base64FromMaybe(obj.data);
-      if (b64 && b64.length * 3 / 4 <= MAX_AV_FETCH_BYTES) {
+      if (b64 && b64.length * 3 / 4 <= rawCap) {
         return { buffer: Buffer.from(b64, 'base64') };
       }
       const localDirect = tryReadLocal(obj.file) || tryReadLocal(obj.path);
@@ -369,7 +372,7 @@ export function createMediaPipeline(ctx) {
       if (obj.url) pushUrl(obj.url);
       for (const u of urls) {
         try {
-          const fetched = await safeFetchBuffer(u, MAX_AV_FETCH_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS, requireImage: false });
+          const fetched = await safeFetchBuffer(u, rawCap, { allowPorts: MEDIA_FETCH_ALLOW_PORTS, requireImage: false });
           if (fetched?.buffer?.length) return { buffer: fetched.buffer };
         } catch {}
       }
@@ -381,7 +384,7 @@ export function createMediaPipeline(ctx) {
 
     for (const u of urls) {
       try {
-        const fetched = await safeFetchBuffer(u, MAX_AV_FETCH_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS, requireImage: false });
+        const fetched = await safeFetchBuffer(u, rawCap, { allowPorts: MEDIA_FETCH_ALLOW_PORTS, requireImage: false });
         if (fetched?.buffer?.length) return { buffer: fetched.buffer };
       } catch {}
     }
@@ -421,7 +424,7 @@ export function createMediaPipeline(ctx) {
           if (loc) return loc;
           if (item.url && /^https?:\/\//i.test(item.url)) {
             try {
-              const fetched = await safeFetchBuffer(item.url, MAX_AV_FETCH_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS, requireImage: false });
+              const fetched = await safeFetchBuffer(item.url, rawCap, { allowPorts: MEDIA_FETCH_ALLOW_PORTS, requireImage: false });
               if (fetched?.buffer?.length) return { buffer: fetched.buffer };
             } catch {}
           }

@@ -61,7 +61,9 @@ export const GOOGLECLOUD_TTS_VOICES = Object.freeze([
   { id: 'yue-HK-Standard-D', name: 'yue-HK-Standard-D · 粤语男声 D', lang: 'yue-HK' },
 ]);
 
-export const TTS_ENGINES = Object.freeze(['edge', 'doubao', 'system', 'gemini', 'googlecloud', 'breeze', 'fish', 'openai', 'gptsovits']);
+export const TTS_ENGINES = Object.freeze(['edge', 'doubao', 'system', 'gemini', 'googlecloud', 'breeze', 'fish', 'dashscope', 'openai', 'gptsovits']);
+
+export const DASHSCOPE_TTS_FORMATS = Object.freeze(['mp3', 'wav']);
 
 export const GPTSOVITS_SPLIT_METHODS = Object.freeze(['cut0', 'cut1', 'cut2', 'cut3', 'cut4', 'cut5']);
 
@@ -102,10 +104,21 @@ export const DEFAULT_TTS_CONFIG = Object.freeze({
   fishApiKey: '',
   fishVoiceId: '',
   fishInstructions: '',
+  dashscopeApiKey: '',
+  dashscopeBaseUrl: 'https://dashscope.aliyuncs.com',
+  dashscopeModel: 'qwen-audio-3.1-tts-plus',
+  dashscopeVoice: 'Cherry',
+  dashscopeInstruction: '',
+  dashscopeFormat: 'mp3',
+  dashscopeSampleRate: 24000,
+  dashscopeRate: 1,
+  dashscopePitch: 1,
+  dashscopeVolume: 50,
   openaiBaseUrl: '',
   openaiApiKey: '',
   openaiModel: 'tts-1',
   openaiVoice: 'alloy',
+  openaiPreserveMarkup: false,
   gptsovitsUrl: 'http://127.0.0.1:9880/tts',
   gptsovitsRefAudio: '',
   gptsovitsPromptText: '',
@@ -418,6 +431,9 @@ function normalizeRoleVoiceEntry(rawEntry) {
     ['breezeInstructions', 300],
     ['fishVoiceId', 100],
     ['fishInstructions', 300],
+    ['dashscopeVoice', 120],
+    ['dashscopeModel', 80],
+    ['dashscopeInstruction', 300],
     ['openaiVoice', 80],
     ['gptsovitsUrl', 240],
     ['gptsovitsRefAudio', 260],
@@ -428,6 +444,9 @@ function normalizeRoleVoiceEntry(rawEntry) {
   for (const [field, maxLen] of strFields) {
     const v = cleanStr(rawEntry[field], maxLen);
     if (v) out[field] = v;
+  }
+  if (typeof rawEntry.openaiPreserveMarkup === 'boolean') {
+    out.openaiPreserveMarkup = rawEntry.openaiPreserveMarkup;
   }
   const split = cleanStr(rawEntry.gptsovitsSplitMethod, 16);
   if (GPTSOVITS_SPLIT_METHODS.includes(split)) out.gptsovitsSplitMethod = split;
@@ -522,10 +541,21 @@ export function normalizeTtsConfig(raw = {}, prev = null) {
     fishApiKey: pickKey('fishApiKey', 'clearFishSecret'),
     fishVoiceId: cleanStr(merged.fishVoiceId, 100),
     fishInstructions: cleanStr(merged.fishInstructions, 300),
+    dashscopeApiKey: pickKey('dashscopeApiKey', 'clearDashscopeSecret'),
+    dashscopeBaseUrl: cleanStr(merged.dashscopeBaseUrl, 240).replace(/\/+$/, '') || DEFAULT_TTS_CONFIG.dashscopeBaseUrl,
+    dashscopeModel: cleanStr(merged.dashscopeModel, 80) || DEFAULT_TTS_CONFIG.dashscopeModel,
+    dashscopeVoice: cleanStr(merged.dashscopeVoice, 120) || DEFAULT_TTS_CONFIG.dashscopeVoice,
+    dashscopeInstruction: cleanStr(merged.dashscopeInstruction, 300),
+    dashscopeFormat: cleanStr(merged.dashscopeFormat, 16).toLowerCase() === 'wav' ? 'wav' : 'mp3',
+    dashscopeSampleRate: clamp(merged.dashscopeSampleRate, 8000, 48000, DEFAULT_TTS_CONFIG.dashscopeSampleRate),
+    dashscopeRate: clampFloat(merged.dashscopeRate, 0.5, 2.0, DEFAULT_TTS_CONFIG.dashscopeRate, 2),
+    dashscopePitch: clampFloat(merged.dashscopePitch, 0.5, 2.0, DEFAULT_TTS_CONFIG.dashscopePitch, 2),
+    dashscopeVolume: clamp(merged.dashscopeVolume, 0, 100, DEFAULT_TTS_CONFIG.dashscopeVolume),
     openaiBaseUrl: cleanStr(merged.openaiBaseUrl, 240).replace(/\/+$/, ''),
     openaiApiKey: pickKey('openaiApiKey', 'clearOpenaiSecret'),
     openaiModel: cleanStr(merged.openaiModel, 80) || DEFAULT_TTS_CONFIG.openaiModel,
     openaiVoice: cleanStr(merged.openaiVoice, 80) || DEFAULT_TTS_CONFIG.openaiVoice,
+    openaiPreserveMarkup: merged.openaiPreserveMarkup === true,
     gptsovitsUrl: cleanStr(merged.gptsovitsUrl, 240) || DEFAULT_TTS_CONFIG.gptsovitsUrl,
     gptsovitsRefAudio: cleanStr(merged.gptsovitsRefAudio, 260),
     gptsovitsPromptText: cleanStr(merged.gptsovitsPromptText, 240),
@@ -589,7 +619,7 @@ export function resolveRoleTtsConfig(baseConfig = {}, roleName = '') {
 
 export function maskTtsConfig(cfg = {}) {
   const norm = normalizeTtsConfig(cfg);
-  const { doubaoApiKey, geminiApiKey, googlecloudApiKey, breezeApiKey, fishApiKey, openaiApiKey, ...rest } = norm;
+  const { doubaoApiKey, geminiApiKey, googlecloudApiKey, breezeApiKey, fishApiKey, dashscopeApiKey, openaiApiKey, ...rest } = norm;
   return {
     ...rest,
     hasDoubaoApiKey: Boolean(doubaoApiKey),
@@ -597,6 +627,7 @@ export function maskTtsConfig(cfg = {}) {
     hasGooglecloudApiKey: Boolean(googlecloudApiKey),
     hasBreezeApiKey: Boolean(breezeApiKey),
     hasFishApiKey: Boolean(fishApiKey),
+    hasDashscopeApiKey: Boolean(dashscopeApiKey),
     hasOpenaiApiKey: Boolean(openaiApiKey),
   };
 }
@@ -1540,6 +1571,158 @@ export async function synthesizeFishDrama3(text, cfg, fetchImpl = proxyAwareFetc
   };
 }
 
+function assertSafeDashscopeDownloadUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || '').trim());
+  } catch {
+    throw new Error('阿里云百炼 TTS 返回的音频下载链接格式无效');
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error(`阿里云百炼 TTS 音频下载仅支持 HTTP/HTTPS 协议 (${parsed.protocol})`);
+  }
+  const host = String(parsed.hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    !host
+    || host === 'localhost'
+    || host.endsWith('.localhost')
+    || host.endsWith('.local')
+    || host.endsWith('.internal')
+    || host === '::1'
+    || host === '0.0.0.0'
+    || /^(?:127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host)
+    || /^172\.(?:1[6-9]|2\d|3[01])\./.test(host)
+    || /^(?:fc|fd|fe80:)/i.test(host)
+    || /^::ffff:(?:127\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.)/i.test(host)
+  ) {
+    throw new Error('阿里云百炼 TTS 拒绝访问内网或回环音频下载链接');
+  }
+  return parsed.toString();
+}
+
+export async function synthesizeDashscopeTts(text, cfg, fetchImpl = proxyAwareFetch, { signal = null } = {}) {
+  const apiKey = String(cfg?.dashscopeApiKey || '').trim();
+  if (!apiKey) throw new Error('阿里云百炼（DashScope）尚未配置 API Key');
+  const voice = String(cfg?.dashscopeVoice || '').trim();
+  if (!voice) throw new Error('阿里云百炼（DashScope）尚未配置有效的音色（Voice）');
+  const model = String(cfg?.dashscopeModel || DEFAULT_TTS_CONFIG.dashscopeModel).trim() || DEFAULT_TTS_CONFIG.dashscopeModel;
+  const rawBase = String(cfg?.dashscopeBaseUrl || DEFAULT_TTS_CONFIG.dashscopeBaseUrl).trim().replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(rawBase)) {
+    throw new Error('阿里云百炼（DashScope）Base URL 无效');
+  }
+  const endpoint = /\/services\/audio\/tts\/SpeechSynthesizer$/i.test(rawBase)
+    ? rawBase
+    : (/\/api\/v1$/i.test(rawBase)
+      ? `${rawBase}/services/audio/tts/SpeechSynthesizer`
+      : `${rawBase}/api/v1/services/audio/tts/SpeechSynthesizer`);
+
+  const format = String(cfg?.dashscopeFormat || 'mp3').trim().toLowerCase() === 'wav' ? 'wav' : 'mp3';
+  const sampleRate = Number.isFinite(Number(cfg?.dashscopeSampleRate))
+    ? Math.min(48000, Math.max(8000, Math.round(Number(cfg.dashscopeSampleRate))))
+    : DEFAULT_TTS_CONFIG.dashscopeSampleRate;
+  const instruction = String(cfg?.dashscopeInstruction || '').trim();
+  const input = {
+    text,
+    voice,
+    format,
+    sample_rate: sampleRate,
+    ...(instruction ? { instruction } : {}),
+  };
+  if (cfg?.dashscopeRate !== undefined && Number.isFinite(Number(cfg.dashscopeRate))) {
+    input.rate = Math.min(2.0, Math.max(0.5, Number(cfg.dashscopeRate)));
+  }
+  if (cfg?.dashscopePitch !== undefined && Number.isFinite(Number(cfg.dashscopePitch))) {
+    input.pitch = Math.min(2.0, Math.max(0.5, Number(cfg.dashscopePitch)));
+  }
+  if (cfg?.dashscopeVolume !== undefined && Number.isFinite(Number(cfg.dashscopeVolume))) {
+    input.volume = Math.min(100, Math.max(0, Math.round(Number(cfg.dashscopeVolume))));
+  }
+
+  const res = await fetchImpl(endpoint, {
+    method: 'POST',
+    redirect: 'error',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({ model, input }),
+    signal: composeTtsSignal(signal, 45_000),
+  });
+  if (res?.status >= 300 && res?.status < 400) {
+    try { await res?.body?.cancel?.(); } catch {}
+    throw new Error(`阿里云百炼 TTS 拒绝重定向响应 (${res.status})，防止 API Key 随跨源跳转泄露`);
+  }
+  if (!res?.ok) {
+    const errText = await readLimitedErrorSnippet(res, 2048);
+    throw new Error(`阿里云百炼 TTS 请求失败 (${res?.status || 'err'}): ${errText.slice(0, 200)}`);
+  }
+
+  const respType = String(res.headers?.get?.('content-type') || '').toLowerCase();
+  const rawBuf = await readLimitedResponseBuffer(res, MAX_TTS_RESPONSE_BYTES, '阿里云百炼 TTS', signal);
+
+  if (!respType.includes('application/json')) {
+    const directDetected = detectTtsAudioFormat(rawBuf, respType, { strict: true });
+    if (directDetected && rawBuf.length >= 256) {
+      return {
+        buffer: rawBuf,
+        mimeType: directDetected.mimeType,
+        ext: directDetected.ext,
+      };
+    }
+  }
+
+  let payload = null;
+  try {
+    payload = JSON.parse(rawBuf.toString('utf8'));
+  } catch {
+    throw new Error(`阿里云百炼 TTS 返回无法解析的响应 (${respType || 'unknown'})`);
+  }
+  if (payload?.code && !payload?.output?.audio) {
+    throw new Error(`阿里云百炼 TTS 合成失败 [${payload.code}]: ${String(payload.message || '').slice(0, 180)}`);
+  }
+
+  const audioObj = payload?.output?.audio;
+  const b64Data = typeof audioObj?.data === 'string' ? audioObj.data.trim() : '';
+  if (b64Data) {
+    const buffer = Buffer.from(b64Data, 'base64');
+    if (buffer.length > MAX_TTS_RESPONSE_BYTES) {
+      throw new Error(`阿里云百炼 TTS Base64 音频体积超限 (${buffer.length} > ${MAX_TTS_RESPONSE_BYTES} 字节)`);
+    }
+    if (buffer.length < 256) throw new Error('阿里云百炼 TTS 返回 Base64 音频数据过小');
+    const detected = detectTtsAudioFormat(buffer, format === 'wav' ? 'audio/wav' : 'audio/mpeg', { strict: true });
+    if (!detected) throw new Error('阿里云百炼 TTS Base64 数据未命中有效音频格式签名');
+    return { buffer, mimeType: detected.mimeType, ext: detected.ext };
+  }
+
+  const audioUrl = typeof audioObj?.url === 'string' ? audioObj.url.trim() : '';
+  if (!audioUrl) {
+    throw new Error('阿里云百炼 TTS 响应未包含有效的 output.audio.url 或 output.audio.data');
+  }
+  const safeAudioUrl = assertSafeDashscopeDownloadUrl(audioUrl);
+  const dlRes = await fetchImpl(safeAudioUrl, {
+    method: 'GET',
+    redirect: 'error',
+    headers: { Accept: 'audio/*' },
+    signal: composeTtsSignal(signal, 45_000),
+  });
+  if (dlRes?.status >= 300 && dlRes?.status < 400) {
+    try { await dlRes?.body?.cancel?.(); } catch {}
+    throw new Error(`阿里云百炼 TTS 音频下载拒绝重定向响应 (${dlRes.status})`);
+  }
+  if (!dlRes?.ok) {
+    const errText = await readLimitedErrorSnippet(dlRes, 2048);
+    throw new Error(`阿里云百炼 TTS 音频下载失败 (${dlRes?.status || 'err'}): ${errText.slice(0, 180)}`);
+  }
+  const dlType = String(dlRes.headers?.get?.('content-type') || '').toLowerCase();
+  const dlBuf = await readLimitedResponseBuffer(dlRes, MAX_TTS_RESPONSE_BYTES, '阿里云百炼 TTS 音频', signal);
+  if (dlBuf.length < 256) throw new Error('阿里云百炼 TTS 下载音频数据过小');
+  const detected = detectTtsAudioFormat(dlBuf, dlType, { strict: true });
+  if (!detected) {
+    throw new Error('阿里云百炼 TTS 下载内容未命中有效音频格式签名（已拒绝 HTML/JSON 或损坏响应）');
+  }
+  return { buffer: dlBuf, mimeType: detected.mimeType, ext: detected.ext };
+}
+
 export async function synthesizeOpenAiTts(text, cfg, fetchImpl = proxyAwareFetch, { signal = null } = {}) {
   const base = String(cfg?.openaiBaseUrl || '').trim().replace(/\/+$/, '');
   const apiKey = String(cfg?.openaiApiKey || '').trim();
@@ -1697,25 +1880,25 @@ export async function synthesizeSpeech({
   }
   const cleanInst = cleanStr(instructions, 300);
   const cfg = cleanInst
-    ? { ...resolvedRole.config, breezeInstructions: cleanInst, fishInstructions: cleanInst }
+    ? { ...resolvedRole.config, breezeInstructions: cleanInst, fishInstructions: cleanInst, dashscopeInstruction: cleanInst }
     : resolvedRole.config;
-  const isFish = cfg.engine === 'fish';
-  const cleanText = cleanTextForTts(text, cfg.maxTextChars, isFish);
+  const preserveMarkup = cfg.engine === 'fish' || (cfg.engine === 'openai' && cfg.openaiPreserveMarkup === true);
+  const cleanText = cleanTextForTts(text, cfg.maxTextChars, preserveMarkup);
   if (!cleanText) {
     throw new Error('语音文本清洗后为空，请传入有效的中文或口语短句');
   }
-  const displayText = isFish ? (stripTtsPerformanceMarkup(cleanText) || cleanText) : cleanText;
+  const displayText = preserveMarkup ? (stripTtsPerformanceMarkup(cleanText) || cleanText) : cleanText;
 
   const shortCacheEnabled = config?.shortPhraseCache !== false && isEligibleShortPhraseForTtsCache(cleanText);
   const shortCacheKey = shortCacheEnabled
     ? buildShortPhraseTtsCacheKey({
         engine: cfg.engine,
-        voice: cfg.voice || cfg.doubaoVoiceType || cfg.openaiVoice || cfg.fishReferenceId || cfg.googlecloudVoiceName || cfg.breezeVoice || '',
-        rate: cfg.rate,
-        pitch: cfg.pitch,
+        voice: cfg.voice || cfg.doubaoVoice || cfg.doubaoVoiceType || cfg.openaiVoice || cfg.fishVoiceId || cfg.fishReferenceId || cfg.dashscopeVoice || cfg.googlecloudVoice || cfg.googlecloudVoiceName || cfg.breezeVoiceId || cfg.breezeVoice || '',
+        rate: cfg.engine === 'dashscope' ? String(cfg.dashscopeRate ?? 1) : cfg.rate,
+        pitch: cfg.engine === 'dashscope' ? String(cfg.dashscopePitch ?? 1) : cfg.pitch,
         roleName: resolvedRole.roleName || '',
-        instructions: cleanInst,
-        model: cfg.geminiModel || cfg.openaiModel || '',
+        instructions: cleanInst || (cfg.engine === 'dashscope' ? cfg.dashscopeInstruction : ''),
+        model: cfg.geminiModel || cfg.openaiModel || cfg.dashscopeModel || '',
         refAudio: cfg.gptsovitsRefAudio || '',
         cleanText,
       })
@@ -1767,6 +1950,8 @@ export async function synthesizeSpeech({
     result = await synthesizeBreezeTts(cleanText, cfg, fetchImpl, { signal });
   } else if (cfg.engine === 'fish') {
     result = await synthesizeFishDrama3(cleanText, cfg, fetchImpl, { signal });
+  } else if (cfg.engine === 'dashscope') {
+    result = await synthesizeDashscopeTts(cleanText, cfg, fetchImpl, { signal });
   } else if (cfg.engine === 'openai') {
     result = await synthesizeOpenAiTts(cleanText, cfg, fetchImpl, { signal });
   } else if (cfg.engine === 'gptsovits') {
