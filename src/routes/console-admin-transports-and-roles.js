@@ -1147,6 +1147,12 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
       const rawProv = String(body?.provider || draftSrc?.provider || (api.backendMode === 'gemini-api' ? 'gemini-api' : 'openai-compat')).trim();
       const provider = rawProv === 'gemini-api' ? 'gemini-api' : 'openai-compat';
       const fetchFn = ctx.proxyAwareFetch || ctx.fetchImpl || fetch;
+      // 只读模型目录，不依赖旧模型可用，也不发起计费的对话请求。
+      if (body?.modelsOnly === true && provider === 'openai-compat') {
+        const result = await probeExternalChatModels(mergedExt, provider, { fetchImpl: fetchFn, timeoutMs: 6000 });
+        sendJson({ ok: result.probed, models: result.probed ? result.models : [] }, 200);
+        return true;
+      }
       const testRes = await testExternalChatConnectivity(mergedExt, provider, {
         fetchImpl: fetchFn,
         timeoutMs: 15_000,

@@ -1,4 +1,5 @@
 import dns from 'node:dns';
+import '../public/views/external-reasoning.js';
 /**
  * QQ 主聊天外部推理后端引擎：OpenAI 兼容 API & Google Gemini 官方 API (src/external-chat-backend.js)
  *
@@ -30,6 +31,8 @@ export const DEFAULT_EXTERNAL_API_CONFIG = Object.freeze({
   openaiBaseUrl: 'https://api.openai.com/v1',
   openaiApiKey: '',
   openaiModel: 'gpt-4o-mini',
+  deepseekEffort: 'default',
+  openaiReasoning: null,
   geminiBaseUrl: 'https://generativelanguage.googleapis.com',
   geminiApiKey: '',
   geminiModel: 'gemini-2.5-flash',
@@ -42,8 +45,8 @@ export const DEFAULT_EXTERNAL_API_CONFIG = Object.freeze({
 });
 
 export const CURATED_OPENAI_MODELS = Object.freeze([
-  { id: 'deepseek-chat', name: 'DeepSeek V3 (deepseek-chat)', group: 'OpenAI 兼容 API' },
-  { id: 'deepseek-reasoner', name: 'DeepSeek R1 (deepseek-reasoner)', group: 'OpenAI 兼容 API' },
+  { id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash', group: 'OpenAI 兼容 API' },
+  { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', group: 'OpenAI 兼容 API' },
   { id: 'gpt-4o-mini', name: 'GPT-4o mini', group: 'OpenAI 兼容 API' },
   { id: 'gpt-4o', name: 'GPT-4o', group: 'OpenAI 兼容 API' },
   { id: 'gpt-4.1-mini', name: 'GPT-4.1 mini', group: 'OpenAI 兼容 API' },
@@ -141,6 +144,46 @@ export function isLoopbackEndpointUrl(urlStr) {
   }
 }
 
+const DEEPSEEK_EFFORTS = new Set(['default', 'off', 'low', 'high', 'max']);
+
+const { resolve: resolveExternalReasoning, routerLevels } = globalThis.HakimiReasoning;
+export { resolveExternalReasoning };
+
+function normalizeReasoning(openaiBaseUrl, openaiModel, deepseekEffort, draft) {
+  const options = resolveExternalReasoning({ openaiBaseUrl, openaiModel, deepseekEffort, openaiReasoning: draft });
+  const { format, effort, budget } = options;
+  const reported = options.name === 'OpenRouter' && Array.isArray(draft?.reported)
+    ? [...new Set(draft.reported.filter((v) => typeof v === 'string' && Object.hasOwn(globalThis.HakimiReasoning.labels, v)))].slice(0, 10)
+    : undefined;
+  return { format, effort, budget, ...(reported ? { reported } : {}) };
+}
+
+function applyReasoning(payload, { protocol, effort, budget }) {
+  if (effort === 'default') return;
+  const enabled = effort !== 'off';
+  switch (protocol) {
+    case 'openai': payload.reasoning_effort = enabled ? effort : 'none'; break;
+    case 'ollama': payload.reasoning_effort = enabled ? 'medium' : 'none'; break;
+    case 'router':
+      payload.reasoning = effort === 'on' ? { enabled: true } : { effort: enabled ? effort : 'none' };
+      break;
+    case 'toggle':
+    case 'deepseek':
+      payload.thinking = { type: enabled ? 'enabled' : 'disabled' };
+      if (enabled && protocol === 'deepseek') payload.reasoning_effort = effort;
+      break;
+    case 'switchEffort':
+      payload.enable_thinking = enabled;
+      if (enabled) payload.reasoning_effort = effort;
+      break;
+    case 'budget':
+    case 'budgetOnly':
+      if (protocol === 'budget') payload.enable_thinking = enabled;
+      if (enabled && budget) payload.thinking_budget = budget;
+      break;
+  }
+}
+
 function sanitizeModelId(raw, fallback = '') {
   const s = String(raw ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 160);
   return s || fallback;
@@ -209,6 +252,8 @@ export function normalizeExternalApiConfig(raw = {}, prev = {}) {
     if (incomingGeminiKey) geminiApiKey = incomingGeminiKey;
   }
 
+  const effort = src.deepseekEffort ?? base.deepseekEffort;
+  let deepseekEffort = DEEPSEEK_EFFORTS.has(effort) ? effort : DEFAULT_EXTERNAL_API_CONFIG.deepseekEffort;
   const prevOpenaiModel = sanitizeModelId(base.openaiModel, DEFAULT_EXTERNAL_API_CONFIG.openaiModel);
   const prevGeminiModel = sanitizeModelId(base.geminiModel, DEFAULT_EXTERNAL_API_CONFIG.geminiModel);
 
@@ -225,6 +270,14 @@ export function normalizeExternalApiConfig(raw = {}, prev = {}) {
   const geminiModel = rawGeminiModel !== undefined
     ? sanitizeModelId(rawGeminiModel, prevGeminiModel).replace(/^models\//i, '')
     : prevGeminiModel.replace(/^models\//i, '');
+
+  // 旧版只有 deepseekEffort。仅当目标未变时继承其他接口的自定义格式。
+  const sameTarget = openaiBaseUrl === prevOpenaiUrl && openaiModel === prevOpenaiModel;
+  const draft = src.openaiReasoning !== undefined ? src.openaiReasoning
+    : (sameTarget && src.deepseekEffort === undefined ? base.openaiReasoning : null);
+  const openaiReasoning = normalizeReasoning(openaiBaseUrl, openaiModel, deepseekEffort, draft);
+  if (new URL(openaiBaseUrl).origin === 'https://api.deepseek.com' && openaiReasoning.format === 'auto'
+    && DEEPSEEK_EFFORTS.has(openaiReasoning.effort) && draft?.effort !== undefined) deepseekEffort = openaiReasoning.effort;
 
   const autoFallbackOnQuota = src.autoFallbackOnQuota !== undefined
     ? Boolean(src.autoFallbackOnQuota)
@@ -272,6 +325,8 @@ export function normalizeExternalApiConfig(raw = {}, prev = {}) {
     openaiBaseUrl,
     openaiApiKey,
     openaiModel,
+    deepseekEffort,
+    openaiReasoning,
     geminiBaseUrl,
     geminiApiKey,
     geminiModel,
@@ -318,6 +373,8 @@ export function maskExternalApiConfig(extCfg) {
     hasOpenaiApiKey: Boolean(c.openaiApiKey),
     openaiApiKeyPreview: maskApiKeyPreview(c.openaiApiKey),
     openaiModel: c.openaiModel,
+    deepseekEffort: c.deepseekEffort,
+    openaiReasoning: c.openaiReasoning,
     openaiReady,
     geminiBaseUrl: c.geminiBaseUrl,
     hasGeminiApiKey: Boolean(c.geminiApiKey),
@@ -424,17 +481,19 @@ export class ExternalConversationStore {
     return Boolean(conversationId && this._map.has(String(conversationId)));
   }
 
-  getMessages(conversationId) {
+  getMessages(conversationId, { reasoningModel = '' } = {}) {
     const id = String(conversationId || '').trim();
     if (!id) return [];
     const entry = this._map.get(id);
     if (!entry) return [];
     this._map.delete(id);
     this._map.set(id, entry);
-    return entry.messages.map((m) => ({ ...m }));
+    return entry.messages.map(({ role, text, reasoning, reasoningFor }) => ({
+      role, text, ...(reasoning && reasoningModel === reasoningFor ? { reasoning } : {}),
+    }));
   }
 
-  appendTurn(conversationId, { provider, model, userText, assistantText }) {
+  appendTurn(conversationId, { provider, model, userText, assistantText, reasoning = '', reasoningFor = '' }) {
     const id = String(conversationId || '').trim();
     if (!id) return;
     let entry = this._map.get(id);
@@ -450,15 +509,17 @@ export class ExternalConversationStore {
       entry.totalChars += cleanUser.length;
     }
     if (cleanAssistant) {
-      entry.messages.push({ role: 'assistant', text: cleanAssistant });
-      entry.totalChars += cleanAssistant.length;
+      // 只在有界内存中保留工具协议所需内容，普通历史读取不包含它。
+      const keep = reasoningFor && reasoning && reasoning.length <= MAX_EXTERNAL_CONV_CHARS;
+      entry.messages.push({ role: 'assistant', text: cleanAssistant, ...(keep ? { reasoning, reasoningFor } : {}) });
+      entry.totalChars += cleanAssistant.length + (keep ? reasoning.length : 0);
     }
     while (
       entry.messages.length > MAX_EXTERNAL_MESSAGES_PER_CONV
       || (entry.messages.length > 2 && entry.totalChars > MAX_EXTERNAL_CONV_CHARS)
     ) {
       const removed = entry.messages.shift();
-      entry.totalChars = Math.max(0, entry.totalChars - (removed?.text?.length || 0));
+      entry.totalChars = Math.max(0, entry.totalChars - (removed?.text?.length || 0) - (removed?.reasoning?.length || 0));
     }
     entry.provider = provider;
     entry.model = model;
@@ -859,6 +920,9 @@ async function runOpenAiCompatRequest({
   onIntermediateStep,
 }) {
   const endpoint = buildOpenAiChatUrl(extCfg.openaiBaseUrl);
+  const reasoning = resolveExternalReasoning(extCfg, model);
+  const keepReasoning = reasoning.name === 'DeepSeek' && reasoning.protocol === 'deepseek' && reasoning.effort !== 'off';
+  const nativeOpenAI = reasoning.name === 'OpenAI' && reasoning.protocol === 'openai';
   const apiKey = String(extCfg.openaiApiKey || '').trim();
   const headers = {
     'content-type': 'application/json',
@@ -875,7 +939,10 @@ async function runOpenAiCompatRequest({
   }
   for (const h of historyMessages) {
     if (h?.text) {
-      messages.push({ role: h.role === 'assistant' ? 'assistant' : 'user', content: h.text });
+      messages.push({
+        role: h.role === 'assistant' ? 'assistant' : 'user', content: h.text,
+        ...(keepReasoning && h.role === 'assistant' ? { reasoning_content: h.reasoning || '' } : {}),
+      });
     }
   }
   if (images.length > 0) {
@@ -909,7 +976,9 @@ async function runOpenAiCompatRequest({
   const buildBody = (useStreamOpts, useTools, forceNoToolCall) => {
     const payload = {
       model,
-      messages,
+      messages: keepReasoning && !useTools
+        ? messages.map(({ reasoning_content, ...message }) => message)
+        : messages,
       stream: true,
       ...(useStreamOpts ? { stream_options: { include_usage: true } } : {}),
       ...(useTools ? {
@@ -917,11 +986,12 @@ async function runOpenAiCompatRequest({
         ...(forceNoToolCall ? { tool_choice: 'none' } : {}),
       } : {}),
     };
-    if (extCfg.temperature !== null && Number.isFinite(Number(extCfg.temperature))) {
+    applyReasoning(payload, reasoning);
+    if (!keepReasoning && !nativeOpenAI && extCfg.temperature !== null && Number.isFinite(Number(extCfg.temperature))) {
       payload.temperature = Number(extCfg.temperature);
     }
     if (Number(extCfg.maxTokens) > 0) {
-      payload.max_tokens = Number(extCfg.maxTokens);
+      payload[nativeOpenAI ? 'max_completion_tokens' : 'max_tokens'] = Number(extCfg.maxTokens);
     }
     return payload;
   };
@@ -977,6 +1047,7 @@ async function runOpenAiCompatRequest({
 
     const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
     let roundText = '';
+    let roundReasoning = '';
     let rawUsage = null;
     let roundToolCalls = [];
 
@@ -990,6 +1061,7 @@ async function runOpenAiCompatRequest({
       const choice = data?.choices?.[0];
       const reasoning = choice?.message?.reasoning_content ?? choice?.message?.reasoning ?? '';
       if (typeof reasoning === 'string' && reasoning) {
+        if (keepReasoning) roundReasoning = reasoning;
         onThinking?.(reasoning);
       }
       if (Array.isArray(choice?.message?.tool_calls) && choice.message.tool_calls.length > 0) {
@@ -1025,6 +1097,7 @@ async function runOpenAiCompatRequest({
         if (!delta || typeof delta !== 'object') return;
         const rDelta = delta.reasoning_content ?? delta.reasoning ?? '';
         if (typeof rDelta === 'string' && rDelta) {
+          if (keepReasoning) roundReasoning += rDelta;
           onThinking?.(rDelta);
         }
         if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
@@ -1064,6 +1137,7 @@ async function runOpenAiCompatRequest({
     if (!withTools || roundToolCalls.length === 0 || round >= safeMaxRounds) {
       return {
         response: roundText || lastNonEmptyText,
+        reasoning: roundReasoning,
         model: actualModel,
         usage: cumUsage,
         lastRoundUsage: stepUsage,
@@ -1083,6 +1157,7 @@ async function runOpenAiCompatRequest({
     messages.push({
       role: 'assistant',
       content: roundText || '',
+      ...(keepReasoning ? { reasoning_content: roundReasoning } : {}),
       tool_calls: roundToolCalls.map((tc) => ({
         id: tc.callId,
         type: 'function',
@@ -1704,7 +1779,9 @@ export async function executeExternalChatTurn({
   }
   const hasFunctionTools = activeTools.length > 0 && typeof activeExecutor === 'function';
 
-  const historyMessages = conversationStore ? conversationStore.getMessages(activeConvId) : [];
+  const reasoning = effProvider === 'openai-compat' && resolveExternalReasoning(normCfg, resolvedModel);
+  const reasoningModel = reasoning?.name === 'DeepSeek' && reasoning.protocol === 'deepseek' && reasoning.effort !== 'off' ? resolvedModel : '';
+  const historyMessages = conversationStore ? conversationStore.getMessages(activeConvId, { reasoningModel }) : [];
   const useStaticSystemPrefix = isV2EnvelopeTurn;
   const systemInstruction = buildExternalSystemInstruction({
     promptText,
@@ -1716,7 +1793,7 @@ export async function executeExternalChatTurn({
   const effectiveUserPrompt = useStaticSystemPrefix
     ? `${promptText}${buildExternalTurnDynamicAnchor(promptText)}`
     : promptText;
-  const images = normCfg.visionEnabled
+  const images = normCfg.visionEnabled && (!reasoning || reasoning.vision)
     ? extractPreCachedImagesFromPrompt(promptText, { stateDir, workspaceDir })
     : [];
 
@@ -1800,15 +1877,16 @@ export async function executeExternalChatTurn({
             provider: effProvider,
             model: rawResult.model || resolvedModel,
             userText: promptText,
+            reasoning: rawResult.reasoning, reasoningFor: reasoningModel,
             assistantText: normalizedResponse,
           });
         }
         const hop2History = conversationStore && conversationStore.has(activeConvId)
-          ? conversationStore.getMessages(activeConvId)
+          ? conversationStore.getMessages(activeConvId, { reasoningModel })
           : [
               ...historyMessages,
               { role: 'user', text: promptText },
-              { role: 'assistant', text: normalizedResponse },
+              { role: 'assistant', text: normalizedResponse, reasoning: rawResult.reasoning },
             ];
         const hop2UserPrompt = useStaticSystemPrefix
           ? `${inlineLookup.continuationPrompt}${buildExternalTurnDynamicAnchor(inlineLookup.continuationPrompt)}`
@@ -1875,6 +1953,7 @@ export async function executeExternalChatTurn({
             provider: effProvider,
             model: hop2Raw.model || resolvedModel,
             userText: inlineLookup.continuationPrompt,
+            reasoning: hop2Raw.reasoning, reasoningFor: reasoningModel,
             assistantText: normalizedResponse,
           });
         }
@@ -1887,6 +1966,7 @@ export async function executeExternalChatTurn({
       provider: effProvider,
       model: finalRawResult.model || resolvedModel,
       userText: promptText,
+      reasoning: finalRawResult.reasoning, reasoningFor: reasoningModel,
       assistantText: normalizedResponse,
     });
   }
@@ -1938,6 +2018,7 @@ export async function probeExternalChatModels(extCfg, provider = 'openai-compat'
         id: configuredModel,
         name: hitCurated?.name || `${configuredModel} (当前配置)`,
         group: groupLabel,
+        ...(hitCurated?.reported ? { reported: hitCurated.reported } : {}),
       });
     }
     for (const item of list) {
@@ -1948,6 +2029,7 @@ export async function probeExternalChatModels(extCfg, provider = 'openai-compat'
         id,
         name: String(item?.name || id).trim(),
         group: String(item?.group || groupLabel),
+        ...(item?.reported ? { reported: item.reported } : {}),
       });
     }
     return out;
@@ -1995,6 +2077,7 @@ export async function probeExternalChatModels(extCfg, provider = 'openai-compat'
       }
     } else {
       const url = buildOpenAiModelsUrl(cfg.openaiBaseUrl);
+      const isRouter = new URL(url).origin === 'https://openrouter.ai';
       const headers = { accept: 'application/json' };
       if (cfg.openaiApiKey) headers.authorization = `Bearer ${cfg.openaiApiKey}`;
       const res = await fetchImpl(url, {
@@ -2012,12 +2095,13 @@ export async function probeExternalChatModels(extCfg, provider = 'openai-compat'
         probed.push({
           id,
           name: String((typeof m === 'object' && m?.display_name) || id).trim(),
+          ...(isRouter ? { reported: routerLevels(m?.reasoning) } : {}),
           group: groupLabel,
         });
       }
       if (probed.length > 0) {
         return {
-          models: ensureConfiguredFirst(probed.slice(0, 80)),
+          models: ensureConfiguredFirst(isRouter ? probed.slice(0, 1000) : probed.slice(0, 80)),
           source: 'openai-compat',
           probed: true,
         };
@@ -2037,7 +2121,9 @@ export async function probeExternalChatModels(extCfg, provider = 'openai-compat'
  */
 export async function testExternalChatConnectivity(extCfg, provider = 'openai-compat', { fetchImpl = fetch, timeoutMs = 15_000 } = {}) {
   const startedAt = Date.now();
-  const cfg = normalizeExternalApiConfig({ ...extCfg, maxTokens: 32 });
+  const cfg = normalizeExternalApiConfig(extCfg);
+  const options = provider === 'openai-compat' && resolveExternalReasoning(cfg);
+  cfg.maxTokens = options?.choices?.length && options.effort !== 'off' ? 512 : 64;
   const effProvider = provider === 'gemini-api' ? 'gemini-api' : 'openai-compat';
   if (!isExternalProviderConfigured(cfg, effProvider)) {
     return {
@@ -2066,6 +2152,7 @@ export async function testExternalChatConnectivity(extCfg, provider = 'openai-co
       signal: null,
       fetchImpl,
     });
+    if (options && !res.response?.trim()) throw new Error('服务已连接，但未返回正文，请降低思考强度后重试');
     return {
       ok: true,
       provider: effProvider,

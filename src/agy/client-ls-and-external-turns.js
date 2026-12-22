@@ -12,6 +12,7 @@ import {
 } from '../client-ls-runner.js';
 import {
   executeExternalChatTurn,
+  resolveExternalReasoning,
   resolveExternalTurnModel,
 } from '../external-chat-backend.js';
 import {
@@ -498,7 +499,8 @@ export async function executeExternalApiTurnMethod(session, job, provider = 'ope
     const turnId = reuseTurn ? reuseTurn.turnId : `t-${sessionId}-${turnNumber}-${Date.now().toString(36)}`;
     const requestedModel = session.model || this.defaultModel;
     const turnModel = resolveExternalTurnModel(effProvider, this.externalApi, requestedModel, { isQuotaFallback });
-    const turnEffort = session.effort ?? this.defaultEffort;
+    const reasoning = effProvider === 'openai-compat' && resolveExternalReasoning(this.externalApi, turnModel);
+    const turnEffort = reasoning ? (reasoning.effort === 'off' ? 'none' : reasoning.effort) : (session.effort ?? this.defaultEffort);
 
     if (
       session.conversationId

@@ -25,6 +25,7 @@ import {
   testExternalChatConnectivity,
 } from '../src/external-chat-backend.js';
 import { buildDefaultExternalChatToolset } from '../src/external-chat-tools.js';
+import { createConsoleAdminTransportsAndRolesRoutes } from '../src/routes/console-admin-transports-and-roles.js';
 import { AgyApiClient, AGY_BACKEND_MODES } from '../src/agy-client.js';
 import { fetchClientLsQuotaSummary } from '../src/client-ls-runner.js';
 import { validateSafeAgyBinaryPath } from '../src/agy/prompt-budget-and-preview.js';
@@ -219,6 +220,150 @@ try {
       }),
       '<cat-silent seq="42"/>',
     );
+  });
+
+  await test('DeepSeek: independent fallback effort, draft model list and provider isolation', async () => {
+    const cfg = { openaiBaseUrl: 'https://api.deepseek.com/v1', openaiModel: 'deepseek-flash', openaiApiKey: crypto.randomUUID() };
+    assert.equal(normalizeExternalApiConfig(cfg).deepseekEffort, 'default');
+    assert.equal(normalizeExternalApiConfig({ deepseekEffort: 'bogus' }).deepseekEffort, 'default');
+    assert.equal(normalizeExternalApiConfig({}, { deepseekEffort: 'max' }).deepseekEffort, 'max');
+    const calls = [];
+    const handler = createConsoleAdminTransportsAndRolesRoutes({
+      api: { getExternalApiConfig: () => cfg },
+      fetchImpl: async (url, init) => {
+        calls.push([init.method, new URL(url).pathname]);
+        return makeJsonResponse({ data: [{ id: 'deepseek-v4-pro' }] });
+      },
+    });
+    let result;
+    await handler({ method: 'POST', headers: {} }, null, { pathname: '/api/agy/external-test' }, {
+      readBody: async () => ({ modelsOnly: true, externalApi: { openaiModel: 'deepseek-chat' } }),
+      sendJson: (data) => { result = data; },
+    });
+    assert.deepEqual(calls, [['GET', '/v1/models']]);
+    assert.ok(result.ok && result.models.some((item) => item.id === 'deepseek-v4-pro'));
+    assert.ok(!JSON.stringify(result).includes(cfg.openaiApiKey));
+    const bodies = [];
+    const fetchImpl = async (_url, init) => {
+      bodies.push(JSON.parse(init.body));
+      return makeJsonResponse({ choices: [{ message: { content: 'OK' } }] });
+    };
+    for (const deepseekEffort of ['default', 'off', 'low', 'high', 'max']) {
+      const extCfg = { ...cfg, deepseekEffort };
+      assert.equal(maskExternalApiConfig(extCfg).deepseekEffort, deepseekEffort);
+      await executeExternalChatTurn({ extCfg, promptText: 'ping', requestedModel: 'gemini-helium-low', isQuotaFallback: true, fetchImpl });
+      assert.ok((await testExternalChatConnectivity(extCfg, 'openai-compat', { fetchImpl })).ok);
+      for (const body of bodies.splice(0)) {
+        assert.equal(body.model, 'deepseek-flash');
+        assert.equal(body.thinking?.type, deepseekEffort === 'default' ? undefined : deepseekEffort === 'off' ? 'disabled' : 'enabled');
+        assert.equal(body.reasoning_effort, ['default', 'off'].includes(deepseekEffort) ? undefined : deepseekEffort);
+      }
+    }
+    for (const patch of [{ openaiModel: 'custom' }, { openaiBaseUrl: 'https://api.deepseek.com.example.org/v1' }]) {
+      await executeExternalChatTurn({ extCfg: { ...cfg, deepseekEffort: 'max', ...patch }, promptText: 'ping', fetchImpl });
+      const body = bodies.pop();
+      assert.ok(!('thinking' in body || 'reasoning_effort' in body));
+    }
+    fs.mkdirSync(path.join(tmpDir, 'media-cache'), { recursive: true });
+    const name = 'img_0123456789ab.png';
+    fs.writeFileSync(path.join(tmpDir, 'media-cache', name), Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'));
+    for (const openaiModel of ['deepseek-v4-pro', 'deepseek-flash', 'custom']) {
+      await executeExternalChatTurn({ extCfg: { ...cfg, openaiModel }, promptText: name, stateDir: tmpDir, fetchImpl });
+      assert.equal(Array.isArray(bodies.pop().messages.at(-1).content), openaiModel === 'deepseek-flash');
+    }
+  });
+
+  await test('Compatible providers: request and connectivity use the same model-specific reasoning parameters', async () => {
+    const cases = [
+      ['api.openai.com', 'gpt-5.2', 'xhigh', { reasoning_effort: 'xhigh' }],
+      ['api.openai.com', 'gpt-4o-mini', 'high', {}],
+      ['api.openai.com', 'o3-mini', 'off', {}],
+      ['dashscope.aliyuncs.com', 'qwen-plus', 'on', { enable_thinking: true, thinking_budget: 1024 }],
+      ['dashscope.aliyuncs.com', 'qwen3.5-plus', 'off', { enable_thinking: false }],
+      ['open.bigmodel.cn', 'glm-4.7-flash', 'off', { thinking: { type: 'disabled' } }],
+      ['open.bigmodel.cn', 'glm-5.3', 'off', {}],
+      ['open.bigmodel.cn', 'glm-5.4', 'low', { thinking: { type: 'enabled' }, reasoning_effort: 'low' }],
+      ['api.siliconflow.cn', 'Pro/deepseek-ai/DeepSeek-V3.2', 'on', { enable_thinking: true, thinking_budget: 1024 }],
+      ['api.siliconflow.cn', 'deepseek-ai/DeepSeek-V4-Flash', 'max', { enable_thinking: true, reasoning_effort: 'max' }],
+      ['qianfan.baidubce.com', 'ernie-5.1', 'on', { enable_thinking: true, thinking_budget: 1024 }],
+      ['openrouter.ai', 'openai/gpt-5.2', 'medium', { reasoning: { effort: 'medium' } }],
+      ['localhost:11434', 'gpt-oss:20b', 'high', { reasoning_effort: 'high' }],
+      ['localhost:11434', 'qwen3:8b', 'off', { reasoning_effort: 'none' }],
+      ['proxy.example.org', 'deepseek-flash', 'low', {}],
+      ['proxy.example.org', 'custom', 'low', { reasoning_effort: 'low' }, 'openai'],
+      ['proxy.example.org', 'custom', 'off', { thinking: { type: 'disabled' } }, 'toggle'],
+      ['proxy.example.org', 'custom', 'off', { reasoning: { effort: 'none' } }, 'router'],
+      ['api.deepseek.com', 'deepseek-flash', 'high', {}, 'disabled'],
+    ];
+    for (const [host, openaiModel, effort, expected, format = 'auto'] of cases) {
+      const extCfg = normalizeExternalApiConfig({
+        openaiBaseUrl: `https://${host}/v1`, openaiApiKey: crypto.randomUUID(), openaiModel,
+        openaiReasoning: { effort, format, budget: 1024 }, maxTokens: 2048, temperature: 0.5,
+      });
+      assert.deepEqual(normalizeExternalApiConfig(extCfg), extCfg);
+      const requests = [];
+      const fetchImpl = async (_url, init) => {
+        requests.push(JSON.parse(init.body));
+        return makeJsonResponse({ choices: [{ message: { content: 'OK' } }] });
+      };
+      const turn = { extCfg, promptText: 'ping', fetchImpl, enableBuiltinTools: false };
+      await executeExternalChatTurn({ ...turn, requestedModel: 'gemini-helium-low', isQuotaFallback: true });
+      await executeExternalChatTurn(turn);
+      assert.ok((await testExternalChatConnectivity(extCfg, 'openai-compat', { fetchImpl })).ok);
+      assert.equal(requests.length, 3);
+      for (const body of requests) {
+        const keys = ['reasoning_effort', 'thinking', 'enable_thinking', 'thinking_budget', 'reasoning'];
+        assert.deepEqual(Object.fromEntries(Object.entries(body).filter(([k]) => keys.includes(k))), expected, `${host} ${openaiModel} ${effort}`);
+        if (host === 'api.openai.com' && openaiModel === 'gpt-5.2') {
+          assert.ok(body.max_completion_tokens > 0 && !('max_tokens' in body) && !('temperature' in body));
+        }
+      }
+    }
+  });
+
+  await test('Reasoning settings: legacy migration, target isolation, budgets and OpenRouter capabilities', async () => {
+    const legacy = normalizeExternalApiConfig({ openaiBaseUrl: 'https://api.deepseek.com/v1', openaiModel: 'deepseek-flash', deepseekEffort: 'low' });
+    assert.equal(maskExternalApiConfig(legacy).openaiReasoning.effort, 'low');
+    const custom = normalizeExternalApiConfig({ openaiBaseUrl: 'https://example.org', openaiReasoning: { format: 'openai', effort: 'high' } }, legacy);
+    assert.equal(normalizeExternalApiConfig({}, custom).openaiReasoning.effort, 'high');
+    assert.equal(normalizeExternalApiConfig({ openaiModel: 'different' }, custom).openaiReasoning.format, 'auto');
+    assert.equal(normalizeExternalApiConfig({ openaiBaseUrl: 'https://other.example.org' }, custom).openaiReasoning.effort, 'default');
+    for (const budget of [-1, 0, 127, 512.1, 32769]) {
+      const cfg = normalizeExternalApiConfig({ openaiBaseUrl: 'https://api.siliconflow.cn/v1', openaiModel: 'Qwen/Qwen3-32B', openaiReasoning: { effort: 'on', budget } });
+      assert.equal(cfg.openaiReasoning.budget, null);
+    }
+    const cfg = { openaiBaseUrl: 'https://openrouter.ai/api/v1', openaiModel: 'example/model', openaiApiKey: crypto.randomUUID() };
+    const list = await probeExternalChatModels(cfg, 'openai-compat', { fetchImpl: async () => makeJsonResponse({ data: [
+      { id: cfg.openaiModel, reasoning: { mandatory: true, supported_efforts: ['none', 'high', 'low', 'invalid'] } },
+      { id: 'example/plain' },
+    ] }) });
+    assert.deepEqual(list.models[0].reported, ['low', 'high']);
+    assert.deepEqual(list.models[1].reported, []);
+    assert.equal(normalizeExternalApiConfig({ ...cfg, openaiReasoning: { effort: 'off', reported: list.models[0].reported } }).openaiReasoning.effort, 'default');
+  });
+
+  await test('DeepSeek: tool rounds and follow-up messages keep reasoning out of plain chat', async () => {
+    const extCfg = { openaiBaseUrl: 'https://api.deepseek.com', openaiModel: 'deepseek-v4-pro', openaiApiKey: crypto.randomUUID(), deepseekEffort: 'high' };
+    const store = new ExternalConversationStore();
+    const bodies = [];
+    const fetchImpl = async (_url, init) => {
+      bodies.push(JSON.parse(init.body));
+      if (bodies.length === 1) {
+        const call = { index: 0, id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{}' } };
+        return makeSseResponse([{ reasoning_content: 'part1' }, { reasoning_content: 'part2', tool_calls: [call] }]
+          .map((delta) => `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`));
+      }
+      return makeJsonResponse({ choices: [{ message: { content: 'OK', reasoning_content: 'part3' } }] });
+    };
+    const opts = { extCfg, fetchImpl, conversationStore: store, promptText: 'ping', tools: [{ name: 'lookup' }], executeToolCall: async () => 'OK' };
+    const first = await executeExternalChatTurn(opts);
+    assert.equal(first.response, 'OK');
+    assert.equal(bodies[1].messages.find((m) => m.tool_calls).reasoning_content, 'part1part2');
+    assert.ok(!JSON.stringify(store.getMessages(first.conversationId)).includes('part3'));
+    await executeExternalChatTurn({ ...opts, conversationId: first.conversationId });
+    assert.equal(bodies[2].messages.find((m) => m.role === 'assistant').reasoning_content, 'part3');
+    await executeExternalChatTurn({ ...opts, conversationId: first.conversationId, tools: [] });
+    assert.ok(!JSON.stringify(bodies[3]).includes('reasoning_content'));
   });
 
   await test('OpenAI-compatible SSE streaming, HTTP 400 stream_options fallback, /models probe & connectivity test', async () => {
