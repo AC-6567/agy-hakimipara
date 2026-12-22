@@ -39,11 +39,89 @@ function cleanCardField(val, maxLen = 160) {
 function sanitizeCardHttpUrl(rawUrl) {
   let u = String(rawUrl ?? '').trim();
   if (!u) return '';
-  u = unescapeCqAndHtml(u).replace(/[\s\u0000-\u001f]+/g, '');
+  u = unescapeCqAndHtml(u)
+    .replace(/\\+\//g, '/')
+    .replace(/\\u00(2f|26|3f|3d|3a)/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/[\s\u0000-\u001f]+/g, '');
   if (u.startsWith('//')) u = `https:${u}`;
   if (!/^https?:\/\/[A-Za-z0-9.-]+(?::\d+)?(?:[/?#][^\s"'<>]*)?$/i.test(u)) return '';
   // 提取 QQ 中转链接里的真实目标 URL（如 qq.com 跳转参数，若本身已是正常链接则直接保留）
   return u.slice(0, 360);
+}
+
+function extractBiliCanonicalUrl(rawValue) {
+  if (!rawValue) return '';
+  let text = String(rawValue).slice(0, 65536);
+  for (let i = 0; i < 3; i += 1) {
+    text = unescapeCqAndHtml(text)
+      .replace(/\\+\//g, '/')
+      .replace(/\\u00(2f|26|3f|3d|3a)/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    if (!/%[0-9a-f]{2}/i.test(text)) break;
+    try {
+      text = decodeURIComponent(text);
+    } catch {
+      text = text.replace(/%(2f|3a|3f|26|3d)/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    }
+  }
+  const pageMatch = text.match(/[?&]p=(\d{1,4})\b/i);
+  const pageNum = pageMatch ? Number(pageMatch[1]) : 0;
+  const part = pageNum > 1 ? `?p=${pageNum}` : '';
+  const httpsPrefix = ['https:', ''].join('//');
+  const idMatch = text.match(/(?:^|[^0-9A-Za-z])(BV[0-9A-Za-z]{10}|av\d{1,16})(?![0-9A-Za-z])/i);
+  if (idMatch) {
+    const rawId = idMatch[1];
+    const normId = rawId.slice(0, 2).toLowerCase() === 'bv'
+      ? `BV${rawId.slice(2)}`
+      : `av${rawId.slice(2)}`;
+    return `${httpsPrefix}www.bilibili.com/video/${normId}${part}`;
+  }
+  const shortMatch = text.match(/(?:^|[^0-9A-Za-z.@_-])(b23\.tv|bili2233\.cn)\/([0-9A-Za-z_-]{3,64})(?![0-9A-Za-z_-])/i);
+  if (shortMatch) {
+    return `${httpsPrefix}${shortMatch[1].toLowerCase()}/${shortMatch[2]}${part}`;
+  }
+  if (/(?:^|[/.])bilibili\.com\//i.test(text)) {
+    const aidMatch = text.match(/[?&]aid=(\d{1,16})\b/i);
+    if (aidMatch) return `${httpsPrefix}www.bilibili.com/video/av${aidMatch[1]}${part}`;
+  }
+  return '';
+}
+
+function extractBiliUrlFromCardObject(root) {
+  const queue = [root];
+  const preferred = [];
+  const fallback = [];
+  for (let i = 0; i < queue.length && i < 128; i += 1) {
+    const cur = queue[i];
+    if (typeof cur === 'string') {
+      const s = cur.slice(0, 65536).trim();
+      if (/^[{[]/.test(s)) {
+        try {
+          queue.push(JSON.parse(s));
+          continue;
+        } catch {}
+      }
+      fallback.push(s);
+    } else if (cur && typeof cur === 'object') {
+      for (const [k, v] of Object.entries(cur).slice(0, 80)) {
+        if (
+          typeof v === 'string'
+          && /^(?:jump_?url|qqdocurl|url|web_?url|sourceUrl|share_?url|targetUrl|docurl|pagepath|bvid)$/i.test(k)
+        ) {
+          preferred.push(v);
+        } else if (queue.length < 128) {
+          queue.push(v);
+        }
+      }
+    }
+  }
+  let firstShort = '';
+  for (const val of [...preferred, ...fallback]) {
+    const biliUrl = extractBiliCanonicalUrl(val);
+    if (!biliUrl) continue;
+    if (/bilibili\.com\/video\//i.test(biliUrl)) return biliUrl;
+    if (!firstShort) firstShort = biliUrl;
+  }
+  return firstShort;
 }
 
 function sanitizeSafeResId(value) {
@@ -118,7 +196,7 @@ export function parseQqJsonCard(segData) {
   let url = '';
   let audioUrl = '';
 
-  for (const key of ['detail_1', 'news', 'music', 'video', 'detail', ' trimmed']) {
+  for (const key of ['detail_1', 'news', 'music', 'video', 'detail', 'trimmed']) {
     const sub = meta[key];
     if (!sub || typeof sub !== 'object') continue;
     if (key === 'detail_1') {
@@ -130,7 +208,7 @@ export function parseQqJsonCard(segData) {
       desc = desc || cleanCardField(sub.desc || sub.summary || sub.singer || '', 150);
     }
     if (!url) {
-      for (const uKey of ['qqdocurl', 'jumpUrl', 'url', 'targetUrl', 'docurl']) {
+      for (const uKey of ['qqdocurl', 'jumpUrl', 'jump_url', 'url', 'targetUrl', 'docurl', 'web_url', 'share_url']) {
         const cleanU = sanitizeCardHttpUrl(sub[uKey]);
         if (cleanU) {
           url = cleanU;
@@ -147,6 +225,17 @@ export function parseQqJsonCard(segData) {
         }
       }
     }
+  }
+  const biliCardUrl = extractBiliUrlFromCardObject(obj);
+  if (
+    biliCardUrl
+    && (
+      !url
+      || !/bilibili\.com\/video\/|b23\.tv\/|bili2233\.cn\//i.test(url)
+      || (/bilibili\.com\/video\//i.test(biliCardUrl) && !/bilibili\.com\/video\//i.test(url))
+    )
+  ) {
+    url = biliCardUrl;
   }
   if (!url && audioUrl) url = audioUrl;
 
@@ -248,6 +337,10 @@ export function parseQqXmlCard(segData) {
   const source = srcTagMatch ? cleanCardField(extractXmlAttr(srcTagMatch[1], 'name'), 50) : '';
   const dataTagMatch = /<data\b([^>]*)>/i.exec(xml);
   let url = sanitizeCardHttpUrl(extractXmlAttr(msgAttrs, 'url'));
+  if (!url) {
+    const biliXmlUrl = extractBiliCanonicalUrl(xml);
+    if (biliXmlUrl) url = biliXmlUrl;
+  }
   const audioUrl = sanitizeCardHttpUrl(
     (dataTagMatch ? extractXmlAttr(dataTagMatch[1], 'url') : '')
     || extractXmlAttr(msgAttrs, 'audio'),

@@ -988,6 +988,7 @@ function fillIdiomAnalyzerConfigForm(cfg = {}, dictCount = 0, dictMeta = null) {
     setChk('v2IdiomSlashLlm', cfg.ownerSlashUseLlm !== false);
     setChk('v2IdiomOnline', cfg.enableOnlineLookup !== false);
     setChk('v2IdiomDerivation', cfg.showDerivation !== false);
+    setChk('v2IdiomPackForward', Boolean(cfg.packAsForward));
     setVal('v2IdiomKeywords', Array.isArray(cfg.triggerKeywords) ? cfg.triggerKeywords.join(', ') : '查成语, 成语解析, 这个成语是什么意思');
     setVal('v2IdiomWhitelist', Array.isArray(cfg.llmWhitelist) ? cfg.llmWhitelist.join(', ') : '');
     setVal('v2IdiomAllowGroups', Array.isArray(cfg.allowGroups) ? cfg.allowGroups.join(', ') : '');
@@ -1074,6 +1075,7 @@ async function saveIdiomAnalyzerConfigFromUi({ silentToast = false } = {}) {
       ownerSlashUseLlm: Boolean(document.getElementById('v2IdiomSlashLlm')?.checked),
       enableOnlineLookup: Boolean(document.getElementById('v2IdiomOnline')?.checked),
       showDerivation: Boolean(document.getElementById('v2IdiomDerivation')?.checked),
+      packAsForward: Boolean(document.getElementById('v2IdiomPackForward')?.checked),
       triggerKeywords: document.getElementById('v2IdiomKeywords')?.value || '',
       llmWhitelist: document.getElementById('v2IdiomWhitelist')?.value || '',
       allowGroups: document.getElementById('v2IdiomAllowGroups')?.value || '',
@@ -1104,7 +1106,7 @@ document.getElementById('v2IdiomSaveBtn')?.addEventListener('click', function ()
   void saveIdiomAnalyzerConfigFromUi({ silentToast: false });
 });
 for (const id of [
-  'v2IdiomEnabled', 'v2IdiomOwnerLlm', 'v2IdiomSlashLlm', 'v2IdiomOnline', 'v2IdiomDerivation',
+  'v2IdiomEnabled', 'v2IdiomOwnerLlm', 'v2IdiomSlashLlm', 'v2IdiomOnline', 'v2IdiomDerivation', 'v2IdiomPackForward',
   'v2IdiomKeywords', 'v2IdiomWhitelist', 'v2IdiomAllowGroups', 'v2IdiomStyle', 'v2IdiomPrefix',
 ]) {
   document.getElementById(id)?.addEventListener('change', (ev) => {
@@ -1180,7 +1182,7 @@ document.getElementById('v2IdiomDictFileInput')?.addEventListener('change', asyn
     }
     let compactData = parsed;
     if (Array.isArray(parsed)) {
-      const compactMap = {};
+      const compactMap = Object.create(null);
       for (const item of parsed) {
         if (!item || typeof item !== 'object') continue;
         const w = String(item.word ?? item.idiom ?? item.term ?? item.name ?? '').trim();
@@ -1452,6 +1454,11 @@ function fillTabletopConfigForm(cfg = {}) {
     const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
     setChk('v2TabletopEnabled', enabled);
     setChk('v2TabletopAiHost', cfg.aiHost !== false);
+    setChk('v2TabletopAllowPrefixless', cfg.allowPrefixlessTrigger === true);
+    const games = cfg.enabledGames && typeof cfg.enabledGames === 'object' ? cfg.enabledGames : {};
+    setChk('v2TabletopGameSoup', games.turtle_soup !== false);
+    setChk('v2TabletopGameUndercover', games.undercover !== false);
+    setChk('v2TabletopGameBomb', games.number_bomb !== false);
     const idleEl = document.getElementById('v2TabletopIdleMin');
     if (idleEl) idleEl.value = String(cfg.idleTimeoutMinutes ?? 15);
     const groupsEl = document.getElementById('v2TabletopAllowGroups');
@@ -1584,6 +1591,12 @@ async function saveTabletopConfigFromUi({ silentToast = false } = {}) {
     const payload = {
       enabled: Boolean(document.getElementById('v2TabletopEnabled')?.checked),
       aiHost: Boolean(document.getElementById('v2TabletopAiHost')?.checked),
+      allowPrefixlessTrigger: Boolean(document.getElementById('v2TabletopAllowPrefixless')?.checked),
+      enabledGames: {
+        turtle_soup: document.getElementById('v2TabletopGameSoup')?.checked !== false,
+        undercover: document.getElementById('v2TabletopGameUndercover')?.checked !== false,
+        number_bomb: document.getElementById('v2TabletopGameBomb')?.checked !== false,
+      },
       idleTimeoutMinutes: Number(document.getElementById('v2TabletopIdleMin')?.value) || 15,
       allowGroups: document.getElementById('v2TabletopAllowGroups')?.value || '',
     };
@@ -1611,7 +1624,16 @@ document.getElementById('v2TabletopSaveBtn')?.addEventListener('click', function
   if (__tabletopAutoSaveTimer) { clearTimeout(__tabletopAutoSaveTimer); __tabletopAutoSaveTimer = null; }
   void saveTabletopConfigFromUi({ silentToast: false });
 });
-for (const id of ['v2TabletopEnabled', 'v2TabletopAiHost', 'v2TabletopIdleMin', 'v2TabletopAllowGroups']) {
+for (const id of [
+  'v2TabletopEnabled',
+  'v2TabletopAiHost',
+  'v2TabletopAllowPrefixless',
+  'v2TabletopGameSoup',
+  'v2TabletopGameUndercover',
+  'v2TabletopGameBomb',
+  'v2TabletopIdleMin',
+  'v2TabletopAllowGroups',
+]) {
   document.getElementById(id)?.addEventListener('change', (ev) => {
     if (ev) ev.__v2AutoSaveHandled = true;
     if (typeof window !== 'undefined' && (window.__tabletopHydratingForm || window.__v2HydratingForm)) return;

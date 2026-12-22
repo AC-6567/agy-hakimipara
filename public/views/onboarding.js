@@ -1957,19 +1957,46 @@ document.getElementById('v2CustomPresetsList')?.addEventListener('click', (ev) =
   }
 });
 
-async function renderV2WakeMonitor() {
+let __v2WakeLastStatesResp = null;
+let __v2WakeCurrentPage = 1;
+const __v2WakeExpandedKeys = new Set();
+
+function ensureV2WakeToolbarBound() {
+  const panel = document.getElementById('v2WakeMonitorPanel');
+  if (!panel || panel.__v2WakeToolbarBound) return;
+  panel.__v2WakeToolbarBound = true;
+  document.getElementById('v2WakeSearchInput')?.addEventListener('input', () => { __v2WakeCurrentPage = 1; void renderV2WakeMonitor({ useCache: true }); });
+  for (const id of ['v2WakeScopeSelect', 'v2WakeSortSelect', 'v2WakePageSize']) {
+    document.getElementById(id)?.addEventListener('change', () => { __v2WakeCurrentPage = 1; void renderV2WakeMonitor({ useCache: true }); });
+  }
+  document.getElementById('v2WakeFoldAllBtn')?.addEventListener('click', () => {
+    const listEl = document.getElementById('v2WakeMonitorList');
+    const keys = [...(listEl?.querySelectorAll('[data-wake-card-key]') || [])].map((el) => el.dataset.wakeCardKey).filter(Boolean);
+    if (!keys.length) return;
+    const allOpen = keys.every((k) => __v2WakeExpandedKeys.has(k));
+    for (const k of keys) { if (allOpen) __v2WakeExpandedKeys.delete(k); else __v2WakeExpandedKeys.add(k); }
+    void renderV2WakeMonitor({ useCache: true });
+  });
+}
+
+async function renderV2WakeMonitor({ useCache = false } = {}) {
   const listEl = document.getElementById('v2WakeMonitorList');
   const sumEl = document.getElementById('v2WakeMonitorSummary');
+  const pagerEl = document.getElementById('v2WakePager');
+  const foldAllBtn = document.getElementById('v2WakeFoldAllBtn');
   if (!listEl) return;
+  ensureV2WakeToolbarBound();
   try {
     if (!window.__msCatalogLoaded && typeof refreshDshModel === 'function') {
       try { await refreshDshModel(false, { keepMsg: true }); } catch {}
     }
-    const r = await api('/api/socialV2/states');
+    const r = (useCache && __v2WakeLastStatesResp?.ok) ? __v2WakeLastStatesResp : await api('/api/socialV2/states');
     if (!r || !r.ok) {
       listEl.innerHTML = `<div class="meta err">读取失败：${esc(r?.error || '未知错误')}</div>`;
+      if (pagerEl) pagerEl.hidden = true;
       return;
     }
+    __v2WakeLastStatesResp = r;
     if (r.globalModel && typeof msGlobalModelState === 'object') {
       if (r.globalModel.model) msGlobalModelState.model = String(r.globalModel.model);
       if (r.globalModel.effort) msGlobalModelState.effort = String(r.globalModel.effort);
@@ -1981,18 +2008,32 @@ async function renderV2WakeMonitor() {
         selectModelStudioScope(msSelectedScopeKey, { animate: false });
       }
     }
-    const convs = Array.isArray(r.conversations) ? r.conversations : [];
+    const allConvs = Array.isArray(r.conversations) ? r.conversations : [];
     const lim = r.limits || {};
     const maxHour = Number(lim.maxWakePerHour) || 0;
     const recProb = Number(lim.recommendedProbability ?? 0.05);
+    const isGroupWakeKey = (k) => /^(?:(?:qq|wechat):)?group:/.test(String(k || ''));
+    const getName = (k) => (typeof getLiveSessionDisplayName === 'function' ? String(getLiveSessionDisplayName(k) || '') : '');
+    const scopeVal = document.getElementById('v2WakeScopeSelect')?.value || 'allowed_groups';
+    const sortVal = document.getElementById('v2WakeSortSelect')?.value || 'wakes_desc';
+    const pageSize = Math.max(5, Math.min(100, Number(document.getElementById('v2WakePageSize')?.value) || 10));
+    const searchQ = String(document.getElementById('v2WakeSearchInput')?.value || '').trim().toLowerCase();
+    const convs = allConvs.filter((c) => {
+      const isGrp = isGroupWakeKey(c.key);
+      const permitted = c.isAllowed !== false;
+      if (scopeVal === 'allowed_groups' && (!isGrp || !permitted)) return false;
+      if (scopeVal === 'allowed_all' && !permitted) return false;
+      return !searchQ || `${getName(c.key)} ${c.key}`.toLowerCase().includes(searchQ);
+    });
     if (sumEl) {
-      sumEl.textContent = `共 ${convs.length} 个会话 · 常规上限 ${maxHour ? `${maxHour} 次/小时` : '不限'}（直接 @ 保底 ${maxHour ? Math.max(maxHour * 3, 60) : '不限'} 次/小时）· ${lim.lockAgentWakeOverride !== false ? '🔒 档位已锁定' : '🔓 允许猫自调'}`;
+      const modeNote = r.accessMode === 'blacklist' ? '黑名单模式' : '白名单模式';
+      sumEl.textContent = `${modeNote} · 匹配 ${convs.length} / ${allConvs.length} 项 · 常规上限 ${maxHour ? `${maxHour} 次/时` : '不限'} · ${lim.lockAgentWakeOverride !== false ? '🔒 档位已锁定' : '🔓 允许猫自调'}`;
     }
     if (!convs.length) {
-      listEl.innerHTML = '<div class="meta">暂无群聊/私聊唤醒状态记录，群里发一条消息后即在此实时显示。</div>';
+      listEl.innerHTML = allConvs.length ? '<div class="meta">当前筛选条件下没有匹配的会话（可切换上方准入范围或清空搜索词）。</div>' : '<div class="meta">暂无群聊/私聊唤醒状态记录，群里发一条消息后即在此实时显示。</div>';
+      if (pagerEl) pagerEl.hidden = true;
       return;
     }
-    const isGroupWakeKey = (k) => /^(?:(?:qq|wechat):)?group:/.test(String(k || ''));
     const sessionOverrides = r.sessionWakeOverrides && typeof r.sessionWakeOverrides === 'object' ? r.sessionWakeOverrides : {};
     const presetBadgeMap = {
       at_only: '<span class="pill apple-badge-amber">🔕 仅 @ 唤醒</span>',
@@ -2010,17 +2051,41 @@ async function renderV2WakeMonitor() {
       { id: 'high', title: '高 · High' },
       { id: 'xhigh', title: '极高 · XHigh' },
     ];
-    // 群聊排前面，按本小时唤醒数倒序
     convs.sort((a, b) => {
       const ag = isGroupWakeKey(a.key) ? 0 : 1;
       const bg = isGroupWakeKey(b.key) ? 0 : 1;
       if (ag !== bg) return ag - bg;
-      return (Number(b.wakesLastHour) || 0) - (Number(a.wakesLastHour) || 0);
+      if (sortVal === 'reply_desc') return (Number(b.lastAiReplyAt) || 0) - (Number(a.lastAiReplyAt) || 0);
+      if (sortVal === 'prob_desc') {
+        const diffP = (Number(b.wakeConfig?.triggers?.probability) || 0) - (Number(a.wakeConfig?.triggers?.probability) || 0);
+        if (diffP !== 0) return diffP;
+      }
+      if (sortVal === 'name_asc') return (getName(a.key) || a.key).localeCompare(getName(b.key) || b.key, 'zh-CN');
+      const diffW = (Number(b.wakesLastHour) || 0) - (Number(a.wakesLastHour) || 0);
+      return diffW !== 0 ? diffW : ((Number(b.lastAiReplyAt) || 0) - (Number(a.lastAiReplyAt) || 0));
     });
-    listEl.innerHTML = convs.map((c) => {
+    const totalPages = Math.max(1, Math.ceil(convs.length / pageSize));
+    if (__v2WakeCurrentPage > totalPages) __v2WakeCurrentPage = totalPages;
+    if (__v2WakeCurrentPage < 1) __v2WakeCurrentPage = 1;
+    const startIdx = (__v2WakeCurrentPage - 1) * pageSize;
+    const pageConvs = convs.slice(startIdx, startIdx + pageSize);
+    if (foldAllBtn) {
+      foldAllBtn.textContent = (pageConvs.length > 0 && pageConvs.every((c) => __v2WakeExpandedKeys.has(c.key))) ? '全部收起' : '全部展开';
+    }
+    if (pagerEl) {
+      if (totalPages <= 1) { pagerEl.hidden = true; pagerEl.innerHTML = ''; }
+      else {
+        pagerEl.hidden = false;
+        pagerEl.innerHTML = `<span class="meta">第 ${__v2WakeCurrentPage} / ${totalPages} 页（显示 ${startIdx + 1}–${startIdx + pageConvs.length}，共 ${convs.length} 项）</span><div style="display:flex;gap:6px"><button type="button" class="small" data-wake-page="prev"${__v2WakeCurrentPage <= 1 ? ' disabled' : ''}>上一页</button><button type="button" class="small" data-wake-page="next"${__v2WakeCurrentPage >= totalPages ? ' disabled' : ''}>下一页</button></div>`;
+        pagerEl.querySelector('[data-wake-page="prev"]')?.addEventListener('click', () => { if (__v2WakeCurrentPage > 1) { __v2WakeCurrentPage -= 1; void renderV2WakeMonitor({ useCache: true }); } });
+        pagerEl.querySelector('[data-wake-page="next"]')?.addEventListener('click', () => { if (__v2WakeCurrentPage < totalPages) { __v2WakeCurrentPage += 1; void renderV2WakeMonitor({ useCache: true }); } });
+      }
+    }
+    listEl.innerHTML = pageConvs.map((c) => {
       const wc = c.wakeConfig || {};
       const tr = wc.triggers || {};
       const isGroup = isGroupWakeKey(c.key);
+      const isOpen = __v2WakeExpandedKeys.has(c.key);
       const wakePreset = String(c.sessionWakePreset || sessionOverrides[c.key]?.preset || '').trim();
       const isActiveAll = wc.mode === 'active' || tr.anyMessage === true;
       const modePill = isActiveAll
@@ -2117,10 +2182,14 @@ async function renderV2WakeMonitor() {
           + `<div class="wake-group-tune-row"><label style="margin:0;flex:0 0 auto">本群小时上限</label><input type="number" data-group-hour-input="${esc(c.key)}" min="0" max="200" value="${customGroupHour || ''}" placeholder="跟随全局(${maxHour || '不限'})" style="width:118px;padding:4px 8px;font-size:12px"><span class="meta" data-group-save-status="${esc(c.key)}">已热生效</span><button type="button" class="small" data-group-save-wake="${esc(c.key)}" hidden>保存</button></div>`
           + `</div>`
         : '';
-      const dn = typeof getLiveSessionDisplayName === 'function' ? getLiveSessionDisplayName(c.key) : '';
-      return `<div class="wake-monitor-item">`
-        + `<div class="wake-monitor-top"><strong>${esc(dn || c.key)}${dn ? `<span class="wm-key">${esc(c.key)}</span>` : ''}</strong><div style="display:flex;gap:4px;flex-wrap:wrap">${modePill}${presetPill}${quotaPill}${modelPill}</div></div>`
-        + `<div class="meta">触发：${esc(triggers.join(' / ') || '无')} · ${esc(probZeroHint)} · 上次唤醒：${esc(c.lastWakeReason || '无')}</div>`
+      const dn = getName(c.key);
+      const accessPill = c.isAllowed === false ? '<span class="pill" style="opacity:.72">未准入</span>' : '';
+      return `<div class="wake-monitor-item" data-wake-card-key="${esc(c.key)}">`
+        + `<div class="wake-monitor-top" data-wake-toggle-fold="${esc(c.key)}" role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}" style="cursor:pointer;user-select:none" title="点击展开或收起单群配置">`
+        + `<div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1"><span data-wake-fold-arrow style="font-size:12px;opacity:.75;width:12px;display:inline-block">${isOpen ? '▾' : '▸'}</span><strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(dn || c.key)}${dn ? `<span class="wm-key">${esc(c.key)}</span>` : ''}</strong><span class="meta" style="font-size:11px;white-space:nowrap">${esc(probZeroHint)}</span></div>`
+        + `<div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">${accessPill}${modePill}${presetPill}${quotaPill}${modelPill}</div></div>`
+        + `<div class="wake-monitor-detail" data-wake-detail-body${isOpen ? '' : ' hidden'} style="margin-top:6px">`
+        + `<div class="meta">触发：${esc(triggers.join(' / ') || '无')} · 上次唤醒：${esc(c.lastWakeReason || '无')}</div>`
         + wakeModelBarHtml
         + wakePresetBarHtml
         + customTuneHtml
@@ -2128,8 +2197,24 @@ async function renderV2WakeMonitor() {
         + (isGroup && wakePreset !== 'at_only' ? `<button type="button" class="small" data-wake-reset-diving="${esc(c.key)}" data-wake-prob="${recProb}">切回潜水</button>` : '')
         + (isGroup ? `<button type="button" class="small" data-wake-open-detail="${esc(c.key)}">⚙️ 群详情</button>` : '')
         + `<button type="button" class="small" data-wake-reset-quota="${esc(c.key)}">清零计数</button>`
-        + `</div></div>`;
+        + `</div></div></div>`;
     }).join('');
+    listEl.querySelectorAll('[data-wake-toggle-fold]').forEach((head) => {
+      const toggle = () => {
+        const k = head.dataset.wakeToggleFold;
+        if (!k) return;
+        const detail = head.closest('[data-wake-card-key]')?.querySelector('[data-wake-detail-body]');
+        const arrow = head.querySelector('[data-wake-fold-arrow]');
+        const nextOpen = !__v2WakeExpandedKeys.has(k);
+        if (nextOpen) __v2WakeExpandedKeys.add(k); else __v2WakeExpandedKeys.delete(k);
+        head.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+        if (detail) detail.hidden = !nextOpen;
+        if (arrow) arrow.textContent = nextOpen ? '▾' : '▸';
+        if (foldAllBtn) foldAllBtn.textContent = (pageConvs.length > 0 && pageConvs.every((it) => __v2WakeExpandedKeys.has(it.key))) ? '全部收起' : '全部展开';
+      };
+      head.addEventListener('click', toggle);
+      head.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle(); } });
+    });
 
     listEl.querySelectorAll('[data-wake-model-select]').forEach((sel) => {
       sel.addEventListener('change', async () => {

@@ -80,7 +80,6 @@ import {
 import { WordGraph } from './word-graph.js';
 
 export const MEMORY_SCHEMA_VERSION = 3;
-
 import {
   AUTO_RULE_RELATIONS,
   BOT_SELF_SPECULATION_RE,
@@ -149,7 +148,6 @@ export function createSqliteMemoryEngine({
     return stmt;
   }
   db.prepareCached = prepareCached;
-
   function resolveOwnerQq() {
     try {
       const raw = typeof getOwnerQq === 'function' ? getOwnerQq() : getOwnerQq;
@@ -159,7 +157,6 @@ export function createSqliteMemoryEngine({
       return '';
     }
   }
-
   function resolveOwnerWechatId() {
     try {
       const raw = typeof getOwnerWechatId === 'function' ? getOwnerWechatId() : getOwnerWechatId;
@@ -169,27 +166,22 @@ export function createSqliteMemoryEngine({
       return '';
     }
   }
-
   function isNumericUserUid(uid) {
     const s = String(uid || '').trim();
     return /^\d+$/.test(s) && s !== '0';
   }
-
   function isWechatGroupId(gid) {
     return String(gid || '').trim().toLowerCase().startsWith('wechat:');
   }
-
   function isPrivateProfileGroupId(gid) {
     return gid === 'private' || gid === 'wechat:private';
   }
-
   function formatProfileScope(gid, uid) {
     if (gid === 'wechat:private') return `wechat:private:${uid}`;
     if (gid === 'private') return `private:${uid}`;
     if (isWechatGroupId(gid)) return `wechat:group:${String(gid).slice('wechat:'.length)}`;
     return `group:${gid}`;
   }
-
   function resolveActiveIdentityLinks() {
     const ownerQq = resolveOwnerQq();
     const ownerWx = resolveOwnerWechatId();
@@ -225,14 +217,12 @@ export function createSqliteMemoryEngine({
     }
     return out;
   }
-
   function findIdentityLink(uid, isWechat = false) {
     const clean = String(uid || '').trim();
     if (!isNumericUserUid(clean)) return null;
     const links = resolveActiveIdentityLinks();
     return links.find((l) => (isWechat ? l.wechat === clean : l.qq === clean)) || null;
   }
-
   function getIdentityCluster(uid, isWechat = false) {
     const clean = String(uid || '').trim();
     const wcFlag = isWechat ? 1 : 0;
@@ -248,7 +238,6 @@ export function createSqliteMemoryEngine({
     }
     return { members, link };
   }
-
   function buildClusterWhereSql(members, uidCol = 'user_id', gidCol = 'group_id') {
     if (!Array.isArray(members) || !members.length) return { sql: '1 = 0', args: [] };
     const clauses = [];
@@ -263,7 +252,6 @@ export function createSqliteMemoryEngine({
     }
     return { sql: clauses.length === 1 ? clauses[0] : `(${clauses.join(' OR ')})`, args };
   }
-
   function isMergedOwner(uid, isWechat = false) {
     if (affCfg.mergeOwnerAffection === false) return false;
     const clean = String(uid || '').trim();
@@ -275,7 +263,6 @@ export function createSqliteMemoryEngine({
     const ownerQq = resolveOwnerQq();
     return Boolean(ownerQq && clean === ownerQq);
   }
-
   function isMergedUser(uid, isWechat = false) {
     const clean = String(uid || '').trim();
     if (!isNumericUserUid(clean)) return false;
@@ -283,18 +270,14 @@ export function createSqliteMemoryEngine({
     if (isMergedOwner(clean, isWechat)) return true;
     return Boolean(findIdentityLink(clean, isWechat));
   }
-
   function getAffectionConfig() {
     return { ...affCfg };
   }
-
   function setAffectionConfig(nextCfg = {}) {
     affCfg = normalizeAffectionConfig(nextCfg, affCfg);
     return getAffectionConfig();
   }
-
   initSqliteMemorySchema(db, log);
-
   function getSchemaVersion() {
     if (closed) return 0;
     try {
@@ -303,7 +286,6 @@ export function createSqliteMemoryEngine({
       return 0;
     }
   }
-
   function createHotBackup({ reason = 'manual', maxBackups = 3 } = {}) {
     if (closed) return { ok: false, error: 'closed' };
     try {
@@ -334,7 +316,6 @@ export function createSqliteMemoryEngine({
       return { ok: false, error: err?.message ?? String(err) };
     }
   }
-
   try {
     const prevSchemaVer = getSchemaVersion();
     if (prevSchemaVer < MEMORY_SCHEMA_VERSION) {
@@ -371,7 +352,6 @@ export function createSqliteMemoryEngine({
   } catch (err) {
     log(`[memory-sqlite] Schema v${MEMORY_SCHEMA_VERSION} 迁移/CJK FTS 回填失败: ${err?.message ?? err}`);
   }
-
   // 清洗早期从协议端带入的 NTQQ 群名片 Protobuf 扩展字节与控制字符（如 □□□、$²、$®）
   try {
     const dirtyEvents = db.prepareCached(`SELECT id, group_id, user_id, nickname FROM raw_events WHERE nickname <> ''`).all();
@@ -403,7 +383,6 @@ export function createSqliteMemoryEngine({
       }
     }
   } catch {}
-
   function safeParseJsonArray(raw, maxLen = 12) {
     try {
       const parsed = JSON.parse(raw || '[]');
@@ -412,7 +391,6 @@ export function createSqliteMemoryEngine({
       return [];
     }
   }
-
   function safeParseJsonObj(raw) {
     try {
       const parsed = JSON.parse(raw || '{}');
@@ -421,7 +399,6 @@ export function createSqliteMemoryEngine({
       return {};
     }
   }
-
   function syncUserAffectionRows(uid, snapshot = {}, sourceGroupId = '') {
     const isWc = isWechatGroupId(sourceGroupId);
     if (closed || !isMergedUser(uid, isWc)) return 0;
@@ -460,11 +437,9 @@ export function createSqliteMemoryEngine({
     `).run(aff, tru, intm, locked, note, updatedAt, streakDays, lastDate, impJson, msJson, ...where.args);
     return Number(res.changes) || 0;
   }
-
   function syncOwnerAffectionRows(uid, snapshot = {}, sourceGroupId = '') {
     return syncUserAffectionRows(uid, snapshot, sourceGroupId);
   }
-
   function mergeUserAffectionGroup(uid, isWechat = false) {
     const cleanUid = String(uid || '').trim();
     if (closed || !isNumericUserUid(cleanUid)) return { ok: true, mergedCount: 0 };
@@ -474,12 +449,10 @@ export function createSqliteMemoryEngine({
     // 下方各跨群 LIMIT 1 查询也用相同的末位排序，不改变平台或身份条件。
     const rows = db.prepareCached(`SELECT * FROM member_profiles WHERE ${where.sql} ORDER BY rowid ASC`).all(...where.args);
     if (rows.length <= 1) return { ok: true, mergedCount: 0 };
-
     const lockedRows = rows.filter((r) => Boolean(r.affinity_locked));
     const authRow = lockedRows.length > 0
       ? lockedRows.sort((a, b) => (Number(b.affinity_updated_at) || 0) - (Number(a.affinity_updated_at) || 0))[0]
       : null;
-
     const bestAff = authRow
       ? roundAffectionScore(authRow.affinity)
       : Math.max(...rows.map((r) => roundAffectionScore(r.affinity)));
@@ -492,7 +465,6 @@ export function createSqliteMemoryEngine({
     const bestNote = authRow
       ? String(authRow.affinity_note || '')
       : (rows.find((r) => String(r.affinity_note || '').trim())?.affinity_note || '');
-
     let latestImp = {};
     let latestImpAt = 0;
     for (const r of rows) {
@@ -502,7 +474,6 @@ export function createSqliteMemoryEngine({
         latestImpAt = Number(imp.createdAt) || 0;
       }
     }
-
     const msMap = new Map();
     for (const r of rows) {
       for (const m of safeParseJsonArray(r.milestones_json, 24)) {
@@ -514,7 +485,6 @@ export function createSqliteMemoryEngine({
     const mergedMilestones = [...msMap.values()]
       .sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0))
       .slice(-12);
-
     const changed = syncUserAffectionRows(cleanUid, {
       affinity: bestAff,
       trust: bestTrust,
@@ -529,7 +499,6 @@ export function createSqliteMemoryEngine({
     }, isWechat ? 'wechat:merged' : '');
     return { ok: true, mergedCount: changed, affinity: bestAff, trust: bestTrust, intimacy: bestIntimacy };
   }
-
   function mergeOwnerAffectionNow() {
     if (closed || (affCfg.mergeOwnerAffection === false && affCfg.mergeAllUserAffection === false)) {
       return { ok: true, mergedCount: 0 };
@@ -540,7 +509,6 @@ export function createSqliteMemoryEngine({
     if (ownerWx) return mergeUserAffectionGroup(ownerWx, true);
     return { ok: true, mergedCount: 0 };
   }
-
   function mergeAllUsersAffectionNow() {
     if (closed) return { ok: true, mergedUsers: 0, mergedCount: 0 };
     let mergedUsers = 0;
@@ -592,7 +560,6 @@ export function createSqliteMemoryEngine({
     }
     return { ok: true, mergedUsers, mergedCount };
   }
-
   function writeAudit(action, targetType, scope = '', targetId = '', detail = '', nowMs = Date.now()) {
     if (closed) return;
     try {
@@ -614,7 +581,6 @@ export function createSqliteMemoryEngine({
       }
     } catch {}
   }
-
   const stmtInsertEvent = db.prepareCached(`
     INSERT INTO raw_events(scope, group_id, user_id, nickname, text, is_self, created_at, habit_evidence)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -660,7 +626,6 @@ export function createSqliteMemoryEngine({
   const stmtInsRawSegFts = db.prepareCached(`INSERT INTO raw_events_seg_fts(rowid, terms) VALUES (?, ?)`);
   const stmtDelFactSegFts = db.prepareCached(`DELETE FROM memory_facts_seg_fts WHERE rowid = ?`);
   const stmtInsFactSegFts = db.prepareCached(`INSERT INTO memory_facts_seg_fts(rowid, terms) VALUES (?, ?)`);
-
   function checkHasSupersededFacts() {
     if (closed) return false;
     if (hasSupersededFactsCache !== null) return hasSupersededFactsCache;
@@ -672,7 +637,6 @@ export function createSqliteMemoryEngine({
     }
     return hasSupersededFactsCache;
   }
-
   function upsertRawEventSegFts(rowId, nickname, text) {
     const id = Number(rowId);
     if (!Number.isSafeInteger(id) || id <= 0) return;
@@ -682,7 +646,6 @@ export function createSqliteMemoryEngine({
       if (terms) stmtInsRawSegFts.run(id, terms);
     } catch {}
   }
-
   function upsertMemoryFactSegFts(rowId, content, factKey = '', hooks = '') {
     const id = Number(rowId);
     if (!Number.isSafeInteger(id) || id <= 0) return;
@@ -692,7 +655,6 @@ export function createSqliteMemoryEngine({
       if (terms) stmtInsFactSegFts.run(id, terms);
     } catch {}
   }
-
   function isOwnerMemoryFact(scope, ownerUid, ownerQq, ownerWx = '') {
     const sc = String(scope || '').trim().toLowerCase();
     const cleanOwnerUid = String(ownerUid || '').trim();
@@ -708,7 +670,6 @@ export function createSqliteMemoryEngine({
     }
     return false;
   }
-
   /**
    * 单调锚定与主人（ownerQQ / ownerWechatId）的初遇时间戳（取历史已持久化锚点、raw_events 与 memory_facts 最早正整数时间），
    * 防止后期 L0 裁剪导致初遇基准向后漂移。
@@ -780,7 +741,6 @@ export function createSqliteMemoryEngine({
     }
     return best;
   }
-
   /**
    * 在 Sleep 阶段 2 衰减/清理前同步回填主人初遇 30 天内的历史事实（兼容升级前的存量库与乱序补写记录）。
    */
@@ -827,7 +787,6 @@ export function createSqliteMemoryEngine({
     }
     return marked;
   }
-
   let lastFirstEraSyncedOwner = '';
   function ensureOwnerFirstEraSynced() {
     if (closed) return;
@@ -840,7 +799,6 @@ export function createSqliteMemoryEngine({
       lastFirstEraSyncedOwner = syncKey;
     } catch {}
   }
-
   /**
    * 猫的记忆主动 `<lookup/>` 回想命中升温：
    * 仅在宿主执行主动回想检索命中时累加 hits 并刷新 updated_at，使模糊/残影记忆重新恢复鲜明，
@@ -865,15 +823,12 @@ export function createSqliteMemoryEngine({
     `).run(ts, ...ids);
     return { ok: true, touched: Number(res.changes) || 0, ids };
   }
-
   function trackingScope(scope) {
     return String(scope || 'global').replace(/^qq:(?=(group|private):)/i, '');
   }
-
   function clearRecentInjections(scope) {
     recentInjectionTracker.clear(scope ? trackingScope(scope) : undefined);
   }
-
   const wordGraphCache = new Map();
   const {
     recordSelfFactsFromReply,
@@ -906,7 +861,6 @@ export function createSqliteMemoryEngine({
     isPrivateMemoryScope: (...a) => isPrivateMemoryScope(...a),
     buildOwnerInteropPlan: (...a) => buildOwnerInteropPlan(...a),
   });
-
   const {
     resolveRoleBondPeerKey, getRoleBond, listRoleBonds, upsertRoleBond,
     noteRoleBondTurn, addRoleDiaryEntry, listRoleDiaries, deleteRoleDiaryEntry,
@@ -917,9 +871,7 @@ export function createSqliteMemoryEngine({
     resolveOwnerWechatId: () => resolveOwnerWechatId() || String((typeof getOwnerWechatId === 'function' ? getOwnerWechatId() : getOwnerWechatId) || '').trim().replace(/^wechat:(?:private:)?/i, ''),
     sanitizeDisplayName,
   });
-
   const growth = createPersonalityGrowth({ db, getGrowthMood, resolveOwnerQq, resolveOwnerWechatId, writeAudit, isClosed: () => closed });
-
   function recordEvent({
     scope = '',
     groupId = '',
@@ -1045,7 +997,6 @@ export function createSqliteMemoryEngine({
                 ORDER BY affinity_locked DESC, affinity DESC, updated_at DESC, rowid ASC LIMIT 1
               `).get(...clusterWhere.args)
             : null);
-
         // 1. 长期未互动温和衰减（仅未锁定且启用时触发，信任度永不衰减）
         if (curRow && affCfg.enabled && !curRow.affinity_locked) {
           const dec = computeInactivityDecay({
@@ -1082,12 +1033,10 @@ export function createSqliteMemoryEngine({
             });
           }
         }
-
         const interDelta = isDirectToBot ? 1 : 0;
         const affDelta = isDirectToBot ? 3 : 1;
         const warmCap = affCfg.enabled ? affCfg.passiveWarmupCap : 0;
         stmtUpsertActivity.run(profileGid, uid, cleanName, interDelta, warmCap, affDelta, now, now, warmCap, warmCap, warmCap);
-
         // 2. 跨天连续陪伴天数 + 亲密度被动滋养（受 passiveWarmupCap 封顶与锁定保护，并完整继承跨群初始档案）
         const updatedCur = db.prepareCached(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profileGid, uid);
         if (updatedCur) {
@@ -1140,7 +1089,6 @@ export function createSqliteMemoryEngine({
           const nextMsJson = curRow?.milestones_json && curRow.milestones_json !== '[]'
             ? curRow.milestones_json
             : (updatedCur.milestones_json || '[]');
-
           const firstMetTs = Math.min(
             Number(curRow?.first_met_at) > 0 ? Number(curRow.first_met_at) : Infinity,
             Number(updatedCur?.first_met_at) > 0 ? Number(updatedCur.first_met_at) : Infinity,
@@ -1167,7 +1115,6 @@ export function createSqliteMemoryEngine({
             profileGid,
             uid,
           );
-
           if (mergedUser) {
             const freshRow = db.prepareCached(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profileGid, uid);
             if (freshRow) syncUserAffectionRows(uid, freshRow, profileGid);
@@ -1178,7 +1125,6 @@ export function createSqliteMemoryEngine({
       log(`[memory-sqlite] 写入 L0 事件失败: ${err?.message ?? err}`);
     }
   }
-
   function maybeRecordConflict(newRow, candidates, nowMs = Date.now()) {
     let created = 0;
     const newOwner = String(newRow.owner_uid || '').trim();
@@ -1216,11 +1162,9 @@ export function createSqliteMemoryEngine({
     }
     return created;
   }
-
   function isReviewOnlyHabit(kind, category, key) {
     return (kind === 'habit' && category === '候选习惯') || String(key || '').startsWith('habit-candidate.');
   }
-
   function addFact({
     scope = 'global',
     kind = 'fact',
@@ -1318,7 +1262,6 @@ export function createSqliteMemoryEngine({
     );
     const newId = Number(res.lastInsertRowid);
     upsertMemoryFactSegFts(newId, clean, cleanKey, cleanHooks);
-
     // 猫的记忆同 fact_key 即时新替旧（Supersede）：Agent / Sleep / LLM 画像归纳或显式 autoSupersede=true 时当场软归档旧条
     const shouldAutoSupersede = autoSupersede === true || (
       autoSupersede === undefined && (
@@ -1360,7 +1303,6 @@ export function createSqliteMemoryEngine({
         }
       }
     }
-
     const supersededSet = new Set(supersededIds);
     const remainingForConflict = supersededSet.size > 0
       ? existing.filter((r) => !supersededSet.has(r.id))
@@ -1386,7 +1328,6 @@ export function createSqliteMemoryEngine({
       valence: cleanValence,
     };
   }
-
   function updateFact({
     id,
     content,
@@ -1447,7 +1388,6 @@ export function createSqliteMemoryEngine({
     writeAudit('update', 'fact', cur.scope, String(numId), `[${nextCat}] ${nextContent.slice(0, 80)}`, nowMs);
     return { ok: true, id: numId };
   }
-
   function privateTopic(row, ending = false) {
     const uid = /^(?:(?:qq|wechat):)?private:(\d{1,24})$/.exec(row?.scope)?.[1];
     if (!uid || uid !== row.owner_uid || row.visibility !== 'dm' || row.kind !== 'habit'
@@ -1456,14 +1396,12 @@ export function createSqliteMemoryEngine({
     if (ending) return /短句末尾使用「([咯喽啦哒])」/u.exec(row.content)?.[1] || '';
     return /提到「([\p{L}\p{N}]{2,16})」/u.exec(row.content)?.[1] || '';
   }
-
   function hasTopicEvidence(row) {
     return db.prepareCached(`SELECT COUNT(DISTINCT event_date) AS days FROM memory_facts
       WHERE rolled_into = ? AND scope = ? AND owner_uid = ? AND visibility = 'dm'
         AND kind = 'episodic' AND archived = 0 AND no_inject = 0 AND superseded_by = 0`)
       .get(row.id, row.scope, row.owner_uid).days >= 3;
   }
-
   function reviewPrivateHabit(id, action, nowMs = Date.now()) {
     if (closed || !Number.isSafeInteger(id) || id <= 0) return false;
     const row = db.prepareCached('SELECT * FROM memory_facts WHERE id = ?').get(id);
@@ -1479,7 +1417,6 @@ export function createSqliteMemoryEngine({
     writeAudit(action, 'fact', row.scope, String(id), allow ? '允许同一私聊句尾联想' : '撤销句尾联想', nowMs);
     return true;
   }
-
   function privateInteractionHint(scope, msg, nowMs = Date.now()) {
     const uid = /^(?:(?:qq|wechat):)?private:(\d{1,24})$/.exec(scope)?.[1];
     if (closed || !uid || uid !== String(msg?.userId) || msg.isSelf || !Number.isSafeInteger(msg.time)
@@ -1508,7 +1445,6 @@ export function createSqliteMemoryEngine({
     }
     return lines.join('\n');
   }
-
   function setTopicApproval(id, enabled, nowMs = Date.now()) {
     if (closed || !Number.isSafeInteger(id) || id <= 0 || typeof enabled !== 'boolean') return false;
     const row = db.prepareCached('SELECT * FROM memory_facts WHERE id = ?').get(id);
@@ -1520,7 +1456,6 @@ export function createSqliteMemoryEngine({
       enabled ? '允许本私聊主动搭话使用主题词' : '撤销主动话题', nowMs);
     return true;
   }
-
   function recordTopicSent(scope, theme, nowMs = Date.now()) {
     if (closed || !theme || !scope) return false;
     const row = db.prepareCached(`SELECT * FROM memory_facts WHERE scope = ? AND archived = 0
@@ -1531,7 +1466,6 @@ export function createSqliteMemoryEngine({
     writeAudit('topic_sent', 'fact', scope, String(row.id), '主动消息包含核准主题词，暂缓重复提起', nowMs);
     return true;
   }
-
   function approvedPrivateTopic(scope, nowMs = Date.now()) {
     if (closed || !scope) return '';
     const rows = db.prepareCached(`SELECT * FROM memory_facts WHERE scope = ? AND archived = 0
@@ -1547,7 +1481,6 @@ export function createSqliteMemoryEngine({
     }
     return growth.rankTopics(scope, approved, nowMs)[0] || '';
   }
-
   function archiveFact(id, nowMs = Date.now()) {
     if (closed) return false;
     const numId = Number(id);
@@ -1557,7 +1490,6 @@ export function createSqliteMemoryEngine({
     if (res.changes > 0 && cur) writeAudit('archive', 'fact', cur.scope, String(numId), cur.content.slice(0, 80), nowMs);
     return res.changes > 0;
   }
-
   function restoreFact(id, nowMs = Date.now()) {
     if (closed) return false;
     const numId = Number(id);
@@ -1567,7 +1499,6 @@ export function createSqliteMemoryEngine({
     if (res.changes > 0 && cur) writeAudit('restore', 'fact', cur.scope, String(numId), cur.content.slice(0, 80), nowMs);
     return res.changes > 0;
   }
-
   /**
    * 一键撤销「同键新替旧」：恢复被取代的旧记忆（清零 superseded_by），同时归档取代它的新记忆以防新旧冲突并存。
    */
@@ -1610,7 +1541,6 @@ export function createSqliteMemoryEngine({
       return { ok: false, reason: err?.message ?? String(err) };
     }
   }
-
   function deleteFact(id) {
     if (closed) return false;
     const numId = Number(id);
@@ -1622,7 +1552,6 @@ export function createSqliteMemoryEngine({
     if (res.changes > 0 && cur) writeAudit('delete', 'fact', cur.scope, String(numId), cur.content.slice(0, 80));
     return res.changes > 0;
   }
-
   function upsertFactEmbedding({ factId, model = '', vector = [], nowMs = Date.now() } = {}) {
     if (closed) return false;
     const fid = Number(factId);
@@ -1641,7 +1570,6 @@ export function createSqliteMemoryEngine({
     factVectors.delete(fid);
     return true;
   }
-
   function getEmbeddingStats(targetModel = '') {
     if (closed) return { totalFacts: 0, embeddedFacts: 0, missingFacts: 0, mismatchedFacts: 0, models: [] };
     const cleanTarget = String(targetModel || '').trim();
@@ -1680,7 +1608,6 @@ export function createSqliteMemoryEngine({
       models,
     };
   }
-
   async function syncMissingEmbeddings({
     embedFn = null,
     modelName = '',
@@ -1720,7 +1647,6 @@ export function createSqliteMemoryEngine({
         LIMIT ?
       `).all(lim);
     }
-
     let embedded = 0;
     let upgraded = 0;
     let failed = 0;
@@ -1748,7 +1674,6 @@ export function createSqliteMemoryEngine({
       ...(lastError ? { lastError } : {}),
     };
   }
-
   const {
     upsertProfile,
     deleteProfile,
@@ -1777,15 +1702,12 @@ export function createSqliteMemoryEngine({
     syncUserAffectionRows,
     writeAudit,
   });
-
   const DEFAULT_AUTO_INJECT_MIN_EVIDENCE_C = 0.25;
   const DEFAULT_EXPLICIT_LOOKUP_MIN_EVIDENCE_C = 0.12;
-
   function isPrivateMemoryScope(rawScope = '') {
     const s = String(rawScope || '').trim();
     return /^desktop:pet$/i.test(s) || /^(?:(?:qq|wechat):)?private:/i.test(s);
   }
-
   function buildOwnerInteropPlan(rawScope = '', isPrivate = false, cleanOwner = '', isWechatScope = false, ownerInterop = null) {
     const sc = String(rawScope || '').trim();
     const baseScopes = sc && sc !== 'global'
@@ -1857,7 +1779,6 @@ export function createSqliteMemoryEngine({
       ownerClusterUids: [iQq, iWx, cleanOwner].filter(Boolean),
     };
   }
-
   const recallStmtCache = new Map();
   function prepareRecallStmt(sql) {
     let stmt = recallStmtCache.get(sql);
@@ -1871,7 +1792,6 @@ export function createSqliteMemoryEngine({
     }
     return stmt;
   }
-
   const factBm25DocKeyCache = new Map();
   function getFactBm25DocKey(row) {
     if (!row || !row.id) return null;

@@ -963,7 +963,7 @@ for (const sandbox of [true, false]) {
       }};`);
     await mgr.reload();
     const send = text => mgr.runHook('onMessage', { text });
-    assert.deepEqual(await send('one'), { blocked:false,skip:false,replies:[{extensionId:'normal',reply:'normal'}] });
+    assert.deepEqual(await send('one'), { blocked:false,skip:false,replies:[{extensionId:'normal',reply:'normal'}],historyRecords:[] });
     assert.equal((await send('block')).blocked, true);
     await send('error');
     await waitForObservation(mgr, s => s.completed === 2 && s.errors === 1);
@@ -1003,7 +1003,7 @@ test('本地安装关键词哨兵 1.1.0 后异步命中，不产生聊天回复'
   const result = await market.install(id);
   assert.equal(result.version, '1.1.0', result.error);
   const response = await mgr.runHook('onMessage', { sessionKey:'test', text:'更新' });
-  assert.deepEqual(response, { blocked:false, skip:false, replies:[] });
+  assert.deepEqual(response, { blocked:false, skip:false, replies:[], historyRecords:[] });
   await waitForObservation(mgr, s => s.completed === 1);
   assert.equal((await mgr.runAction(id, 'inspect')).result.totalBuffered, 1);
 });

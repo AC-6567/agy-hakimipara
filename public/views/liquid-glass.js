@@ -65,7 +65,6 @@
   if (window.__hydratedUiOptics && typeof window.__hydratedUiOptics === 'object') {
     assignNormalizedOptics(window.__hydratedUiOptics);
   }
-
   // ── 1. 多比例各向同性解析圆角矩形与 Apple iOS 26 凸水滴 SDF 位移贴图 + objectBoundingBox Retina 自适应 RGB 色散管线 ──
   var cachedSdfMaps = null;
   var cachedSdfCurvature = 1.00;
@@ -189,7 +188,6 @@
       var satBar = (1.72 * vibRatio).toFixed(2);
       var satCard = (1.75 * vibRatio).toFixed(2);
       var satFallback = Math.round(192 * vibRatio) + '%';
-
       // 三档材质 + 实时用户雾度滑块（opts.frost 0~16px 直接驱动全站卡片、顶栏、侧边栏与底部 Dock 的模糊半径与饱和度）
       var tierKey = presetKey || activeMaterialTier || 'regular';
       if (tierKey === 'crystal') tierKey = 'prism';
@@ -210,7 +208,6 @@
         setRootOpticVar(rootStyleLive, '--lg-sidebar-sat', Math.round(168 * vibRatio) + '%');
         setRootOpticVar(rootStyleLive, '--lg-dock-sat', Math.round(210 * vibRatio) + '%');
       }
-
       var curvBoost = 0.72 + opts.curvature * 0.28;
       var effScale = baseScale * curvBoost;
       var edgeBoost = tierKey === 'crystal' ? 1.64 : (tierKey === 'prism' ? 1.46 : (tierKey === 'clear' ? 1.30 : 1.14));
@@ -231,7 +228,6 @@
       // v3.5.0-beta.73: 严禁在顶栏/底栏大胶囊 backdrop-filter 中挂载含 <feImage> 的 url(#lg-capsule-snell)（Chromium Skia 合成线程在输入框光标闪烁或点击局部重绘时会输出全黑底纹理导致胶囊变灰黑）；统一采用 100% 纯硬件 GPU Dual-Kawase + ::after 弧面折光环 + WebGL 7 波长折射
       var dockBaseChain = 'blur(' + dockBlurPx + 'px) saturate(' + (baseScale > 0 ? satDock : satFallback) + ')';
       var dockSnellChain = dockBaseChain;
-
       if (embeddedPanel) {
         var embRoot = document.documentElement && document.documentElement.style;
         if (embRoot) {
@@ -247,7 +243,6 @@
         }
         return;
       }
-
       var imgEl = document.getElementById('lgDispImg');
       var dispEl = document.getElementById('lgDispNode');
       if (!imgEl || !dispEl) return;
@@ -304,7 +299,6 @@
   var dropletCutoutSvgCache = new Map();
   var dropletTrackLensMap = new WeakMap();
   var dropletTrackFilterSeq = 0;
-
   function computeDropletRimTripletScales() {
     if (opts.svgScale <= 0) return { r: 0, g: 0, b: 0, delta: 0 };
     var dispGain = Math.max(0, opts.disp / 0.32);
@@ -317,7 +311,6 @@
       delta: delta
     };
   }
-
   refreshDropletRimFilterScales = function () {
     var sc = computeDropletRimTripletScales();
     dropletRimFilterCache.forEach(function (entry) {
@@ -326,9 +319,7 @@
       if (entry.elB) entry.elB.setAttribute('scale', sc.b.toFixed(2));
     });
   };
-
   var generateDropletSquircleRimMapUrl = (window.__lgOpticsMath && window.__lgOpticsMath.generateDropletSquircleRimMapUrl);
-
   function ensureDropletSvgDefsHost() {
     var svg = document.getElementById('lgSvgDefs');
     if (!svg || typeof document.createElementNS !== 'function') return null;
@@ -339,7 +330,6 @@
     }
     return defs;
   }
-
   function ensureDropletRimMap(w, h, rPx) {
     // 按 24px × 8px 分桶预热缓存位移贴图 PNG（滑行途中 0ms 零 Canvas toDataURL 编码开销）
     var qw = Math.max(48, Math.min(720, Math.round((Number(w) || 96) / 24) * 24));
@@ -358,7 +348,6 @@
     dropletRimMapCache.set(key, entry);
     return entry;
   }
-
   function createDropletPrismFilterNode(fid, pw, ph, mapUrl) {
     var defs = ensureDropletSvgDefsHost();
     if (!defs || typeof document.createElementNS !== 'function') return null;
@@ -417,7 +406,6 @@
     defs.appendChild(flt);
     return { id: fid, filterEl: flt, feImg: feImg, elR: elR, elG: elG, elB: elB, pw: pw, ph: ph, mapKey: '' };
   }
-
   function ensureDropletRimFilter(w, h, rPx, trackRec) {
     var pw = Math.max(16, Math.round(Number(w) || 96));
     var ph = Math.max(14, Math.round(Number(h) || 32));
@@ -461,7 +449,6 @@
     dropletRimFilterCache.set(mapInfo.key, created);
     return fid;
   }
-
   function getDropletCutoutSvgVar(w, h, rPx) {
     // 16px × 8px 分桶缓存，彻底避免弹簧形变每帧解码新的 SVG mask 纹理
     var qw = Math.max(32, Math.round((Number(w) || 96) / 16) * 16);
@@ -478,7 +465,6 @@
     dropletCutoutSvgCache.set(key, val);
     return val;
   }
-
   var SAFE_VISUAL_CHILD_CLASSES = ['nav-icon', 'nav-count', 'nav-note', 'ms-effort-head', 'ms-effort-badge', 'ob-mode-head', 'lg-sf-ico', 'mem-tab-badge', 'v2-op-tab-pill', 'pill', 'meta'];
   function cloneDropletVisualSubtree(node) {
     if (!node) return null;
@@ -524,7 +510,6 @@
     }
     return el;
   }
-
   function resolveOffsetWithinTrack(el, track) {
     var x = 0;
     var y = 0;
@@ -542,7 +527,6 @@
     }
     return { x: x, y: y };
   }
-
   function measureAndRebuildDropletScene(scene, items, track) {
     if (!scene) return { count: 0, boxes: [] };
     if (typeof scene.replaceChildren === 'function') scene.replaceChildren();
@@ -593,7 +577,6 @@
     }
     return { count: boxes.length, boxes: boxes };
   }
-
   function clearTrackCutouts(rec) {
     if (!rec) return;
     if (rec.itemBoxes && rec.itemBoxes.length) {
@@ -615,7 +598,6 @@
     });
     rec.maskedItems.clear();
   }
-
   function syncDropletTextLens(track, cfg) {
     if (!track || typeof document.createElement !== 'function') return;
     var active = Boolean(cfg && cfg.active && !reducedMotion && !isGoogleDarkTheme());
@@ -644,7 +626,6 @@
     var filterW = Number(cfg.filterW) || w;
     var filterH = Number(cfg.filterH) || h;
     var items = (cfg.items && cfg.items.length) ? cfg.items : [];
-
     if (!rec) {
       var lens = document.createElement('span');
       lens.className = 'lg-droplet-lens';
@@ -705,7 +686,6 @@
       clearTrackCutouts(rec);
       return;
     }
-
     // v3.5.0-beta.40: 将 .lg-droplet-lens 布局宽高与 <feImage> 严格同步锁定在 24px × 8px 分桶尺寸，
     // 桶内亚像素插值全量折叠进 GPU compositor scale(effSx, effSy)，既保持左右双侧斯涅尔弧边 1:1 像素对齐，又实现桶内 0 次 layout/filter 变更
     var mapInfo = ensureDropletRimMap(filterW, filterH, radiusPx);
@@ -720,7 +700,6 @@
       rec.lens.style.borderRadius = brx.toFixed(1) + 'px / ' + bry.toFixed(1) + 'px';
       rec.lastR = rKey;
     }
-
     var fid = ensureDropletRimFilter(bw, bh, radiusPx, rec);
     if (fid) {
       if (rec.filterId !== fid) {
@@ -746,7 +725,6 @@
       rec.lastLensTf = nextLensTf;
       rec.lens.style.transform = nextLensTf;
     }
-
     // 中心锚定等比凸透镜微放大 (1.042x) 并精确抵消桶缩放与果冻弹性形变/倾角
     var mag = 1.042;
     var invSx = mag / effSx;
@@ -759,13 +737,11 @@
       rec.lastSceneTf = nextSceneTf;
       rec.scene.style.transform = nextSceneTf;
     }
-
     if (!rec.isLiveClass) {
       rec.isLiveClass = true;
       rec.lens.classList.add('is-live');
       if (track.classList && track.classList.add) track.classList.add('is-rim-lens-active');
     }
-
     // 纯内存 AABB 碰撞检测（0 DOM layout 读取）更新胶囊圆角 XOR 镂空坐标
     var visW = w * sx;
     var visH = h * sy;
@@ -816,7 +792,6 @@
       }
     });
   }
-
   // 空闲时间片分批预热二级菜单全宽分段桶（96px ~ 480px）与侧边栏尺寸桶，确保任意二级标签首次滑动 0ms 零贴图编码卡顿
   if (typeof setTimeout === 'function' && !isGoogleDarkTheme() && !reducedMotion) {
     var PREWARM_BUCKETS = [
@@ -840,7 +815,6 @@
     };
     setTimeout(pumpPrewarmSlice, 120);
   }
-
   window.__lgSyncDropletLens = syncDropletTextLens;
   window.__lgDropletTextOptics = {
     sync: syncDropletTextLens,
@@ -849,9 +823,7 @@
     generateRimMapUrl: generateDropletSquircleRimMapUrl,
     getTrackRecord: function (track) { return dropletTrackLensMap.get(track) || null; }
   };
-
   buildCapsuleDisplacementMap(opts.svgScale, false);
-
   // ── 2. 轮廓体积光（Volumetric Light）+ 真二阶胡克定律弹簧引擎（2nd-Order Hooke's Law Spring）+ 邻板互照 ──
   if (reducedMotion) {
     document.documentElement.classList.add('spring-reduced-motion');
@@ -871,7 +843,6 @@
     void vlWrap.offsetWidth;
     vlWrap.classList.add('is-playing');
   }
-
   // 二阶欠阻尼胡克弹簧求解器：统一赋能右侧全部独立按钮、模式选择卡、基座模型卡、指标链接卡、预设卡与人格项
   // （已挂载液态玻璃滑动胶囊的 #mainNav.has-lg-nav-thumb 与 .has-lg-thumb 轨道内选项不再叠加按钮框按压底影，严格遵循 Apple 无底框水滴滑轨规范）
   var SPRING_SEL = 'button:not(:disabled):not(.ms-effort-pill):not(.live-tools-summary), .metric-link, .persona-item, .v2-preset-card, .tag';
@@ -899,13 +870,10 @@
   var hoveredSpringEl = null;
   var pressedSpringEl = null;
   var pressedCardGlowEl = null;
-
   var PRESS_AFTERGLOW_MS = 240;
   var pressAfterglowTimers = new WeakMap();
   var capsuleGlowTimers = new WeakMap();
-
   var CONCENTRIC_INLINE_BTN_SEL = '.mem-sub-tab, .v2-hub-tabs > button, .v2-hub-filters > button, .mem-filter-pill, .live-outcome-chip, .mem-star-zoom-btn, .mem-star-zoom-readout, .mem-tag-chip > button, .bg-tone-tab, .bg-fit-tab, .text-button, .bg-slider-inline-reset, .lg-media-capsule > button, .lg-seg-pills > button, .lg-tag-seg > button, .sess-detail-chevron, .sess-drawer-close';
-
   function resolveParentCapsuleGroup(el) {
     var p = el && el.parentElement;
     if (!p || !p.classList || typeof p.classList.contains !== 'function') return null;
@@ -914,13 +882,11 @@
     }
     return null;
   }
-
   function isConcentricInlineControl(el) {
     if (!el) return false;
     if (resolveParentCapsuleGroup(el)) return true;
     return Boolean(el.matches && el.matches(CONCENTRIC_INLINE_BTN_SEL));
   }
-
   function setPressSpecularCoords(el, clientX, clientY) {
     if (!el || !el.getBoundingClientRect || !el.style) return;
     var prevTid = pressAfterglowTimers.get(el);
@@ -1000,7 +966,6 @@
       capsuleGlowTimers.set(capGroup, ctid);
     }
   }
-
   function getSpringProfile(el) {
     if (isConcentricInlineControl(el)) {
       return {
@@ -1091,7 +1056,6 @@
       upVel: { vx: 0, vy: -128, vsx: -1.85, vsy: 2.95 }
     };
   }
-
   window.__lgGetSpringProfile = getSpringProfile;
   function ensureSpring(el) {
     var st = springStates.get(el);
@@ -1112,7 +1076,6 @@
     }
     return st;
   }
-
   function syncSpringTarget(st) {
     var p = st.prof;
     if (st.pressed) {
@@ -1132,7 +1095,6 @@
       st.tsy = 1;
     }
   }
-
   function wakeSpring(st) {
     if (reducedMotion || isMagneticDisabled() || !st || !st.el) return;
     activeSprings.add(st);
@@ -1141,7 +1103,6 @@
       springRaf = requestAnimationFrame(stepSprings);
     }
   }
-
   function resetAllSprings() {
     if (springRaf) {
       cancelAnimationFrame(springRaf);
@@ -1169,13 +1130,11 @@
     });
     activeSprings.clear();
   }
-
   function stepSprings(now) {
     var rawDt = (now - springLastT) / 1000;
     springLastT = now;
     var dt = Math.min(0.032, Math.max(0.001, rawDt || 0.016));
     var subDt = dt * 0.5;
-
     activeSprings.forEach(function (st) {
       var el = st.el;
       if (!el || !el.isConnected || el.disabled) {
@@ -1200,7 +1159,6 @@
         st.vsy += (-k * (st.sy - st.tsy) - c * st.vsy) * subDt;
         st.sy += st.vsy * subDt;
       }
-
       var sxClamped = Math.max(0.72, Math.min(1.28, st.sx));
       var syClamped = Math.max(0.72, Math.min(1.28, st.sy));
       var atRest =
@@ -1214,7 +1172,6 @@
         Math.abs(st.vy) < 0.4 &&
         Math.abs(st.vsx) < 0.005 &&
         Math.abs(st.vsy) < 0.005;
-
       if (atRest) {
         st.tx = 0; st.ty = 0; st.sx = 1; st.sy = 1;
         st.vx = 0; st.vy = 0; st.vsx = 0; st.vsy = 0;
@@ -1226,14 +1183,12 @@
           'scale(' + sxClamped.toFixed(4) + ',' + syClamped.toFixed(4) + ')';
       }
     });
-
     if (activeSprings.size > 0) {
       springRaf = requestAnimationFrame(stepSprings);
     } else {
       springRaf = 0;
     }
   }
-
   document.addEventListener('pointerover', function (ev) {
     if (reducedMotion || isMagneticDisabled() || ev.pointerType === 'touch' || !ev.target || !ev.target.closest) return;
     var btn = ev.target.closest(SPRING_SEL);
@@ -1253,7 +1208,6 @@
     syncSpringTarget(st);
     wakeSpring(st);
   }, { passive: true });
-
   document.addEventListener('pointerout', function (ev) {
     if (reducedMotion || isMagneticDisabled() || !ev.target || !ev.target.closest) return;
     var btn = ev.target.closest(SPRING_SEL);
@@ -1269,7 +1223,6 @@
     syncSpringTarget(st);
     wakeSpring(st);
   }, { passive: true });
-
   document.addEventListener('pointerdown', function (ev) {
     if (isGoogleDarkTheme() || ev.button !== 0 || !ev.target || !ev.target.closest) return;
     var inStarmapCanvas = Boolean(ev.target.closest('.mem-starmap-canvas-wrap'));
@@ -1303,7 +1256,6 @@
         window.addEventListener('pointercancel', releaseCardGlow, true);
       }
     }
-
     var btn = ev.target.closest(SPRING_SEL);
     if (!btn || isCardEaseElement(btn)) return;
     var opensUpdaterModal = btn.id === 'openUpdaterBtn' || Boolean(btn.dataset && btn.dataset.triggerClick === 'openUpdaterBtn');
@@ -1329,7 +1281,6 @@
       window.addEventListener('pointercancel', simpleRel, true);
       return;
     }
-
     btn.classList.remove('is-stagger-pop');
     var st = ensureSpring(btn);
     st.pressed = true;
@@ -1341,7 +1292,6 @@
     st.vsy += st.prof.downVel.vsy;
     syncSpringTarget(st);
     wakeSpring(st);
-
     var release = function (upEv) {
       window.removeEventListener('pointerup', release, true);
       window.removeEventListener('pointercancel', release, true);
@@ -1366,7 +1316,6 @@
     window.addEventListener('pointerup', release, true);
     window.addEventListener('pointercancel', release, true);
   }, { passive: true });
-
   // 键盘 Space / Enter 操作按钮时同步触发弹簧按压与回弹
   document.addEventListener('keydown', function (ev) {
     if (reducedMotion || isMagneticDisabled() || ev.repeat || (ev.key !== 'Enter' && ev.key !== ' ')) return;
@@ -1401,7 +1350,6 @@
     syncSpringTarget(st);
     wakeSpring(st);
   });
-
   // ── 2b. Apple iOS 26 / Kyant0 LiquidToggle 液滴拨杆开关物理引擎（110ms/330ms 非对称临界阻尼弹簧 + 1.68×1.52 扁椭球放大 + 滞后 gelSpring + 内部轨道折射）──
   (function initLiquidToggleEngine() {
     var EXCLUDED_CHK_SEL = '[data-slang-select], [data-sticker-select], #slangCandidateSelectAll, #slangConfirmedSelectAll, #slangRejectedSelectAll, .sticker-select-check';
@@ -1429,7 +1377,6 @@
     var D_SKEW = 20.5;
     var MAX_OVER_P = 0.20;
     var OVER_TAU_PX = 22.0;
-
     function isToggleBypassed() {
       if (reducedMotion || isGoogleDarkTheme()) return true;
       var root = document.documentElement;
@@ -1569,7 +1516,6 @@
       toggleLastT = now;
       var sub = dt * 0.25;
       var noMag = isNoMag();
-
       activeToggles.forEach(function (st) {
         if (!st.wrap || !st.wrap.isConnected) {
           clearToggleVars(st);
@@ -1582,16 +1528,13 @@
         for (var i = 0; i < 4; i++) {
           st.vp += ((st.tp - st.p) * kPos - st.vp * dPos) * sub;
           st.p += st.vp * sub;
-
           var kPr = st.tPress > st.pressP ? K_PRESS_FORM : K_PRESS_SUB;
           var dPr = st.tPress > st.pressP ? D_PRESS_FORM : D_PRESS_SUB;
           st.vPress += ((st.tPress - st.pressP) * kPr - st.vPress * dPr) * sub;
           st.pressP += st.vPress * sub;
-
           var tGel = noMag ? 0 : Math.min(0.20, Math.abs(st.vp) * 0.024);
           st.vGel += ((tGel - st.gel) * K_GEL - st.vGel * D_GEL) * sub;
           st.gel += st.vGel * sub;
-
           var absOver = Math.min(1, Math.abs(st.overRatio));
           var pr = Math.max(0, Math.min(1.02, st.pressP));
           var gelNow = Math.max(0, Math.min(0.24, st.gel));
@@ -1602,13 +1545,11 @@
           st.sx += st.vsx * sub;
           st.vsy += ((tsy - st.sy) * K_SCALE - st.vsy * D_SCALE) * sub;
           st.sy += st.vsy * sub;
-
           var tSkew = noMag ? 0 : Math.max(-10, Math.min(10, -st.vp * 0.75 - st.overRatio * 4.5));
           st.vSkew += ((tSkew - st.skew) * K_SKEW - st.vSkew * D_SKEW) * sub;
           st.skew += st.vSkew * sub;
         }
         writeToggleVars(st);
-
         var targetSx = 1 + 0.68 * st.tPress + Math.min(1, Math.abs(st.overRatio)) * 0.14;
         var targetSy = 1 + 0.52 * st.tPress - Math.min(1, Math.abs(st.overRatio)) * 0.11;
         var targetSkew = noMag ? 0 : Math.max(-10, Math.min(10, -st.overRatio * 4.5));
@@ -1645,7 +1586,6 @@
         toggleRaf = requestAnimationFrame(stepToggles);
       }
     }
-
     document.addEventListener('click', function (ev) {
       if (!suppressedClickInput) return;
       if (performance.now() <= suppressedClickUntil) {
@@ -1659,7 +1599,6 @@
       }
       suppressedClickInput = null;
     }, true);
-
     document.addEventListener('pointerdown', function (ev) {
       if (ev.button !== undefined && ev.button !== 0) return;
       if (isToggleBypassed()) return;
@@ -1694,7 +1633,6 @@
       window.__lgToggleDragging = true;
       kickToggle(st);
     }, { passive: true });
-
     window.addEventListener('pointermove', function (ev) {
       if (!activeDrag) return;
       var d = activeDrag;
@@ -1739,7 +1677,6 @@
       st.tp = nextTp;
       kickToggle(st);
     }, { passive: true });
-
     function releaseActiveToggle(ev) {
       if (!activeDrag) return;
       var d = activeDrag;
@@ -1785,7 +1722,6 @@
     window.addEventListener('pointerup', releaseActiveToggle, true);
     window.addEventListener('pointercancel', releaseActiveToggle, true);
     window.addEventListener('blur', releaseActiveToggle);
-
     function animateToggleInputSync(targetEl, fromChangeEvent) {
       if (isToggleBypassed()) return null;
       var host = resolveToggleTarget(targetEl, true);
@@ -1813,12 +1749,10 @@
       kickToggle(st);
       return st;
     }
-
     // 捕获阶段监听 change：保证即使业务层在冒泡回调中同步锁住 input，滑块弹簧与轨道液态填充也能第一时间完整起跳
     document.addEventListener('change', function (ev) {
       animateToggleInputSync(ev.target, true);
     }, true);
-
     window.__lgToggleEngine = {
       getState: function (el) {
         var host = resolveToggleTarget(el, true);
@@ -1830,7 +1764,6 @@
       resolveHost: resolveToggleTarget
     };
   })();
-
   var ptrClient = { x: window.innerWidth * 0.4, y: window.innerHeight * 0.3, active: 0 };
   var ptrTarget = null;
   var lastLitMetric = null;
@@ -1926,7 +1859,6 @@
       } else {
         lastLitMetric = null;
       }
-
       var inStarmapStage = Boolean(ptrTarget && ptrTarget.closest && ptrTarget.closest('.mem-starmap-canvas-wrap'));
       var curCard = (!curMetric && !inStarmapStage && ptrTarget && ptrTarget.closest) ? ptrTarget.closest('.card') : null;
       if (lastLitCard && lastLitCard !== curCard && lastLitCard !== pressedCardGlowEl) {
@@ -1942,7 +1874,6 @@
       }
     });
   }, { passive: true });
-
   // ── 3. 顶栏光学实验室面板交互 + /api/ui-prefs 跨端持久化同步 ──
   var tunerBtn = document.getElementById('lgTunerBtn');
   var tunerPop = document.getElementById('lgTunerPop');
@@ -2117,7 +2048,6 @@
         syncCcVSliderVisual(input);
         input.addEventListener('input', function () { syncCcVSliderVisual(input); });
         input.addEventListener('change', function () { syncCcVSliderVisual(input); });
-
         var dragging = false;
         function applyClientY(clientY) {
           if (input.disabled) return;

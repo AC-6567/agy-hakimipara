@@ -939,6 +939,17 @@
           <span class="meta">加载中…</span>
         </div>
         <div class="meta" id="compPromptPreview" style="margin-top:8px;opacity:.85"></div>
+        <details class="settings-group u-mt-8">
+          <summary class="u-summary-title">自定义 6 时段生活轨迹词池（贴合角色卡人设，多项用 ｜ 分隔，留空用默认）</summary>
+          <div class="settings-content" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:8px">
+            <label class="meta u-m-0">00:00-07:30 深夜/睡眠<input type="text" data-comp-slot-pool="dawn" placeholder="如：安静浅眠 ｜ 深夜整理手记"></label>
+            <label class="meta u-m-0">07:30-10:30 清晨/上午<input type="text" data-comp-slot-pool="morning" placeholder="如：晨跑拉伸后冲手冲咖啡 ｜ 早读工作"></label>
+            <label class="meta u-m-0">10:30-13:30 午间/午休<input type="text" data-comp-slot-pool="noon" placeholder="如：吃自制轻食便当 ｜ 窗边小憩片刻"></label>
+            <label class="meta u-m-0">13:30-17:30 下午时段<input type="text" data-comp-slot-pool="afternoon" placeholder="如：专注处理课业与资料 ｜ 泡茶阅读"></label>
+            <label class="meta u-m-0">17:30-21:30 傍晚/晚间<input type="text" data-comp-slot-pool="evening" placeholder="如：晚饭后散步听古典乐 ｜ 练琴复盘"></label>
+            <label class="meta u-m-0">21:30-24:00 夜间收尾<input type="text" data-comp-slot-pool="night" placeholder="如：关掉大灯看书收尾 ｜ 准备准点入睡"></label>
+          </div>
+        </details>
       </div>
 
       <div id="agyDailyScheduleBox" class="lg-inset-box" style="margin-top:16px">
@@ -971,6 +982,13 @@
           <input type="text" id="agySchSpecialReq" placeholder="当日特别安排（如：下午和群友去看电影）" style="flex:1;min-width:200px" aria-label="当日特别要求">
           <button type="button" class="small" id="agySchRegenBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 1.9 4.8L18.8 9.7l-4.9 1.9L12 16.5l-1.9-4.9L5.2 9.7l4.9-1.9Z"/><path d="M18.5 16.5v3.5M16.8 18.2h3.5"/></svg>重新生成当前页日程</button>
         </div>
+        <details class="settings-group u-mt-8">
+          <summary class="u-summary-title">自定义日程类型模板 (dayTypes · 可开关或改写大纲以贴合角色人设，点击上方「保存设置」生效)</summary>
+          <div class="settings-content">
+            <div id="agySchDayTypesList" style="display:flex;flex-direction:column;gap:8px"></div>
+            <div class="row" style="margin-top:8px;gap:8px"><button type="button" class="small" id="agySchResetDayTypesBtn">恢复默认 6 套日程模板</button><span class="meta">关闭不合人设的模板（如摸鱼/宅家）或直接改写大纲即可彻底避免人设冲突。</span></div>
+          </div>
+        </details>
         <div id="agySchTimeline" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(220px,100%),1fr));gap:8px;margin-top:10px">
           <span class="meta">加载 AGY 每日日程中…</span>
         </div>

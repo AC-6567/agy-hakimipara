@@ -359,12 +359,18 @@ export function createTokenAndModeLifecycle({
   }
 
   function modeAllowed(key, kind, id, cfg, mode, platform = '') {
-    if (mode === 'closed-agent') {
-      const checkFn = typeof isOwnerChatSessionKey === 'function' ? isOwnerChatSessionKey : isOwnerQqSessionKey;
-      return Boolean(checkFn?.(key));
-    }
     const parsed = parsePlatformKey(key);
     const effPlat = platform || parsed?.platform || '';
+    if (mode === 'closed-agent') {
+      const checkFn = typeof isOwnerChatSessionKey === 'function' ? isOwnerChatSessionKey : isOwnerQqSessionKey;
+      if (checkFn?.(key)) return true;
+      const checkKind = parsed?.kind || kind;
+      const checkId = String(parsed?.id ?? id ?? '').trim();
+      if (checkKind === 'private' && (!effPlat || effPlat === 'qq') && Array.isArray(cfg?.adminQQs) && cfg.adminQQs.some((a) => String(a).trim() === checkId)) {
+        return true;
+      }
+      return false;
+    }
     return allowed(kind, id, cfg, effPlat);
   }
 
@@ -416,8 +422,9 @@ export function createTokenAndModeLifecycle({
   function sessionPolicy(key) {
     const cfg = getCfg();
     const currentMode = getCurrentMode();
+    const adminsSig = Array.isArray(cfg?.adminQQs) && cfg.adminQQs.length ? cfg.adminQQs.map(String).join(',') : '';
     const ownerSig = currentMode === 'closed-agent'
-      ? `${cfg.ownerQQ ?? ''}|${(typeof resolveOwnerWechatUid === 'function' ? resolveOwnerWechatUid() : '') || cfg.wechat?.ownerWechatId || ''}`
+      ? `${cfg.ownerQQ ?? ''}|${adminsSig}|${(typeof resolveOwnerWechatUid === 'function' ? resolveOwnerWechatUid() : '') || cfg.wechat?.ownerWechatId || ''}`
       : null;
     return JSON.stringify([currentMode, modePreset(key, currentMode, cfg) ?? '', ownerSig]);
   }

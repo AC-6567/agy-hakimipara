@@ -49,6 +49,7 @@ import {
   resolveCompatibleClientLsModel,
   filterAccessibleClientModels,
   fetchClientLsQuotaSummary,
+  resolveQuotaModelFamily,
   fetchClientCascadeModelCatalog,
   buildCascadeConfigForModel,
   probeClientLsAvailableModels,
@@ -67,6 +68,7 @@ import {
   setClientConversationArchived,
   archiveClientConversationOnEndpoint,
   archiveClientConversationQuietly,
+  pruneRotatedArchiveQuietly,
 } from './client-ls/model-catalog-and-bootstrap.js';
 
 export {
@@ -85,6 +87,7 @@ export {
   resolveCompatibleClientLsModel,
   filterAccessibleClientModels,
   fetchClientLsQuotaSummary,
+  resolveQuotaModelFamily,
   buildCascadeConfigForModel,
   probeClientLsAvailableModels,
   discoverClientLanguageServer,
@@ -100,6 +103,7 @@ export {
   setClientConversationArchived,
   archiveClientConversationOnEndpoint,
   archiveClientConversationQuietly,
+  pruneRotatedArchiveQuietly,
   shouldRefreshMcpOnToolError,
 };
 

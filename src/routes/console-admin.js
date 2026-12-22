@@ -721,8 +721,11 @@ export function createConsoleAdminRoutes(ctx) {
       const body = await readBody();
       const id = String(body?.groupId ?? '').trim();
       const allowGroups = Array.isArray(cfg.allow?.groups) ? cfg.allow.groups.map(String) : [];
-      if (!id || !allowGroups.includes(id) || typeof body?.enabled !== 'boolean') {
-        sendJson({ ok: false, error: '请选择当前白名单中的群并指定开关状态' }, 400);
+      const bareGid = id.replace(/^(?:qq|wechat):(?:group:)?/i, '');
+      const gPlat = /^wechat:/i.test(id) ? 'wechat' : 'qq';
+      const groupPermitted = allowGroups.includes(id) || (bareGid && typeof ctx.allowed === 'function' && ctx.allowed('group', bareGid, cfg, gPlat));
+      if (!id || !groupPermitted || typeof body?.enabled !== 'boolean') {
+        sendJson({ ok: false, error: '请选择当前准入列表中的群并指定开关状态' }, 400);
         return true;
       }
       const selected = new Set(Array.isArray(cfg.proactiveGroupIds) ? cfg.proactiveGroupIds.map(String) : []);
@@ -749,7 +752,13 @@ export function createConsoleAdminRoutes(ctx) {
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/whitelist') {
-      sendJson({ allow: cfg.allow ?? { private: [], groups: [] }, deny: cfg.deny ?? { private: [], groups: [] }, ownerQQ: cfg.ownerQQ ?? null });
+      sendJson({
+        allow: cfg.allow ?? { private: [], groups: [] },
+        deny: cfg.deny ?? { private: [], groups: [] },
+        ownerQQ: cfg.ownerQQ ?? null,
+        adminQQs: Array.isArray(cfg.adminQQs) ? cfg.adminQQs : [],
+        accessMode: cfg.accessMode === 'blacklist' ? 'blacklist' : 'whitelist',
+      });
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/whitelist') {
@@ -806,11 +815,35 @@ export function createConsoleAdminRoutes(ctx) {
           return true;
         }
       }
+      let adminQQs = Array.isArray(cfg.adminQQs) ? cfg.adminQQs : [];
+      if (body.adminQQs !== undefined) {
+        try {
+          adminQQs = typeof ctx.normalizeAdminQQs === 'function'
+            ? ctx.normalizeAdminQQs(body.adminQQs, ownerQQ, { strict: true })
+            : [];
+        } catch (error) {
+          sendJson({ ok: false, error: error?.message ?? 'adminQQs 无效' }, 400);
+          return true;
+        }
+      } else if (ownerQQ != null) {
+        adminQQs = adminQQs.filter((x) => String(x) !== String(ownerQQ));
+      }
+      const accessMode = body.accessMode !== undefined
+        ? (String(body.accessMode).trim().toLowerCase() === 'blacklist' ? 'blacklist' : 'whitelist')
+        : (cfg.accessMode === 'blacklist' ? 'blacklist' : 'whitelist');
+      const nextAccessCfg = { ...cfg, allow, deny, ownerQQ, adminQQs, accessMode };
       file.allow = allow;
       file.deny = deny;
       file.ownerQQ = ownerQQ;
+      file.adminQQs = adminQQs;
+      file.accessMode = accessMode;
       const allowedGroups = new Set(allow.groups.map(String));
       const isProactiveGroupAllowed = (id) => {
+        if (accessMode === 'blacklist' && typeof ctx.allowed === 'function') {
+          const bare = String(id || '').replace(/^(?:qq|wechat):(?:group:)?/i, '');
+          const plat = /^wechat:/i.test(String(id || '')) ? 'wechat' : 'qq';
+          return Boolean(bare && ctx.allowed('group', bare, nextAccessCfg, plat));
+        }
         if (allowedGroups.has(id)) return true;
         if (/^\d+$/.test(id)) return allowedGroups.has(`qq:group:${id}`) || allowedGroups.has(`qq:${id}`);
         const mq = /^qq:(?:group:)?(\d+)$/i.exec(id);
@@ -840,10 +873,12 @@ export function createConsoleAdminRoutes(ctx) {
       cfg.allow = { private: allow.private, groups: allow.groups };
       cfg.deny = { private: deny.private, groups: deny.groups };
       cfg.ownerQQ = ownerQQ;
+      cfg.adminQQs = adminQQs;
+      cfg.accessMode = accessMode;
       ctx.reconcileSessionPolicies();
       try { ctx.sqliteMemory?.mergeOwnerAffectionNow?.(); } catch {}
-      log(`控制台：白名单已更新（群: ${allow.groups.join(',') || '无'}，私聊: ${allow.private.join(',') || '无'}，管理员: ${ownerQQ ?? '未设置'}）`);
-      sendJson({ ok: true, allow, deny, ownerQQ });
+      log(`控制台：准入设置已更新（模式: ${accessMode}，群白: ${allow.groups.join(',') || '无'}，群黑: ${deny.groups.join(',') || '无'}，主管理员: ${ownerQQ ?? '未设置'}，副管理员: ${adminQQs.join(',') || '无'}）`);
+      sendJson({ ok: true, allow, deny, ownerQQ, adminQQs, accessMode });
       return true;
     }
 

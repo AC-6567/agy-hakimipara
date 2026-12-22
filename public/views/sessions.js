@@ -194,17 +194,26 @@ function draftSetHasSessionTarget(set, platform, kind, rawId) {
   return false;
 }
 
+function isBlacklistAccessModeUi() {
+  return document.getElementById('obAccessMode')?.value === 'blacklist';
+}
+
 function toggleKeyInWhitelistDraft(key, nextChecked) {
   const parsed = parseUnifiedSessionKey(key);
   if (!parsed || parsed.isBili || (parsed.kind !== 'group' && parsed.kind !== 'private')) return;
   if (parsed.platform !== 'qq' && parsed.platform !== 'wechat') return;
   const rawId = parsed.rawId;
   if (!/^\d+$/.test(rawId)) return;
-  const inputId = parsed.kind === 'group' ? 'obAllowGroups' : 'obAllowPrivate';
+  const isBl = isBlacklistAccessModeUi();
+  const inputId = isBl
+    ? (parsed.kind === 'group' ? 'obDenyGroups' : 'obDenyPrivate')
+    : (parsed.kind === 'group' ? 'obAllowGroups' : 'obAllowPrivate');
   const set = readDraftIdSetSafe(inputId);
-  const currentlyOn = draftSetHasSessionTarget(set, parsed.platform, parsed.kind, rawId);
-  const enable = typeof nextChecked === 'boolean' ? nextChecked : !currentlyOn;
-  if (enable) {
+  const inSet = draftSetHasSessionTarget(set, parsed.platform, parsed.kind, rawId);
+  const currentlyAllowed = isBl ? !inSet : inSet;
+  const enable = typeof nextChecked === 'boolean' ? nextChecked : !currentlyAllowed;
+  const shouldAddToSet = isBl ? !enable : enable;
+  if (shouldAddToSet) {
     if (parsed.platform === 'wechat') {
       set.add(`wechat:${parsed.kind}:${rawId}`);
     } else if (hasPeerPlatformEntity('qq', parsed.kind, rawId)) {
@@ -297,7 +306,11 @@ function maybeSwitchSessionsFilterForEmptySetup() {
 function buildUnifiedTargetRows() {
   const draftGroups = readDraftIdSetSafe('obAllowGroups');
   const draftPrivate = readDraftIdSetSafe('obAllowPrivate');
+  const draftDenyGroups = readDraftIdSetSafe('obDenyGroups');
+  const draftDenyPrivate = readDraftIdSetSafe('obDenyPrivate');
   const draftOwner = String(document.getElementById('obOwnerQQ')?.value || '').trim();
+  const draftAdmins = readDraftIdSetSafe('obAdminQQs');
+  const isBlMode = isBlacklistAccessModeUi();
   const map = new Map();
 
   const ensureRow = (rawKey) => {
@@ -350,6 +363,19 @@ function buildUnifiedTargetRows() {
     const plat = tok.platform === 'wechat' ? 'wechat' : 'qq';
     ensureRow(`${plat}:private:${tok.rawId}`);
   }
+  for (const gid of draftDenyGroups) {
+    const tok = parseWhitelistDraftToken(gid, 'group');
+    if (!tok || (tok.explicitKind && tok.explicitKind !== 'group')) continue;
+    ensureRow(`${tok.platform === 'wechat' ? 'wechat' : 'qq'}:group:${tok.rawId}`);
+  }
+  for (const uid of draftDenyPrivate) {
+    const tok = parseWhitelistDraftToken(uid, 'private');
+    if (!tok || (tok.explicitKind && tok.explicitKind !== 'private')) continue;
+    ensureRow(`${tok.platform === 'wechat' ? 'wechat' : 'qq'}:private:${tok.rawId}`);
+  }
+  for (const adm of draftAdmins) {
+    if (/^\d+$/.test(adm)) ensureRow(`qq:private:${adm}`);
+  }
   if (obLoadedGroupsMeta instanceof Map) {
     for (const [gid, g] of obLoadedGroupsMeta.entries()) {
       const gidStr = String(gid || '').trim();
@@ -374,11 +400,16 @@ function buildUnifiedTargetRows() {
     const s = row.session;
     const g = row.groupMeta;
     const f = row.friendMeta;
+    const isPrimaryOwner = (row.kind === 'private' && row.platform !== 'wechat' && Boolean(draftOwner) && row.rawId === draftOwner) || Boolean(s?.owner);
+    const isSecondaryAdmin = row.kind === 'private' && row.platform !== 'wechat' && !isPrimaryOwner && draftAdmins.has(row.rawId);
+    const isOwner = isPrimaryOwner;
+    const isDenied = !row.isBili && draftSetHasSessionTarget(row.kind === 'group' ? draftDenyGroups : draftDenyPrivate, row.platform, row.kind, row.rawId);
     const whitelisted = row.isBili
       ? true
-      : draftSetHasSessionTarget(row.kind === 'group' ? draftGroups : draftPrivate, row.platform, row.kind, row.rawId);
+      : (isDenied
+        ? false
+        : ((isPrimaryOwner || isSecondaryAdmin) ? true : (isBlMode ? true : draftSetHasSessionTarget(row.kind === 'group' ? draftGroups : draftPrivate, row.platform, row.kind, row.rawId))));
     const inEnabledBucket = whitelisted || Boolean(s);
-    const isOwner = (row.kind === 'private' && row.platform !== 'wechat' && Boolean(draftOwner) && row.rawId === draftOwner) || Boolean(s?.owner);
 
     let displayName = String(s?.displayName || '').trim();
     if (!displayName && row.kind === 'group' && g?.group_name) displayName = String(g.group_name).trim();
@@ -398,6 +429,7 @@ function buildUnifiedTargetRows() {
       whitelisted,
       inEnabledBucket,
       isOwner,
+      isSecondaryAdmin,
       displayName,
       nickname,
       remark,
@@ -865,13 +897,14 @@ function renderUnifiedSessionsTableCore() {
     return;
   }
 
-  let html = '<table><tr><th style="width:68px">白名单</th><th>会话 / 名称</th><th>上下文水位</th><th>唤醒状态</th><th>最近发言</th><th>操作</th></tr>';
+  const isBlHeader = isBlacklistAccessModeUi();
+  let html = `<table><tr><th style="width:68px">${isBlHeader ? '准入' : '白名单'}</th><th>会话 / 名称</th><th>上下文水位</th><th>唤醒状态</th><th>最近发言</th><th>操作</th></tr>`;
   for (const x of filtered) {
     const s = x.session;
     const typeTag = x.isBili
       ? '<span class="pill b">B站</span>'
       : (x.kind === 'private' ? '<span class="pill b">私聊</span>' : '<span class="pill g">群</span>');
-    const ownerTag = x.isOwner ? ' <span class="pill r">管理员</span>' : '';
+    const ownerTag = x.isOwner ? ' <span class="pill r">主管理员</span>' : (x.isSecondaryAdmin ? ' <span class="pill y">副管理员</span>' : '');
     const customRole = sessionRoleOverridesCache[x.key] || '';
     const roleTag = customRole ? ` <span class="pill b" style="font-size:11px;padding:1px 6px" title="本会话专属人设">${esc(customRole)}</span>` : '';
     const wakeOv = x.kind === 'group' ? resolveWakeOverrideEntry(x.key) : null;
@@ -896,16 +929,19 @@ function renderUnifiedSessionsTableCore() {
     const subHtml = subParts.join(' · ');
     const compactLabel = x.displayName ? `${x.displayName} (${x.key})` : x.key;
 
+    const wlTitle = isBlHeader
+      ? (x.whitelisted ? '准入开启（点击拉黑拦截）' : '已拉黑拦截（点击解除拉黑）')
+      : (x.whitelisted ? '白名单已开启（点击关闭）' : '未加入白名单（点击开启）');
     const wlCell = x.isBili
       ? '<span class="pill b" title="B 站通道独立管理">B站</span>'
-      : `<label class="v2-switch" title="${x.whitelisted ? '白名单已开启（点击关闭）' : '未加入白名单（点击开启）'}"><input type="checkbox" role="switch" aria-checked="${x.whitelisted ? 'true' : 'false'}" data-wl-toggle-key="${esc(x.key)}"${x.whitelisted ? ' checked' : ''} aria-label="切换 ${esc(compactLabel)} 白名单"><span></span></label>`;
+      : `<label class="v2-switch" title="${wlTitle}"><input type="checkbox" role="switch" aria-checked="${x.whitelisted ? 'true' : 'false'}" data-wl-toggle-key="${esc(x.key)}"${x.whitelisted ? ' checked' : ''} aria-label="切换 ${esc(compactLabel)} 准入"><span></span></label>`;
 
     let ctxCell = '';
     if (s) {
       const ctx = s.context || {};
       const { enabled, tok, maxTok, maxTurns, pct, overTok, warnTok } = getSessionContextMeter(s, cg);
       const meterCls = overTok ? ' over' : (warnTok ? ' warn' : '');
-      const offNote = !x.whitelisted ? ' <span class="pill" style="font-size:11px;opacity:.8">白名单已关</span>' : '';
+      const offNote = !x.whitelisted ? ` <span class="pill" style="font-size:11px;opacity:.8">${isBlHeader ? '已拉黑' : '白名单已关'}</span>` : '';
       const overBadge = overTok ? ' <span class="pill r" style="font-size:11px;padding:1px 6px">超限</span>' : '';
       const limitLabel = enabled ? ` / ${esc(fmtCtxTokens(maxTok))}${overBadge}` : ' · 护栏未启用';
       const tokLine = `<span>${esc(fmtCtxTokens(tok))}${limitLabel}</span>`
@@ -1082,9 +1118,11 @@ function syncDrawerWhitelistButton() {
   btn.hidden = false;
   const isGroup = parsed.kind === 'group';
   const rawId = parsed.rawId;
-  const set = readDraftIdSetSafe(isGroup ? 'obAllowGroups' : 'obAllowPrivate');
-  const on = draftSetHasSessionTarget(set, parsed.platform, parsed.kind, rawId);
-  btn.textContent = on ? '移出白名单' : '+ 加入白名单';
+  const isBl = isBlacklistAccessModeUi();
+  const set = readDraftIdSetSafe(isBl ? (isGroup ? 'obDenyGroups' : 'obDenyPrivate') : (isGroup ? 'obAllowGroups' : 'obAllowPrivate'));
+  const inSet = draftSetHasSessionTarget(set, parsed.platform, parsed.kind, rawId);
+  const on = isBl ? !inSet : inSet;
+  btn.textContent = isBl ? (on ? '加入黑名单拦截' : '解除黑名单') : (on ? '移出白名单' : '+ 加入白名单');
   btn.classList.toggle('primary', !on);
 }
 

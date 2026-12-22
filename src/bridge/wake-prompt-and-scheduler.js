@@ -12,7 +12,7 @@ import { truncateText, truncateTextTail } from '../md-to-plain.js';
 import { buildOwnerAlarmPrompt, buildOwnerProactivePrompt, buildOwnerProactiveToolGuide, classifyOwnerProactiveEvent, containsGoodnightKeyword, deriveOwnerSleepWindow, normalizeOwnerEventAlarm, resolveOwnerProactiveSlot } from '../owner-proactive.js';
 import { resolveCircadianPhase } from '../companion-state.js';
 import { parsePlatformKey, isGroupSessionKey, isPrivateSessionKey } from '../platform-key.js';
-import { resolveTurnComposerOwnerContext, resolveTurnReadOnlyPolicy, sniffWakePromptIntents } from '../v2-hybrid-speedup.js';
+import { hasExplicitBiliWatchIntent, resolveTurnComposerOwnerContext, resolveTurnReadOnlyPolicy, sniffWakePromptIntents } from '../v2-hybrid-speedup.js';
 import { canBackfillVision, pickBackfillableImages } from '../async-vision-backfill.js';
 import { looksLikeUnfinished } from '../v2-wait.js';
 import { buildThinShellProtocolBlock, filterExtensionExtraPromptOnDemand, hasQueryRelevanceOverlap, isOnDemandPromptProfile, isThinShellPromptProfile, resolvePromptProfileFromConfig } from '../prompt-profile.js';
@@ -131,12 +131,13 @@ export function createWakePromptAndScheduler(deps) {
     ? isOwnerChatSessionKey
     : isOwnerQqSessionKey;
 
-  function appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, messageId, media = [], userId = null, forwardIds = [], receivedAt = 0, habitEvidence = false) {
+  function appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, messageId, media = [], userId = null, forwardIds = [], receivedAt = 0, habitEvidence = false, quotedMessageId = null) {
     sender = sanitizeDisplayName(sender) || String(userId ?? '未知');
     const st = getSocialV2State(key);
     const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
     const unreadLimit = Number(cfg.socialV2?.context?.unreadLimit) || 30;
     const msgId = messageId != null && String(messageId) !== '' ? String(messageId) : null;
+    const quotedMsgId = quotedMessageId != null && String(quotedMessageId).trim() !== '' ? String(quotedMessageId).trim() : null;
     const dedupId = msgId ? `${key}:${msgId}` : null;
     if (dedupId && seenMessageIds.has(dedupId)) return;
     if (dedupId) {
@@ -167,6 +168,7 @@ export function createWakePromptAndScheduler(deps) {
     const msg = {
       seq: (st.lastUnreadSeq || 0) + 1,
       messageId: msgId,
+      ...(quotedMsgId ? { quotedMessageId: quotedMsgId } : {}),
       sender,
       userId: userId != null ? String(userId) : null,
       text: truncateText(String(textContent), 200),
@@ -177,7 +179,9 @@ export function createWakePromptAndScheduler(deps) {
       ownerLabel: effectiveIsOwner
         ? (String(key || '').startsWith('wechat:')
           ? `管理员（微信 ${userId ?? cfg.wechat?.ownerWechatId ?? ''}）`
-          : `管理员（ownerQQ ${cfg.ownerQQ ?? ''}）`)
+          : (cfg.ownerQQ != null && String(userId ?? '') === String(cfg.ownerQQ)
+            ? `管理员（ownerQQ ${cfg.ownerQQ}）`
+            : `副管理员（adminQQ ${userId ?? ''}）`))
         : '',
       isSelf: false,
       media: safeMedia,
@@ -692,7 +696,7 @@ export function createWakePromptAndScheduler(deps) {
     const imagegenAllowedForSession = refImageStore?.imagegenGuard?.isSessionWhitelisted
       ? (refImageStore.imagegenGuard.isSessionWhitelisted({ sessionKey: key, isOwner: checkOwnerChat(key) })?.allowed !== false)
       : true;
-    const effectiveNeedsImageGen = Boolean(intentSniff.needsImageGen && imagegenAllowedForSession && (!onDemandActive || reason !== 'bootstrap'));
+    const effectiveNeedsImageGen = Boolean((intentSniff.needsImageGen || intentSniff.needsImageDelivery) && imagegenAllowedForSession && (!onDemandActive || reason !== 'bootstrap'));
     const isAgyNativeStudio = studioCfg.provider === 'agy-native';
     const hasOpenAiStudio = studioCfg.provider === 'openai-compat' && Boolean(studioCfg.apiKey);
     const hasComfyUiStudio = studioCfg.provider === 'comfyui' && Boolean(studioCfg.comfyuiBaseUrl);
@@ -786,10 +790,12 @@ export function createWakePromptAndScheduler(deps) {
     const composerLine = composerReady ? `【AI 编曲工坊】当对方要求作曲、编曲或弹一首曲子时，直接调用受控工具 \`qq_compose_music(key="${key}", token="${st.agentToken}", score={title, tempo, timeSignature:[4,4], tracks:[{instrument:"acoustic_grand_piano", volume:95, notes:[["E4",0,1,88]]}]}, replyText="简短自然回复", throughSeq)\` 提交结构化乐谱并后台渲染发曲（切勿把大段 JSON 乐谱直接发进聊天框）。\n\n` : '';
     const boundBiliPeer = (isGroupSessionKey(key) && lastIncomingMsg?.userId) ? findBiliMemberBindingByGroupUser(cfg.bilibili, { platform: key.startsWith('wechat:') ? 'wechat' : 'qq', groupId: parsePlatformKey(key)?.id || '', userId: String(lastIncomingMsg.userId) }) : null;
     const biliBindHint = boundBiliPeer ? `【跨端熟人识别】本轮发言群友「${boundBiliPeer.nickname || lastIncomingMsg?.sender || boundBiliPeer.userId}」对应已绑定的 B 站白名单好友 UID:${boundBiliPeer.mid}。\n\n` : '';
+    const explicitBiliWatch = intentSniff.needsBili && hasExplicitBiliWatchIntent({ unreadMessages: st.unread, recentMessages: scopedSt.recentMessages, wakeReason: reason, isPrivate: isPrivateSessionKey(key), isOwner: checkOwnerChat(key), directedWake: isDirectedWakeReason(reason), selfNames: selfNameCandidates });
+    const biliTokArg = isCliProcessIdentityBound() ? '' : `, token="${st.agentToken}"`;
     const biliLine = biliBindHint + ((intentSniff.needsBili && v2ToolEnabled('biliReadVideo'))
-      ? (isCliProcessIdentityBound()
-        ? '【看 B 站视频】当消息里出现 BV 号、av 号、`bilibili.com` / `b23.tv` / `bili2233.cn` 短链或哔哩哔哩小程序卡片时，先调用 `bili_read_video(target)` 读取标题、UP主、字幕/3×3 九宫格画面与热评；需要原生多模态看连续画面并听音轨时传 `visual="native"`，拿到 `filePath` 后立即调 `read_file(Path=filePath)` 观看，切勿直接说打不开视频。\n\n'
-        : `【看 B 站视频】当消息里出现 BV 号、av 号、\`bilibili.com\` / \`b23.tv\` / \`bili2233.cn\` 短链或哔哩哔哩小程序卡片时，先调用 \`bili_read_video(target, token="${st.agentToken}")\` 读取标题、UP主、字幕/3×3 九宫格画面与热评；需要原生多模态看连续画面并听音轨时传 \`visual="native"\`，拿到 \`filePath\` 后立即调 \`read_file(Path=filePath)\` 观看，切勿直接说打不开视频。\n\n`)
+      ? (explicitBiliWatch
+        ? `【看 B 站视频（已确认明确指向意图）】对方已明确让你看 B 站视频/卡片：先调用 \`bili_read_video(target${biliTokArg})\` 解析信息并落盘本地 mp4（优先 720P；群友 10 分钟内完整看、超长自动拼头尾各 5 分钟，主人 30 分钟内完整看、超长自动拼头尾各 15 分钟）；若返回 \`video.filePath\` 则立即调 \`read_file(Path=video.filePath)\` 原生看画面听声音，看完后顺手调 \`bili_read_video(target, saveNote="关键画面/台词/梗点与观感"${biliTokArg})\` 写入 3 天看片笔记再在群里自然发表评论（本地视频仅缓存 1 天，3 天内再次聊到命中 \`alreadyWatched=true\` 时直接用看片笔记回复，切勿重复观看消耗 token）。\n\n`
+        : '【B 站链接克制】本轮群内出现了 B 站链接或小程序卡片，但群友并未明确 @ 你或要求你看视频：**严禁主动调用 `bili_read_video` 下载或用 `read_file` 看视频**，也不要强行抢答评片；仅凭已有标题随口搭话或直接潜水即可。\n\n')
       : '');
     const lazyToolHintLine = providerActive ? '' : intentSniff.compactLazyHint || '';
     const preSleepEnabled = cfg.socialV2?.wake?.preSleepWaitEnabled === true && !isPrivateSessionKey(key);
@@ -946,11 +952,15 @@ export function createWakePromptAndScheduler(deps) {
       }
     }
     const isReadOnlyFastTurn = Boolean(fastTagEnabled && turnRoPolicy.enforceTextReadOnly && !preSleepEnabled);
-    const effectiveTokenLine = isReadOnlyFastTurn
+    const recallActionUnlocked = Boolean(intentSniff.needsReactionOrRecall && (v2ToolEnabled('recallMessage') || v2ToolEnabled('reactEmoji')) && (!turnRoPolicy.enforceActionGate || turnRoPolicy.allowedCategories?.includes('reactionOrRecall')));
+    const recallActionHint = recallActionUnlocked
+      ? `【撤回/贴表情已按需解锁】本轮已放行 qq_recall_message(key="${key}"${biliTokArg}, messageId="待撤回的自身消息ID：优先取触发消息的 quotedMessageId，或 recent 中 isSelf 消息的 messageId") 与 qq_react_emoji(key="${key}"${biliTokArg}, messageId, emojiId)；调完动作后同轮直接输出 <cat-reply seq="快照readThroughSeq">...</cat-reply> 或 <cat-silent seq="快照readThroughSeq"/> 收尾（常规发话仍走标签，勿调 qq_send_text）。\n\n`
+      : '';
+    const effectiveTokenLine = (isReadOnlyFastTurn
       ? (isCliProcessIdentityBound()
-        ? `【目标会话】${key}${thinShellActive ? '' : '（本轮为免写工具极速直出回合，收尾请直接单轮输出 <cat-reply> / <cat-silent/> / <lookup/>。必要时可使用本轮可用的只读媒体工具，本会话身份已由 CLI 绑定，传 key 并省略 token）'}\n\n`
-        : `【目标会话】${key}${thinShellActive ? `（只读工具 token="${st.agentToken}"）` : `（本轮已锁定发消息写工具，请单轮直出标签响应；仅调用只读辅助工具时传 token="${st.agentToken}"）`}\n\n`)
-      : tokenLine;
+        ? `【目标会话】${key}${thinShellActive ? '' : '（本轮为免写工具极速直出回合，收尾请直接单轮输出 <cat-reply> / <cat-silent/> / <lookup/>。必要时可使用本轮已放行的辅助工具，本会话身份已由 CLI 绑定，传 key 并省略 token）'}\n\n`
+        : `【目标会话】${key}${thinShellActive ? `（本轮工具 token="${st.agentToken}"）` : `（本轮已锁定发文字写工具，请单轮直出标签响应；调用本轮已放行的辅助工具时传 token="${st.agentToken}"）`}\n\n`)
+      : tokenLine) + recallActionHint;
     const effectiveAffectionGuideLine = (fastTagEnabled && !preSleepEnabled && affectionGuideLine)
       ? '【好感度姿态(-20~100)】按画像关系分展现亲疏态度；若本轮对方明显暖心投缘(+1~+5)或无礼冒犯(-2~-8)，直接在 `<cat-reply affection="+2" target="对方昵称或QQ号" reason="简短原因">` 属性中附带（平淡日常无需填）。\n\n'
       : affectionGuideLine;

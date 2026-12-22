@@ -1394,6 +1394,12 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
           if (ck) seenKeys.add(ck);
         }
       };
+      const checkSessionPermitted = (rawKey) => {
+        const m = /^(?:(qq|wechat):)?(group|private):(\S+)$/i.exec(String(rawKey ?? '').trim());
+        if (!m) return true;
+        if (typeof ctx.allowed !== 'function') return true;
+        return Boolean(ctx.allowed(m[2].toLowerCase(), m[3], ctx.cfg, m[1] ? m[1].toLowerCase() : 'qq'));
+      };
       for (const [key, st] of ctx.socialV2.conversations) {
         addSeen(key);
         const wakeTimes = Array.isArray(st.wakeTimes) ? st.wakeTimes : [];
@@ -1402,6 +1408,7 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
         const wakeOverride = typeof ctx.resolveSessionWakeOverrideV2 === 'function' ? ctx.resolveSessionWakeOverrideV2(key) : null;
         list.push({
           key,
+          isAllowed: checkSessionPermitted(key),
           wakeConfig: st.wakeConfig,
           sessionWakePreset: wakeOverride?.preset || '',
           modelOverride: resolveModelOv(key),
@@ -1434,9 +1441,20 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
         if (/^(?:qq|wechat):group:/i.test(cand)) return cand;
         return `qq:group:${bareId}`;
       };
-      for (const g of (Array.isArray(ctx.cfg?.allow?.groups) ? ctx.cfg.allow.groups : [])) {
-        const gk = normalizeAllowGroup(g);
-        if (gk) candidateGroupKeys.push(gk);
+      if (ctx.cfg?.accessMode === 'blacklist') {
+        const cachedGroups = typeof ctx.getMemContactsCached === 'function' ? (ctx.getMemContactsCached()?.groups || []) : [];
+        for (const g of cachedGroups) {
+          const gid = String(g?.group_id ?? g?.id ?? '').trim();
+          if (!gid) continue;
+          const plat = g?.platform === 'wechat' ? 'wechat' : 'qq';
+          const gk = `${plat}:group:${gid}`;
+          if (checkSessionPermitted(gk)) candidateGroupKeys.push(gk);
+        }
+      } else {
+        for (const g of (Array.isArray(ctx.cfg?.allow?.groups) ? ctx.cfg.allow.groups : [])) {
+          const gk = normalizeAllowGroup(g);
+          if (gk) candidateGroupKeys.push(gk);
+        }
       }
       const overridesObj = ctx.cfg.socialV2?.wake?.sessionWakeOverrides;
       if (overridesObj && typeof overridesObj === 'object') {
@@ -1464,6 +1482,7 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
             };
         list.push({
           key: gKey,
+          isAllowed: checkSessionPermitted(gKey),
           wakeConfig,
           sessionWakePreset: wakeOverride?.preset || '',
           modelOverride: resolveModelOv(gKey),
@@ -1481,6 +1500,7 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
       }
       sendJson({
         ok: true,
+        accessMode: ctx.cfg?.accessMode === 'blacklist' ? 'blacklist' : 'whitelist',
         conversations: list,
         sessionWakeOverrides: ctx.cfg.socialV2?.wake?.sessionWakeOverrides || {},
         sessionModelOverrides,

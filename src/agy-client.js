@@ -15,11 +15,15 @@ import {
   discoverClientLanguageServer,
   executeClientLsTurn,
   fetchClientLsQuotaSummary,
+  resolveQuotaModelFamily,
   formatClientModelDisplayName,
   prewarmClientLsSessionEnv,
   probeClientLsAvailableModels,
   probeTranscriptLastPromptTokens,
+  pruneRotatedArchiveQuietly,
 } from './client-ls-runner.js';
+import { archiveAndPruneRotatedSession, isProtectedSessionConversation, normalizeRotatedArchiveIds, scheduleSessionRotatedArchivePrune } from './client-ls-maintenance.js';
+import { buildAgyLiveStatusSnapshot } from './agy/live-status-helper.js';
 import {
   ExternalConversationStore,
   executeExternalChatTurn,
@@ -234,7 +238,10 @@ export class AgyApiClient {
     this.contextGuard = normalizeContextGuardConfig(contextGuard);
     this.externalApi = normalizeExternalApiConfig(externalApi);
     this._externalConvStore = new ExternalConversationStore();
-    this._quotaSnapshot = { ok: false, remainingFraction: null, remainingPercent: null, source: '', resetTime: '', model: '', checkedAt: 0 };
+    this._quotaSnapshot = { ok: false, remainingFraction: null, remainingPercent: null, source: '', resetTime: '', model: '', family: '', checkedAt: 0 };
+    this._quotaSnapshotsByFamily = new Map();
+    this._quotaProbePromisesByFamily = new Map();
+    this._quotaThresholdActiveByFamily = new Map();
     this._quotaProbePromise = null;
     this.log = typeof log === 'function' ? log : () => {};
     this.resolveKey = typeof resolveKey === 'function' ? resolveKey : () => '';
@@ -393,6 +400,7 @@ export class AgyApiClient {
         lastTurnEndedAt: Number.isFinite(Number(rec.lastTurnEndedAt)) ? Number(rec.lastTurnEndedAt) : 0,
         rotationCount: Number.isFinite(Number(rec.rotationCount)) ? Number(rec.rotationCount) : 0,
         lastRotationReason: typeof rec.lastRotationReason === 'string' ? rec.lastRotationReason : '',
+        rotatedArchiveIds: normalizeRotatedArchiveIds(rec.rotatedArchiveIds),
         eventSeq: Number.isFinite(Number(rec.eventSeq)) ? Number(rec.eventSeq) : 0,
         createdAt: Number(rec.createdAt) || Date.now(),
         updatedAt: Number(rec.updatedAt) || Date.now(),
@@ -423,6 +431,7 @@ export class AgyApiClient {
         lastTurnEndedAt: s.lastTurnEndedAt || 0,
         rotationCount: s.rotationCount || 0,
         lastRotationReason: s.lastRotationReason || '',
+        ...(s.rotatedArchiveIds?.length ? { rotatedArchiveIds: s.rotatedArchiveIds.slice(-50) } : {}),
         eventSeq: s.eventSeq || 0,
         createdAt: s.createdAt || Date.now(),
         updatedAt: s.updatedAt || Date.now(),
@@ -519,8 +528,22 @@ export class AgyApiClient {
   }
 
   setContextGuard(nextCfg) {
+    const prevPrune = this.contextGuard?.pruneRotatedArchives === true;
     this.contextGuard = normalizeContextGuardConfig(nextCfg);
+    if (this.contextGuard.pruneRotatedArchives === true && !this._hasCustomSpawn && (!prevPrune || nextCfg?.keepRotatedArchives !== undefined)) {
+      for (const s of this._sessions.values()) if (s.rotatedArchiveIds?.length) void this._scheduleRotatedArchivePrune(s);
+    }
     return { ...this.contextGuard };
+  }
+
+  _scheduleRotatedArchivePrune(session) {
+    if (this._hasCustomSpawn) return Promise.resolve();
+    const isProtected = (cid) => isProtectedSessionConversation(cid, this._sessions, this._standbyClientLsCascades);
+    return scheduleSessionRotatedArchivePrune({
+      session, getContextGuard: () => this.contextGuard, isProtected,
+      pruneFn: this._pruneRotatedArchive || pruneRotatedArchiveQuietly,
+      fetchImpl: this._fetch, homeDir: this._homeDir, log: this.log, saveState: () => this._saveState(),
+    });
   }
 
   getContextGuard() {
@@ -663,9 +686,13 @@ export class AgyApiClient {
       if (String(oldConvId).startsWith('ext-')) {
         this._externalConvStore.delete(oldConvId);
       } else if (!this._hasCustomSpawn) {
-        void archiveClientConversationQuietly(oldConvId, {
-          fetchImpl: this._fetch,
-          homeDir: this._homeDir,
+        void archiveAndPruneRotatedSession({
+          session: s, convId: oldConvId,
+          archiveFn: this._archiveRotatedConversation || archiveClientConversationQuietly,
+          pruneFn: this._pruneRotatedArchive || pruneRotatedArchiveQuietly,
+          getContextGuard: () => this.contextGuard,
+          isProtected: (cid) => isProtectedSessionConversation(cid, this._sessions, this._standbyClientLsCascades),
+          fetchImpl: this._fetch, homeDir: this._homeDir, log: this.log, saveState: () => this._saveState(),
         });
       }
     }
@@ -1052,51 +1079,71 @@ export class AgyApiClient {
     return Number.isFinite(n) ? Math.min(99, Math.max(0, Math.round(n))) : 0;
   }
 
-  _isQuotaThresholdTriggered(snapshot = this._quotaSnapshot) {
+  _getQuotaSnapshotForModel(model = '') {
+    const targetModel = String(model || this.defaultModel || '').trim();
+    const family = resolveQuotaModelFamily(targetModel);
+    const byFamily = this._quotaSnapshotsByFamily?.get(family) || null;
+    const legacy = this._quotaSnapshot;
+    const legacyFamily = legacy?.family || (legacy?.model ? resolveQuotaModelFamily(legacy.model) : '');
+    if (legacy?.checkedAt > 0 && (!legacyFamily || legacyFamily === family) && (!byFamily || legacy.checkedAt >= (byFamily.checkedAt || 0))) {
+      return legacy;
+    }
+    return byFamily || { ok: false, remainingFraction: null, remainingPercent: null, source: '', resetTime: '', model: targetModel, family, checkedAt: 0 };
+  }
+
+  _storeQuotaSnapshot(family, snap) {
+    this._quotaSnapshotsByFamily.set(family, snap);
+    if (family === resolveQuotaModelFamily(this.defaultModel || '') || !this._quotaSnapshot?.checkedAt) this._quotaSnapshot = snap;
+    return snap;
+  }
+
+  _isQuotaThresholdTriggered(snapshot = null, model = '') {
+    const targetModel = String(model || snapshot?.model || this.defaultModel || '').trim();
+    const family = snapshot?.family || resolveQuotaModelFamily(targetModel);
     const threshold = this.getQuotaThresholdPercent();
-    if (threshold <= 0) return false;
-    if (!this.getFallbackExternalBackend()) return false;
-    const pct = snapshot?.remainingPercent;
-    return typeof pct === 'number' && Number.isFinite(pct) && pct <= threshold;
+    if (threshold <= 0 || !this.getFallbackExternalBackend()) {
+      this._quotaThresholdActiveByFamily.set(family, false);
+      return false;
+    }
+    const rawPct = (snapshot || this._getQuotaSnapshotForModel(targetModel))?.remainingPercent;
+    if (typeof rawPct !== 'number' || !Number.isFinite(rawPct)) {
+      this._quotaThresholdActiveByFamily.set(family, false);
+      return false;
+    }
+    // 统一按整数百分比口径比较，切回增加 3% 滞回缓冲防临界值反复横跳重置会话
+    const pct = Math.round(rawPct);
+    const wasActive = Boolean(this._quotaThresholdActiveByFamily.get(family));
+    const nextActive = wasActive ? pct < Math.min(100, threshold + 3) : pct <= threshold;
+    this._quotaThresholdActiveByFamily.set(family, nextActive);
+    return nextActive;
   }
 
   async refreshQuotaFallbackState({ force = false, model = '' } = {}) {
-    if (this._hasCustomSpawn) return this._quotaSnapshot;
     const targetModel = String(model || this.defaultModel || '').trim();
-    const ttlMs = 60_000;
-    const age = Date.now() - (this._quotaSnapshot?.checkedAt || 0);
-    if (!force && this._quotaSnapshot?.checkedAt > 0 && age < ttlMs && (!targetModel || this._quotaSnapshot.model === targetModel)) {
-      return this._quotaSnapshot;
-    }
-    if (this._quotaProbePromise && !force) return this._quotaProbePromise;
+    const family = resolveQuotaModelFamily(targetModel);
+    if (this._hasCustomSpawn) return this._getQuotaSnapshotForModel(targetModel);
+    const cached = this._getQuotaSnapshotForModel(targetModel);
+    if (!force && cached?.checkedAt > 0 && (Date.now() - cached.checkedAt) < 60_000) return cached;
+    const inflight = this._quotaProbePromisesByFamily.get(family);
+    if (inflight && !force) return inflight;
+    const mkEmpty = () => ({ ok: false, remainingFraction: null, remainingPercent: null, source: '', resetTime: '', model: targetModel, family, checkedAt: Date.now() });
     const run = (async () => {
       try {
-        const ep = await discoverClientLanguageServer({
-          force: false,
-          fetchImpl: this._fetch,
-          homeDir: this._homeDir,
-        });
-        if (!ep) {
-          this._quotaSnapshot = { ok: false, remainingFraction: null, remainingPercent: null, source: '', resetTime: '', model: targetModel, checkedAt: Date.now() };
-          return this._quotaSnapshot;
-        }
+        const ep = await discoverClientLanguageServer({ force: false, fetchImpl: this._fetch, homeDir: this._homeDir });
+        if (!ep) return this._storeQuotaSnapshot(family, mkEmpty());
         const q = await fetchClientLsQuotaSummary(ep, { modelLabel: targetModel, fetchImpl: this._fetch });
-        this._quotaSnapshot = {
-          ok: Boolean(q?.ok),
-          remainingFraction: q?.remainingFraction ?? null,
-          remainingPercent: q?.remainingPercent ?? null,
-          source: q?.source || '',
-          resetTime: q?.resetTime || '',
-          model: targetModel,
-          checkedAt: Date.now(),
-        };
+        return this._storeQuotaSnapshot(family, {
+          ok: Boolean(q?.ok), remainingFraction: q?.remainingFraction ?? null, remainingPercent: q?.remainingPercent ?? null,
+          source: q?.source || '', resetTime: q?.resetTime || '', model: targetModel, family, checkedAt: Date.now(),
+        });
       } catch {
-        this._quotaSnapshot = { ok: false, remainingFraction: null, remainingPercent: null, source: '', resetTime: '', model: targetModel, checkedAt: Date.now() };
+        return this._storeQuotaSnapshot(family, mkEmpty());
       }
-      return this._quotaSnapshot;
     })().finally(() => {
-      this._quotaProbePromise = null;
+      if (this._quotaProbePromisesByFamily.get(family) === run) this._quotaProbePromisesByFamily.delete(family);
+      if (this._quotaProbePromise === run) this._quotaProbePromise = null;
     });
+    this._quotaProbePromisesByFamily.set(family, run);
     this._quotaProbePromise = run;
     return run;
   }
@@ -1167,7 +1214,7 @@ export class AgyApiClient {
       && !this._hasCustomSpawn
     ) {
       const snap = await this.refreshQuotaFallbackState({ force: false, model });
-      if (this._isQuotaThresholdTriggered(snap)) {
+      if (this._isQuotaThresholdTriggered(snap, model)) {
         this.log(`[agy-client] AGY 剩余额度 ${snap.remainingPercent}% ≤ 阈值 ${this.getQuotaThresholdPercent()}%，本轮主动切换至备用 ${quotaFallback}`);
         return quotaFallback;
       }
@@ -1202,87 +1249,7 @@ export class AgyApiClient {
   }
 
   getLiveStatus() {
-    let activeTurns = 0;
-    const sessions = [];
-    for (const s of this._sessions.values()) {
-      if (s.running) activeTurns += 1;
-      sessions.push({
-        sessionId: s.sessionId,
-        key: this._resolveSessionKey(s.sessionId),
-        conversationId: s.conversationId || null,
-        lastBackend: s.lastBackend || null,
-        model: s.model || this.defaultModel,
-        effort: s.effort ?? this.defaultEffort,
-        running: Boolean(s.running),
-        queued: s.queue.length,
-        currentTool: s.currentTool || null,
-        updatedAt: s.updatedAt,
-      });
-    }
-    sessions.sort((a, b) => b.updatedAt - a.updatedAt);
-    const cliOk = this._binaryExists();
-    const lsOk = Boolean(this._clientLsStatus?.connected);
-    const cbStatus = this.getCircuitStatus();
-    const extMasked = maskExternalApiConfig(this.externalApi);
-    const configuredFallback = this.getFallbackExternalBackend();
-    const quotaThresholdTriggered = !isExternalChatBackendMode(this.backendMode) && this._isQuotaThresholdTriggered();
-    const quotaRateLimitTriggered = !isExternalChatBackendMode(this.backendMode) && cbStatus.open && cbStatus.kind === 'rate_limit' && Boolean(configuredFallback);
-    const quotaFallbackBackend = (quotaRateLimitTriggered || quotaThresholdTriggered) ? configuredFallback : '';
-    const quotaFallbackReason = quotaRateLimitTriggered
-      ? 'rate_limit'
-      : (quotaThresholdTriggered ? 'threshold' : '');
-    let resolvedBackend;
-    if (isExternalChatBackendMode(this.backendMode)) {
-      resolvedBackend = this.backendMode;
-    } else if (quotaFallbackBackend) {
-      resolvedBackend = quotaFallbackBackend;
-    } else if (this._hasCustomSpawn) {
-      resolvedBackend = 'agy-cli';
-    } else {
-      resolvedBackend = this.backendMode === 'client-ls'
-        ? 'client-ls'
-        : (this.backendMode === 'agy-cli' ? 'agy-cli' : (lsOk || !cliOk ? 'client-ls' : 'agy-cli'));
-    }
-    const effectiveDefaultModel = resolvedBackend === 'openai-compat'
-      ? (this.externalApi.openaiModel || this.defaultModel)
-      : (resolvedBackend === 'gemini-api'
-          ? (this.externalApi.geminiModel || this.defaultModel)
-          : this.defaultModel);
-    return {
-      backend: resolvedBackend,
-      backendMode: this.backendMode,
-      clientLsConnected: lsOk,
-      clientLsAddress: this._clientLsStatus?.address || '',
-      clientLsVersion: this._clientLsStatus?.lsVersion || '',
-      binaryPath: this.binaryPath,
-      binaryExists: cliOk,
-      botAgyHome: this.botAgyHome || '',
-      botAgyHomeIsolated: Boolean(this.botAgyHome),
-      workspaceDir: this.workspaceDir,
-      defaultModel: effectiveDefaultModel,
-      agyDefaultModel: this.defaultModel,
-      defaultEffort: this.defaultEffort,
-      modelsSource: this._modelsSource,
-      externalApi: extMasked,
-      quotaFallbackActive: Boolean(quotaFallbackBackend),
-      quotaFallbackBackend: quotaFallbackBackend || '',
-      quotaFallbackReason,
-      quotaPercent: this._quotaSnapshot?.remainingPercent ?? null,
-      quotaThresholdPercent: this.getQuotaThresholdPercent(),
-      quotaSource: this._quotaSnapshot?.source || '',
-      activeTurns,
-      backgroundRunningSlots: this._backgroundRunningSlots,
-      slotPressure: {
-        foregroundCap: this._effectiveTotalSlotCap(),
-        backgroundCap: this._maxBackgroundSlots(),
-        waiting: this._globalSlotWaiters.filter(w => !w.settled && !w.isBackground).length,
-        waitingBackground: this._globalSlotWaiters.filter(w => !w.settled && w.isBackground).length,
-      },
-      warmPoolSize: this._warmPool.size,
-      maxConcurrentTurns: this.maxConcurrentTurns,
-      circuitBreaker: cbStatus,
-      sessions,
-    };
+    return buildAgyLiveStatusSnapshot(this);
   }
 
   // ── 跨会话全局并发信号量 + 429/403 上游熔断器 + stream-json 常驻热进程池 ─────────

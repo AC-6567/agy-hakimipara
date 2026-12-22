@@ -179,9 +179,36 @@ export function parseV2FastEnvelope(rawText) {
     };
   }
 
+  const extractLookupTag = (text, lenient = true) => {
+    const m = new RegExp(`<(cat-lookup)(${attrPat})\\s*(?:\\/\\s*>|>\\s*<\\/cat-lookup\\s*>)`, 'i').exec(text)
+      || new RegExp(`(?:^|\\r?\\n)\\s*<(lookup)(${attrPat})\\s*(?:\\/\\s*>|>\\s*<\\/lookup\\s*>)(?=\\s*(?:\\r?\\n|$|[。]|<\\/?(?:cat-reply|reply|cat-silent|silent|cat-poke)\\b))`, 'i').exec(text)
+      || new RegExp(`(?:^|\\r?\\n)\\s*<(lookup)(${attrPat})\\s*>(?=\\s*(?:<\\/?(?:cat-reply|reply|cat-silent|silent|cat-poke)\\b|$))`, 'i').exec(text);
+    if (!m) return null;
+    const attrs = parseXmlAttrs(m[2]);
+    if (m[1].toLowerCase() === 'lookup' && !attrs.type && !attrs.query && !attrs.q) return null;
+    return {
+      kind: 'lookup',
+      tagName: m[1].toLowerCase(),
+      lookupType: String(attrs.type || 'memory').trim().toLowerCase(),
+      query: String(attrs.query || attrs.q || '').trim(),
+      attrs,
+      ...(lenient ? { recoveredLenient: true } : {}),
+    };
+  };
+  const extractPureNestedLookup = (bodyText) => {
+    const trimmed = String(bodyText ?? '').trim();
+    if (!trimmed || !trimmed.includes('<')) return null;
+    const nested = extractLookupTag(trimmed, true);
+    if (!nested) return null;
+    const rest = trimmed.replace(/<\/?(?:cat-lookup|lookup)\b[^>]*>/gi, '').trim();
+    return (!rest || /^[。\.…·\s]+$/.test(rest)) ? nested : null;
+  };
+
   // 3. 严格单块极速回复标签：<cat-reply ...>内容1||内容2</cat-reply>（若内部含多段连写 <cat-reply> 则交由下方 4a 逐块合并）
   const replyMatch = new RegExp(`^\\s*<(cat-reply|reply)(${attrPat})\\s*>([\\s\\S]*?)<\\/\\1\\s*>\\s*$`, 'i').exec(cleaned);
   if (replyMatch && !/<\/?(?:cat-reply|reply)\b/i.test(replyMatch[3])) {
+    const nestedLookup = extractPureNestedLookup(replyMatch[3]);
+    if (nestedLookup) return nestedLookup;
     return finalizeParsedReplyEnvelope(replyMatch[1], parseXmlAttrs(replyMatch[2]), replyMatch[3]);
   }
 
@@ -207,6 +234,13 @@ export function parseV2FastEnvelope(rawText) {
       Object.assign(mergedAttrs, parseXmlAttrs(m[2]));
       if (m[3] && m[3].trim()) bodyParts.push(m[3].trim());
     }
+    if (bodyParts.length === 0) {
+      const siblingLookup = extractLookupTag(unquoted, true);
+      if (siblingLookup) return siblingLookup;
+    } else {
+      const nestedLookup = extractPureNestedLookup(bodyParts.join(' '));
+      if (nestedLookup) return nestedLookup;
+    }
     return finalizeParsedReplyEnvelope(lastTag, mergedAttrs, bodyParts.join(' || '), { recoveredLenient: true });
   }
 
@@ -214,6 +248,8 @@ export function parseV2FastEnvelope(rawText) {
   const unclosedCatReply = new RegExp(`<(cat-reply)(${attrPat})\\s*>([\\s\\S]+)$`, 'i').exec(unquoted)
     || new RegExp(`^\\s*<(reply)(${attrPat})\\s*>([\\s\\S]+)$`, 'i').exec(unquoted);
   if (unclosedCatReply) {
+    const nestedLookup = extractPureNestedLookup(unclosedCatReply[3]);
+    if (nestedLookup) return nestedLookup;
     return finalizeParsedReplyEnvelope(
       unclosedCatReply[1],
       parseXmlAttrs(unclosedCatReply[2]),
@@ -222,20 +258,9 @@ export function parseV2FastEnvelope(rawText) {
     );
   }
 
-  // 4c. 内嵌 <cat-lookup .../> 或带查询属性的 <lookup .../>
-  const embeddedLookup = new RegExp(`<(cat-lookup)(${attrPat})\\s*(?:\\/\\s*>|>\\s*<\\/cat-lookup\\s*>)`, 'i').exec(unquoted)
-    || new RegExp(`(?:^|\\r?\\n)\\s*<(lookup)(${attrPat})\\s*(?:\\/\\s*>|>\\s*<\\/lookup\\s*>)\\s*(?:\\r?\\n|$|[。])`, 'i').exec(unquoted);
-  if (embeddedLookup) {
-    const attrs = parseXmlAttrs(embeddedLookup[2]);
-    return {
-      kind: 'lookup',
-      tagName: embeddedLookup[1].toLowerCase(),
-      lookupType: String(attrs.type || 'memory').trim().toLowerCase(),
-      query: String(attrs.query || attrs.q || '').trim(),
-      attrs,
-      recoveredLenient: true,
-    };
-  }
+  // 4c. 内嵌 <cat-lookup .../> 或带查询属性的 <lookup .../>（兼容与空/畸形回复标签同行混排）
+  const embeddedLookup = extractLookupTag(unquoted, true);
+  if (embeddedLookup) return embeddedLookup;
 
   // 4d. 内嵌 <cat-silent .../> 或 <cat-poke .../>（仅在无任何回复标签时生效）
   const embeddedSilent = new RegExp(`<(cat-silent|cat-poke)(${attrPat})\\s*(?:\\/\\s*>|>\\s*<\\/(?:cat-silent|cat-poke)\\s*>)`, 'i').exec(unquoted)
@@ -767,9 +792,16 @@ const INTERNAL_SUMMARY_OUTPUT_RE = /(?:^(?:已收尾|进入潜水|本轮唤醒|�
  * 判定未加 `<cat-reply>` 且未调用发送工具的纯文本是否属于 AI 内部收尾/工具排错独白。
  * 命中时在私聊兜底分支静默记入脱敏日志，不自动转发给好友，也不误触发聊天窗黄牌拦截警告。
  */
+const BARE_PROTOCOL_TAG_RE = /<\/?(?:cat-reply|cat-silent|cat-poke|cat-lookup|lookup-result|lookup)\b[^>]*>/gi;
+
 export function isDefaultInternalSummaryOutput(cleanedText) {
   const s = String(cleanedText ?? '');
   if (/^[。\.…·\s]+$/.test(s)) return true;
+  const trimmed = s.trim();
+  const stripped = trimmed.replace(BARE_PROTOCOL_TAG_RE, '').trim();
+  if (stripped.length !== trimmed.length && (!stripped || /^[。\.…·\s]+$/.test(stripped))) {
+    return true;
+  }
   return INTERNAL_SUMMARY_OUTPUT_RE.test(s);
 }
 
@@ -813,7 +845,7 @@ const WRITE_SIDE_TEXT_MCP_TOOLS = new Set([
 const ACTION_TOOL_TO_CATEGORY = new Map([
   ['qq_speak', 'voice'],
   ['qq_send_voice', 'voice'],
-  ['qq_send_generated_image', 'imageGen'],
+  ['qq_send_generated_image', 'imageSend'],
   ['qq_codex_generate_image', 'imageGen'],
   ['qq_send_self_image', 'imageGen'],
   ['codex_generate_image', 'imageGen'],
@@ -878,6 +910,7 @@ export function resolveTurnReadOnlyPolicy({
   const sniff = intentSniff && typeof intentSniff === 'object' ? intentSniff : {};
   const allowedCategories = [];
   if (sniff.needsImageGen) allowedCategories.push('imageGen');
+  if (sniff.needsImageGen || sniff.needsImageDelivery) allowedCategories.push('imageSend');
   if (sniff.needsVoice) allowedCategories.push('voice');
   if (sniff.needsMusic) allowedCategories.push('music');
   if (sniff.needsReminder) allowedCategories.push('reminder');
@@ -900,7 +933,7 @@ export function resolveTurnReadOnlyPolicy({
   // 'auto' 默认智能模式：群聊日常闲聊锁死文本写工具，仅在异步生图/合并转发需要时放宽文本过渡通知；
   // 拍一拍（sendPoke）本身受群成员校验 + 60 秒群冷却 + 权限矩阵硬门控，在 auto 模式下默认放行以便自然回应或随手拍人。
   if (isGroup) {
-    const allowTextForAsyncMedia = Boolean(sniff.needsImageGen || sniff.needsForward);
+    const allowTextForAsyncMedia = Boolean(sniff.needsImageGen || sniff.needsImageDelivery || sniff.needsForward);
     const autoAllowedCategories = allowedCategories.includes('poke')
       ? allowedCategories
       : [...allowedCategories, 'poke'];
@@ -961,7 +994,8 @@ export function evaluateScopedMcpAccess({
 
   if (turnPolicy?.enforceActionGate && ACTION_TOOL_TO_CATEGORY.has(cleanTool)) {
     const cat = ACTION_TOOL_TO_CATEGORY.get(cleanTool);
-    const allowed = Array.isArray(turnPolicy.allowedCategories) && turnPolicy.allowedCategories.includes(cat);
+    const allowedList = Array.isArray(turnPolicy.allowedCategories) ? turnPolicy.allowedCategories : [];
+    const allowed = allowedList.includes(cat) || (cat === 'imageSend' && allowedList.includes('imageGen'));
     if (!allowed) {
       return {
         allowed: false,
@@ -1210,7 +1244,55 @@ export async function executeHostLookupAsync({
 }
 
 const BILI_INTENT_RE = /bilibili\.com|b23\.tv|bili2233\.cn|\bBV[0-9A-Za-z]{10}\b|\bav\d{4,}\b|B站|哔哩哔哩|看片|刷视频|UP主|弹幕/i;
-const IMAGE_GEN_INTENT_RE = /(?<![动插漫])画(?:一?[张幅个下点]|图|画(?!面|风|质)|你|自己|本人|自画像|头像|猫猫|小猫|猫咪|哈基米|基米|立绘|壁纸|表情)|(?:把|给)(?:你自己|自己|你|本人|猫猫|哈基米|基米)画|给我画(?:一?[张幅个下点]|图|画|你|自己|头像|自拍|照片|猫|哈基米)|生(?:图|成一?[张幅个]?(?:图|图片|画)|一?[张幅个](?:图|画))|(?:来|发|拍|整|搞|出)一?[张幅个](?:图|画|照|照片|自拍|写真|立绘|合照)|改图|二创|重绘|换装|自拍|自画像|看看你|发张照|发个照|拍张照|拍个照|穿搭|照片|写真|codex|generate_image/i;
+const BILI_VIDEO_TARGET_RE = /bilibili\.com\/video\/|b23\.tv\/|bili2233\.cn\/|\bBV[0-9A-Za-z]{10}\b|\bav\d{4,}\b|哔哩哔哩/i;
+const BILI_WATCH_REQUEST_RE = /(?:看(?:一?[下眼]|看|完|片|视频|这个|这[条个段])|帮我?看|总结|讲(?:了|的)?啥|什么内容|好(?:不好)?看|好笑|评价|锐评|点评|解析|分析|瞅一?[眼下]|品鉴|鉴赏|测评|听一?[下听]|怎么看|咋样|怎么样|啥意思|什么情况|发个?评论|说说|聊聊|点播)/i;
+const BILI_DIRECT_WAKE_REASON_RE = /^(?:at|mention|reply|name|keyword|direct|private|owner|poke|bili)/i;
+
+export function hasExplicitBiliWatchIntent({
+  unreadMessages = [],
+  recentMessages = [],
+  wakeReason = '',
+  isPrivate = false,
+  isOwner = false,
+  directedWake = false,
+  selfNames = [],
+} = {}) {
+  const reason = String(wakeReason || '').trim();
+  if (/^bili/i.test(reason)) return true;
+
+  const unreadList = Array.isArray(unreadMessages) ? unreadMessages.filter((m) => m && !m.isSelf) : [];
+  const recentList = Array.isArray(recentMessages) ? recentMessages.filter((m) => m && !m.isSelf).slice(-3) : [];
+  const stripCardBlocks = (txt) => String(txt || '').replace(/\[(?:分享卡片|音乐分享|转发消息)[^\]]*\]/g, ' ');
+  const unreadText = unreadList.map((m) => String(m.plain || m.text || '')).join('\n');
+  const humanUnreadText = unreadList.map((m) => stripCardBlocks(m.plain || m.text || '')).join('\n');
+  const combinedText = [...unreadList, ...recentList].map((m) => String(m.plain || m.text || '')).join('\n');
+
+  const hasVideoLinkOrCard = BILI_VIDEO_TARGET_RE.test(combinedText);
+  const hasWatchVerb = BILI_WATCH_REQUEST_RE.test(humanUnreadText);
+
+  if (isPrivate || isOwner) {
+    return hasVideoLinkOrCard || (BILI_INTENT_RE.test(unreadText) && hasWatchVerb);
+  }
+
+  const lowerHumanUnread = humanUnreadText.toLowerCase();
+  const namesDirected = Array.isArray(selfNames)
+    && selfNames.some((raw) => {
+      const n = String(raw || '').trim().toLowerCase();
+      return n.length >= 2 && lowerHumanUnread.includes(n);
+    });
+  const directCallout = Boolean(directedWake)
+    || BILI_DIRECT_WAKE_REASON_RE.test(reason)
+    || /\[@[^\]]+\]/.test(humanUnreadText);
+  const mentionsCat = directCallout || namesDirected || /猫猫|哈基米|基米/.test(humanUnreadText);
+  if (!mentionsCat) return false;
+
+  if (directCallout && hasVideoLinkOrCard) return true;
+  if (hasVideoLinkOrCard && hasWatchVerb) return true;
+  return BILI_INTENT_RE.test(combinedText) && hasWatchVerb;
+}
+
+const IMAGE_GEN_INTENT_RE = /(?<![动插漫])画(?:一?[张幅个套篇部组下点]\s*(?:(?:四格|多格|条漫|连环画)?(?:漫画|插画)|四格|条漫|图|画|表情包?|海报|梗图)?|图|画(?!面|风|质)|你|自己|本人|自画像|头像|猫猫|小猫|猫咪|哈基米|基米|立绘|壁纸|表情|(?:四格|多格|条漫|连环画)?(?:漫画|插画)|四格|条漫|海报|梗图)|绘制(?:一?[张幅个套篇部组]\s*)?(?:图|图片|画|(?:四格|多格|条漫|连环画)?(?:漫画|插画)|四格|海报|立绘|头像|表情包?)|(?:把|将)[^\n]{1,40}?(?:画成|绘成|做成(?:表情包|梗图|四格|漫画|海报))|(?:把|给)(?:你自己|自己|你|本人|猫猫|哈基米|基米)画|给我画(?:一?[张幅个套篇部组下点]|图|画|你|自己|头像|自拍|照片|猫|哈基米|四格|漫画|插画)|生(?:图|成一?[张幅个套]?(?:图|图片|画|四格|漫画|插画)|一?[张幅个](?:图|画))|(?:来|发|拍|整|搞|出)一?[张幅个套](?:图|画|照|照片|自拍|写真|立绘|合照|四格|漫画|插画)|改图|二创|重绘|换装|自拍|自画像|看看你|发张照|发个照|拍张照|拍个照|穿搭|照片|写真|codex|generate_image/i;
+const IMAGE_DELIVERY_INTENT_RE = /(?:请|帮我|麻烦|快|赶紧)?(?:发|补发|重发|发一下|发出来)(?:刚才|刚刚|上面|之前|那张)?(?:生成|画好?|做好?)?的?(?:图|图片|成图|画)|(?:把|将)(?:刚才|刚刚|上面|之前)(?:生成|画好?|做好?|那张)?的?(?:图|图片|成图|画|四格|漫画|插画)发(?:出来|一下|来看看|群里|过来)?|(?:刚才|刚刚)(?:生成|画好?|画)的(?:图|图片|画|漫画)呢/i;
 export const COMPOSE_MUSIC_INTENT_RE = /(?:编曲|作曲|写(?:一)?首(?:曲|歌|BGM|旋律|钢琴|音乐)|编(?:一)?首|弹(?:一)?首|作(?:一)?首(?:曲|歌)|配乐|伴奏|八音盒|和弦|\bmidi\b|\blofi\b|hakimi_score|fluidsynth)/i;
 const TRPG_INTENT_RE = /(?:^|\s)[.。](?:r[a-z0-9]*|sc|st|en|ti|li|pc|sn|ds|ss|ww|dx|rsr|draw|log|init|find|team|buff|cast|longrest|shortrest|set(?:coc|copy)?|长休|短休|法术位|施法)\b|骰子|骰娘|跑团|检定|暗骰|先攻|人物卡|角色卡|车卡|牌堆|抽牌|法术位|\b(?:COC|DND|KP|DM|SAN|d20|d100)\b|投个骰/i;
 const VOICE_INTENT_RE = /发(?:个|条)?语音|说句话|念一下|讲句|语音条|听你(?:的)?声音|开口说/i;
@@ -1264,6 +1346,7 @@ export function sniffWakePromptIntents({
 
   const needsBili = /^bili/i.test(reason) || BILI_INTENT_RE.test(corpus);
   const needsImageGen = isBootstrap || IMAGE_GEN_INTENT_RE.test(corpus) || hasDynamicRoleDrawIntent(corpus, selfNames);
+  const needsImageDelivery = isBootstrap || IMAGE_DELIVERY_INTENT_RE.test(corpus);
   const needsCompose = COMPOSE_MUSIC_INTENT_RE.test(corpus);
   const { needsSongTools, needsReminder, needsOwnerControl } = sniffOptionalChatToolIntents(
     currentToolParts.join('\n') || (recentToolParts.length === 0 ? contextQuery : ''),
@@ -1283,6 +1366,7 @@ export function sniffWakePromptIntents({
       lazyActive: false,
       needsBili: true,
       needsImageGen: true,
+      needsImageDelivery: true,
       needsMusic,
       needsSongTools,
       needsCompose: true,
@@ -1302,7 +1386,7 @@ export function sniffWakePromptIntents({
 
   const omittedLabels = [];
   if (!needsBili) omittedLabels.push('看B站(bili_read_video)');
-  if (!needsImageGen) omittedLabels.push('AI画图(generate_image/qq_send_generated_image)');
+  if (!needsImageGen && !needsImageDelivery) omittedLabels.push('AI画图(generate_image/qq_send_generated_image)');
   if (!needsMusic) omittedLabels.push('听歌点歌(music_listen/qq_share_music)');
   if (!needsReminder) omittedLabels.push('定时闹钟(qq_reminder_add)');
   if (!needsVoice) omittedLabels.push('发语音(qq_speak)');
@@ -1315,6 +1399,7 @@ export function sniffWakePromptIntents({
     lazyActive: true,
     needsBili,
     needsImageGen,
+    needsImageDelivery,
     needsMusic,
     needsSongTools,
     needsCompose,
@@ -1328,7 +1413,7 @@ export function sniffWakePromptIntents({
     needsForward,
     needsQzone,
     hasSpecialWriteIntent: Boolean(
-      needsImageGen || needsMusic || needsReminder || needsTrpg || needsVoice
+      needsImageGen || needsImageDelivery || needsMusic || needsReminder || needsTrpg || needsVoice
       || needsPoke || needsStickerOp || needsReactionOrRecall || needsForward || needsQzone,
     ),
     compactLazyHint,

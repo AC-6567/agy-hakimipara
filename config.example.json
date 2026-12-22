@@ -31,7 +31,8 @@
       "idleResetMinutes": 30,
       "idleMinTokens": 25000,
       "carryoverMessages": 14
-    }
+    },
+    "autoCleanupArchivedHours": 0
   },
   "onebot": {
     "preset": "napcat-reverse",
@@ -375,6 +376,7 @@
       "ownerSlashUseLlm": true,
       "enableOnlineLookup": true,
       "showDerivation": true,
+      "packAsForward": false,
       "replyPrefix": "",
       "llmStyle": "用自然口语化、接地气的方式解释，像给朋友聊天一样；可适当带轻微调侃或劝人意味（如合适），同时保证核心含义准确不跑偏。"
     }

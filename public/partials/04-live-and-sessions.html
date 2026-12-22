@@ -61,7 +61,7 @@
       <div class="card-head-unified">
         <div>
           <h2>管理员与群聊准入设置</h2>
-          <div class="meta">只有开启白名单的群聊或私聊好友，猫猫才会接收和回复；下方列表可直接逐行开关白名单。</div>
+          <div class="meta" id="obAccessModeMetaDesc">默认白名单模式：仅开启准入的群聊或私聊好友可对话；也可切换为黑名单模式放行全部并仅拦截指定对象。</div>
         </div>
         <div class="card-head-actions">
           <button type="button" class="small primary" id="obLoadContactsBtn">从机器人拉取群与好友</button>
@@ -71,14 +71,35 @@
       <div class="setting-list">
         <div class="setting-row">
           <div class="setting-row-info">
-            <span class="setting-row-title">管理员 QQ 号 (ownerQQ)</span>
-            <div class="setting-row-desc">静默模式下仅管理员可对话，选定后自动加入私聊白名单。</div>
+            <span class="setting-row-title">主管理员 QQ 号 (ownerQQ)</span>
+            <div class="setting-row-desc">主人的唯一核心身份（享有双端记忆互通、主动私聊问候与文件桥权限），自动免白名单。</div>
           </div>
           <div class="setting-row-ctrl" style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;align-items:center">
             <div id="obOwnerPickerWrap" hidden style="min-width:min(240px,100%);max-width:100%">
               <select id="obOwnerPicker" aria-label="从好友中选择管理员" style="width:100%"><option value="">从好友中选择管理员…</option></select>
             </div>
             <input type="text" id="obOwnerQQ" placeholder="或手动输入 QQ 号" style="width:min(170px,100%)">
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-row-info">
+            <span class="setting-row-title">副管理员 QQ 号 (adminQQs)</span>
+            <div class="setting-row-desc">可填多个 QQ 号（逗号分隔）：享有斜杠管理命令、私聊免准入限制、静默模式对话与桌游房主权限，不共享主人的跨端记忆与主动私聊。</div>
+          </div>
+          <div class="setting-row-ctrl" style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;align-items:center">
+            <input type="text" id="obAdminQQs" placeholder="多个 QQ 号用逗号分隔" style="width:min(280px,100%)">
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-row-info">
+            <span class="setting-row-title">群聊与好友准入模式</span>
+            <div class="setting-row-desc">白名单模式仅放行已开启的群与好友；黑名单模式默认放行全部，仅拦截下方黑名单或拨至关闭的群与好友。</div>
+          </div>
+          <div class="setting-row-ctrl">
+            <select id="obAccessMode" aria-label="准入控制模式" style="min-width:210px">
+              <option value="whitelist">白名单模式（默认：仅放行已开启项）</option>
+              <option value="blacklist">黑名单模式（放行全部，仅拦截黑名单）</option>
+            </select>
           </div>
         </div>
       </div>
@@ -111,11 +132,11 @@
       </div>
 
       <details class="settings-group u-mt-10">
-        <summary>手动输入群号 / 私聊 QQ 号（拉取不到联系人列表时兜底）</summary>
+        <summary>手动输入白名单 / 黑名单群号与私聊 QQ（拉取不到联系人列表时兜底）</summary>
         <div class="settings-content">
-          <div class="row" style="flex-wrap:wrap;gap:12px">
+          <div class="row" id="obWhitelistManualRow" style="flex-wrap:wrap;gap:12px">
             <div class="u-flex-1-min220">
-              <label for="obAllowGroups">白名单群号（逗号分隔，与下方列表开关实时同步）</label>
+              <label for="obAllowGroups">白名单群号（逗号分隔，白名单模式下与下方列表开关同步）</label>
               <input type="text" id="obAllowGroups" placeholder="如：123456789, 987654321">
             </div>
             <div class="u-flex-1-min220">
@@ -123,8 +144,18 @@
               <input type="text" id="obAllowPrivate" placeholder="如：10001">
             </div>
           </div>
+          <div class="row" id="obBlacklistManualRow" style="flex-wrap:wrap;gap:12px;margin-top:10px">
+            <div class="u-flex-1-min220">
+              <label for="obDenyGroups">黑名单拦截群号（逗号分隔，黑名单模式或强制屏蔽生效）</label>
+              <input type="text" id="obDenyGroups" placeholder="如：111222333">
+            </div>
+            <div class="u-flex-1-min220">
+              <label for="obDenyPrivate">黑名单拦截私聊 QQ（逗号分隔）</label>
+              <input type="text" id="obDenyPrivate" placeholder="如：444555666">
+            </div>
+          </div>
           <div class="row" style="margin-top:10px;gap:10px;align-items:center">
-            <button type="button" class="small primary" id="obSaveWhitelistBtn">保存白名单</button>
+            <button type="button" class="small primary" id="obSaveWhitelistBtn">保存准入设置</button>
             <span class="meta" id="obWhitelistMsg" role="status"></span>
           </div>
         </div>

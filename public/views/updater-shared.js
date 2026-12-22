@@ -32,7 +32,6 @@ function hookLgSliderReactiveProps(input) {
     }
   } catch {}
 }
-
 var lgSliderResizeObs = null;
 function syncLgSliderWidth(wrap, { useRect = false } = {}) {
   if (!wrap || !wrap.style?.setProperty) return;
@@ -209,7 +208,6 @@ function setLgSliderPct(el) {
   const D_OVER = 23.5;
   const MAX_OVER_PX = 8.0;
   const OVER_TAU_PX = 32.0;
-
   function isBypassed() {
     const root = document.documentElement;
     if (!root) return false;
@@ -219,19 +217,16 @@ function setLgSliderPct(el) {
     if (typeof __reducedMotionQuery !== 'undefined' && __reducedMotionQuery && __reducedMotionQuery.matches) return true;
     return false;
   }
-
   function isNoMagnetic() {
     const root = document.documentElement;
     return Boolean(root && ((root.dataset && root.dataset.noMagnetic === '1') || root.getAttribute?.('data-no-magnetic') === '1'));
   }
-
   function getHost(target) {
     const input = target?.closest?.('input[type="range"].lg-slider');
     if (!input) return null;
     const wrap = input.closest?.('.lg-lens-slider') || input;
     return { input, wrap };
   }
-
   function getState(wrap, input) {
     let st = states.get(wrap);
     if (!st) {
@@ -257,7 +252,6 @@ function setLgSliderPct(el) {
     }
     return st;
   }
-
   function syncTargets(st) {
     const noMag = isNoMagnetic();
     if (st.active) {
@@ -283,7 +277,6 @@ function setLgSliderPct(el) {
       st.tTrack = 1;
     }
   }
-
   function setWrapVar(wrap, st, prop, val) {
     if (st.lastVars[prop] === val) return;
     st.lastVars[prop] = val;
@@ -293,7 +286,6 @@ function setLgSliderPct(el) {
   const qRangeUnit = (v) => (v <= 0.002 ? '0.0000' : (v >= 0.998 && v <= 1.002 ? '1.0000' : (Math.round(v * 250) / 250).toFixed(4)));
   const qRangeSkew = (v) => (Math.abs(v) < 0.04 ? '0deg' : (Math.round(v * 20) / 20).toFixed(2) + 'deg');
   const qRangePx = (v) => (Math.abs(v) < 0.02 ? '0px' : (Math.round(v * 50) / 50).toFixed(2) + 'px');
-
   function writeWrapVars(wrap, st) {
     const overClamped = Math.max(-12, Math.min(12, st.overX));
     const overRatio = Math.min(1, Math.abs(overClamped) / MAX_OVER_PX);
@@ -317,7 +309,6 @@ function setLgSliderPct(el) {
       wrap.classList?.toggle?.('is-subsiding', nextSubsiding);
     }
   }
-
   function resetWrapNeutral(wrap, st) {
     st.sx = 1; st.sy = 1; st.tx = 1; st.ty = 1; st.vx = 0; st.vy = 0;
     st.skew = 0; st.vSkew = 0; st.tSkew = 0;
@@ -328,7 +319,6 @@ function setLgSliderPct(el) {
     wrap.classList?.remove?.('is-subsiding');
     writeWrapVars(wrap, st);
   }
-
   function kick(wrap) {
     if (isBypassed()) {
       const st = states.get(wrap);
@@ -341,7 +331,6 @@ function setLgSliderPct(el) {
       rafId = requestAnimationFrame(step);
     }
   }
-
   function step(now) {
     if (isBypassed()) {
       for (const wrap of [...activeSet]) {
@@ -368,26 +357,21 @@ function setLgSliderPct(el) {
         const dPr = st.tPress > st.pressP ? D_PRESS_FORM : D_PRESS_SUB;
         st.vPress += ((st.tPress - st.pressP) * kPr - st.vPress * dPr) * sub;
         st.pressP += st.vPress * sub;
-
         st.vGel += ((st.tGel - st.gel) * K_GEL - st.vGel * D_GEL) * sub;
         st.gel += st.vGel * sub;
         st.tGel *= Math.max(0, 1 - 14 * sub);
-
         st.vOverX += ((st.tOverX - st.overX) * K_OVER - st.vOverX * D_OVER) * sub;
         st.overX += st.vOverX * sub;
-
         const overRatio = Math.min(1, Math.abs(st.overX) / MAX_OVER_PX);
         const pr = Math.max(0, Math.min(1.02, st.pressP));
         const gelNow = noMag ? 0 : Math.max(0, Math.min(0.24, st.gel));
         const tsx = baseSx + (1.52 - baseSx) * pr + gelNow + overRatio * 0.16;
         const tsy = baseSy + (1.46 - baseSy) * pr - gelNow * 0.65 - overRatio * 0.18;
         const tTr = baseTr + (1.18 - baseTr) * pr - overRatio * 0.06;
-
         st.vx += ((tsx - st.sx) * K_SCALE - st.vx * D_SCALE) * sub;
         st.vy += ((tsy - st.sy) * K_SCALE - st.vy * D_SCALE) * sub;
         st.vTrack += ((tTr - st.track) * K_SCALE - st.vTrack * D_SCALE) * sub;
         st.vSkew += ((st.tSkew - st.skew) * K_SKEW - st.vSkew * D_SKEW) * sub;
-
         st.sx += st.vx * sub;
         st.sy += st.vy * sub;
         st.track += st.vTrack * sub;
@@ -412,7 +396,6 @@ function setLgSliderPct(el) {
     }
     rafId = activeSet.size > 0 ? requestAnimationFrame(step) : 0;
   }
-
   document.addEventListener('mouseover', (e) => {
     const host = getHost(e.target);
     if (!host || host.input.disabled || host.wrap.contains(e.relatedTarget)) return;
@@ -424,7 +407,6 @@ function setLgSliderPct(el) {
     }
     kick(host.wrap);
   });
-
   document.addEventListener('mouseout', (e) => {
     const host = getHost(e.target);
     if (!host || host.wrap.contains(e.relatedTarget)) return;
@@ -436,13 +418,11 @@ function setLgSliderPct(el) {
     }
     kick(host.wrap);
   });
-
   document.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Home' || e.key === 'End' || e.key === 'PageUp' || e.key === 'PageDown') {
       lastKeyNavTs = performance.now();
     }
   }, true);
-
   document.addEventListener('pointerdown', (e) => {
     if (e.button !== undefined && e.button !== 0) return;
     const host = getHost(e.target);
@@ -471,7 +451,6 @@ function setLgSliderPct(el) {
     syncTargets(st);
     kick(host.wrap);
   });
-
   window.addEventListener('pointermove', (e) => {
     // 嵌入式 WebView / iframe 中拖出边界松手可能丢失 pointerup，检测到鼠标左键已松开 (buttons & 1 === 0) 时立即解除粘连拖拽
     if (e.pointerType === 'mouse' && typeof e.buttons === 'number' && (e.buttons & 1) === 0) {
@@ -514,7 +493,6 @@ function setLgSliderPct(el) {
       kick(wrap);
     }
   }, { passive: true });
-
   const releaseAllActive = (opts) => {
     const resetNativeDrag = Boolean(opts && typeof opts === 'object' && opts.resetNativeDrag === true);
     if (activeDragHost?.input) {
@@ -563,7 +541,6 @@ function setLgSliderPct(el) {
   window.addEventListener('pointercancel', releaseAllActive);
   window.addEventListener('blur', releaseAllActive);
   document.addEventListener('lostpointercapture', releaseAllActive);
-
   document.addEventListener('input', (e) => {
     const host = getHost(e.target);
     if (!host) return;
@@ -611,7 +588,6 @@ function setLgSliderPct(el) {
       kick(host.wrap);
     }
   }, true);
-
   if (typeof window !== 'undefined') {
     window.__lgSliderEngine = {
       getState: (wrap) => states.get(wrap),
@@ -626,7 +602,6 @@ function setLgSliderPct(el) {
       },
     };
   }
-
   upgradeLgGlassSliders(document);
 })();
 
@@ -854,7 +829,6 @@ function collectWakeSlidersPayload(forceSyncMode = true) {
     },
   };
 }
-
 let __v2WakeSlidersAutoSaveTimer = null;
 function cancelWakeSlidersAutoSave() {
   if (__v2WakeSlidersAutoSaveTimer) {
@@ -904,7 +878,6 @@ function scheduleWakeSlidersAutoSave() {
     }
   }, 260);
 }
-
 document.getElementById('v2ProbSlider')?.addEventListener('input', function () {
   const recInput = document.getElementById('v2RecProb');
   if (recInput) recInput.value = (Number(this.value) / 100).toFixed(2);
@@ -912,7 +885,6 @@ document.getElementById('v2ProbSlider')?.addEventListener('input', function () {
   if (typeof updateV2PromptOverheadCard === 'function') updateV2PromptOverheadCard();
 });
 document.getElementById('v2ProbSlider')?.addEventListener('change', scheduleWakeSlidersAutoSave);
-
 document.getElementById('v2HourLimitSlider')?.addEventListener('input', function () {
   const hourInput = document.getElementById('v2MaxWakeHour');
   if (hourInput) hourInput.value = String(this.value);
@@ -920,7 +892,6 @@ document.getElementById('v2HourLimitSlider')?.addEventListener('input', function
   if (typeof updateV2PromptOverheadCard === 'function') updateV2PromptOverheadCard();
 });
 document.getElementById('v2HourLimitSlider')?.addEventListener('change', scheduleWakeSlidersAutoSave);
-
 document.getElementById('v2StickerProbSlider')?.addEventListener('input', function () {
   const pct = Math.max(0, Math.min(100, Math.round(Number(this.value) || 0)));
   const spInput = document.getElementById('v2StickerSendProb');
@@ -935,12 +906,10 @@ document.getElementById('v2StickerProbSlider')?.addEventListener('input', functi
   if (typeof updateV2PromptOverheadCard === 'function') updateV2PromptOverheadCard();
 });
 document.getElementById('v2StickerProbSlider')?.addEventListener('change', scheduleWakeSlidersAutoSave);
-
 document.getElementById('v2ConcurrencySlider')?.addEventListener('input', function () {
   syncWakeSliderLabels();
 });
 document.getElementById('v2ConcurrencySlider')?.addEventListener('change', scheduleWakeSlidersAutoSave);
-
 (function bindSmartChimeControls() {
   const sliderIds = [
     'v2ScChimeProb',
@@ -999,7 +968,6 @@ document.getElementById('v2ConcurrencySlider')?.addEventListener('change', sched
   document.getElementById('v2AutoAsrEnabled')?.addEventListener('change', scheduleQuickSave);
   syncSmartChimeSliderLabels();
 })();
-
 document.getElementById('v2ApplyWakeSlidersBtn')?.addEventListener('click', async function () {
   if (__v2WakeSlidersAutoSaveTimer) {
     clearTimeout(__v2WakeSlidersAutoSaveTimer);
@@ -1047,33 +1015,48 @@ document.getElementById('v2ApplyWakeSlidersBtn')?.addEventListener('click', asyn
     this.disabled = false;
   }
 });
-
 /**
  * 同步服务端白名单快照；若当前没有未保存草稿，则同步刷新输入框。
  */
 function applySavedWhitelistSnapshot(w) {
   if (!w || typeof w !== 'object') return;
   const ownerStr = w.ownerQQ != null ? String(w.ownerQQ).trim() : '';
+  const admArr = (Array.isArray(w.adminQQs) ? w.adminQQs : []).map((x) => String(x).trim()).filter((x) => x && x !== ownerStr);
+  const accessMode = w.accessMode === 'blacklist' ? 'blacklist' : 'whitelist';
   const gArr = (w.allow?.groups || []).map((x) => String(x).trim()).filter(Boolean);
   const pArr = (w.allow?.private || []).map((x) => String(x).trim()).filter(Boolean);
+  const dgArr = (w.deny?.groups ?? wlSavedState.denyGroups ?? []).map ? (w.deny?.groups || []).map((x) => String(x).trim()).filter(Boolean) : [...(wlSavedState.denyGroups || [])];
+  const dpArr = (w.deny?.private ?? wlSavedState.denyPrivates ?? []).map ? (w.deny?.private || []).map((x) => String(x).trim()).filter(Boolean) : [...(wlSavedState.denyPrivates || [])];
   wlSavedState = {
     ownerQQ: ownerStr,
+    adminQQs: new Set(admArr),
+    accessMode,
     groups: new Set(gArr),
     privates: new Set(pArr),
+    denyGroups: new Set(dgArr),
+    denyPrivates: new Set(dpArr),
     loaded: true,
   };
   if (!wlDraftDirty) {
     const ownerEl = document.getElementById('obOwnerQQ');
+    const admEl = document.getElementById('obAdminQQs');
+    const modeEl = document.getElementById('obAccessMode');
     const gEl = document.getElementById('obAllowGroups');
     const pEl = document.getElementById('obAllowPrivate');
+    const dgEl = document.getElementById('obDenyGroups');
+    const dpEl = document.getElementById('obDenyPrivate');
     if (ownerEl && document.activeElement !== ownerEl) ownerEl.value = ownerStr;
+    if (admEl && document.activeElement !== admEl) admEl.value = admArr.join(', ');
+    if (modeEl && document.activeElement !== modeEl) modeEl.value = accessMode;
     if (gEl && document.activeElement !== gEl) gEl.value = gArr.join(', ');
     if (pEl && document.activeElement !== pEl) pEl.value = pArr.join(', ');
+    if (dgEl && document.activeElement !== dgEl) dgEl.value = dgArr.join(', ');
+    if (dpEl && document.activeElement !== dpEl) dpEl.value = dpArr.join(', ');
   }
 }
 
 function setsEqual(a, b) {
-  if (a.size !== b.size) return false;
+  if (!(a instanceof Set) || !(b instanceof Set) || a.size !== b.size) return false;
   for (const item of a) {
     if (!b.has(item)) return false;
   }
@@ -1083,11 +1066,19 @@ function setsEqual(a, b) {
 function computeWlDirty() {
   if (!wlSavedState.loaded) return false;
   const curOwner = String(document.getElementById('obOwnerQQ')?.value || '').trim();
+  const curAdmins = new Set([...parseCsvIdSet('obAdminQQs')].filter((x) => x !== curOwner));
+  const curMode = document.getElementById('obAccessMode')?.value === 'blacklist' ? 'blacklist' : 'whitelist';
   const curGroups = parseCsvIdSet('obAllowGroups');
   const curPrivates = parseCsvIdSet('obAllowPrivate');
+  const curDenyGroups = parseCsvIdSet('obDenyGroups');
+  const curDenyPrivates = parseCsvIdSet('obDenyPrivate');
   return curOwner !== wlSavedState.ownerQQ
+    || curMode !== (wlSavedState.accessMode || 'whitelist')
+    || !setsEqual(curAdmins, wlSavedState.adminQQs || new Set())
     || !setsEqual(curGroups, wlSavedState.groups)
-    || !setsEqual(curPrivates, wlSavedState.privates);
+    || !setsEqual(curPrivates, wlSavedState.privates)
+    || !setsEqual(curDenyGroups, wlSavedState.denyGroups || new Set())
+    || !setsEqual(curDenyPrivates, wlSavedState.denyPrivates || new Set());
 }
 
 function syncWlSaveBar() {
@@ -1102,28 +1093,39 @@ function syncWlSaveBar() {
     bar.classList.toggle('is-dirty', dirty);
   }
   if (dirty && hint) {
-    const gCnt = parseCsvIdSet('obAllowGroups').size;
-    const pCnt = parseCsvIdSet('obAllowPrivate').size;
+    const isBl = document.getElementById('obAccessMode')?.value === 'blacklist';
+    const gCnt = parseCsvIdSet(isBl ? 'obDenyGroups' : 'obAllowGroups').size;
+    const pCnt = parseCsvIdSet(isBl ? 'obDenyPrivate' : 'obAllowPrivate').size;
     const curOwner = String(document.getElementById('obOwnerQQ')?.value || '').trim();
-    hint.textContent = `白名单有未保存修改 · 已启用 ${gCnt} 个群、${pCnt} 位好友${curOwner ? ` · 管理员 ${curOwner}` : ''}`;
+    const admCnt = [...parseCsvIdSet('obAdminQQs')].filter((x) => x !== curOwner).length;
+    hint.textContent = isBl
+      ? `准入设置有未保存修改（黑名单模式 · 已拉黑 ${gCnt} 个群、${pCnt} 位好友${curOwner ? ` · 主管 ${curOwner}` : ''}${admCnt ? ` · 副管 ${admCnt} 人` : ''}）`
+      : `准入设置有未保存修改（白名单模式 · 已启用 ${gCnt} 个群、${pCnt} 位好友${curOwner ? ` · 主管 ${curOwner}` : ''}${admCnt ? ` · 副管 ${admCnt} 人` : ''}）`;
   }
 }
 
 function revertWhitelistDraft() {
   const ownerEl = document.getElementById('obOwnerQQ');
+  const admEl = document.getElementById('obAdminQQs');
+  const modeEl = document.getElementById('obAccessMode');
   const gEl = document.getElementById('obAllowGroups');
   const pEl = document.getElementById('obAllowPrivate');
+  const dgEl = document.getElementById('obDenyGroups');
+  const dpEl = document.getElementById('obDenyPrivate');
   if (ownerEl) ownerEl.value = wlSavedState.ownerQQ || '';
+  if (admEl) admEl.value = [...(wlSavedState.adminQQs || [])].join(', ');
+  if (modeEl) modeEl.value = wlSavedState.accessMode || 'whitelist';
   if (gEl) gEl.value = [...wlSavedState.groups].join(', ');
   if (pEl) pEl.value = [...wlSavedState.privates].join(', ');
+  if (dgEl) dgEl.value = [...(wlSavedState.denyGroups || [])].join(', ');
+  if (dpEl) dpEl.value = [...(wlSavedState.denyPrivates || [])].join(', ');
   wlDraftDirty = false;
   syncWlSaveBar();
   if (typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
   if (typeof renderUnifiedSessionsTable === 'function') renderUnifiedSessionsTable();
   if (typeof syncDrawerWhitelistButton === 'function') syncDrawerWhitelistButton();
-  showConsoleToast('↩ 已恢复未保存的白名单与管理员修改');
+  showConsoleToast('↩ 已恢复未保存的准入与管理员修改');
 }
-
 // Prevent a contact-list response already in flight from resurrecting cleared entries.
 const contactCacheViewEpoch = { qq: 0, wechat: 0 };
 
@@ -1140,7 +1142,6 @@ function invalidateContactCacheView(platform, scope) {
   if (typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
   if (typeof renderUnifiedSessionsTable === 'function') renderUnifiedSessionsTable();
 }
-
 const contactCachePanelVersion = new WeakMap();
 function renderContactCacheState(panel, paused) {
   const platform = panel.dataset.contactCachePanel;
@@ -1150,7 +1151,6 @@ function renderContactCacheState(panel, paused) {
     el.textContent = `好友同步：${state.contacts ? '已暂停' : '开启'}；群聊同步：${state.groups ? '已暂停' : '开启'}。`;
   }
 }
-
 document.querySelectorAll('[data-contact-cache-panel]').forEach(panel => {
   panel.addEventListener('toggle', async () => {
     if (!panel.open) return;
@@ -1161,7 +1161,6 @@ document.querySelectorAll('[data-contact-cache-panel]').forEach(panel => {
     } catch {}
   });
 });
-
 async function handleContactCacheAction(button) {
   const panel = button.closest('[data-contact-cache-panel]');
   const platform = panel?.dataset.contactCachePanel;
@@ -1196,11 +1195,9 @@ async function handleContactCacheAction(button) {
     for (const control of controls) control.disabled = false;
   }
 }
-
 document.querySelectorAll('[data-contact-cache-action]').forEach(button => {
   button.addEventListener('click', () => void handleContactCacheAction(button));
 });
-
 async function fetchContactsQuietly({ manual = false } = {}) {
   const requestEpoch = { ...contactCacheViewEpoch };
   const btn = document.getElementById('obLoadContactsBtn');
@@ -1219,7 +1216,6 @@ async function fetchContactsQuietly({ manual = false } = {}) {
       }
       return;
     }
-
     const namePatch = {};
     for (const g of (r.groups || [])) {
       const gid = String(g.group_id || '').trim();
@@ -1254,14 +1250,12 @@ async function fetchContactsQuietly({ manual = false } = {}) {
     if (typeof refreshModelScopeNamesOnly === 'function') {
       refreshModelScopeNamesOnly();
     }
-
     // 新用户尚未配置任何白名单且暂无会话时，自动切到「全部」视图方便直接拨开关勾选
     if (typeof maybeSwitchSessionsFilterForEmptySetup === 'function') {
       maybeSwitchSessionsFilterForEmptySetup();
     }
     if (typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
     if (typeof renderUnifiedSessionsTable === 'function') renderUnifiedSessionsTable();
-
     if (manual && msg) {
       const gLen = r.groups?.length || 0;
       const fLen = r.friends?.length || 0;
@@ -1277,7 +1271,6 @@ async function fetchContactsQuietly({ manual = false } = {}) {
     if (manual && btn) btn.disabled = false;
   }
 }
-
 async function saveWhitelistChanges() {
   const saveBtn = document.getElementById('wlSaveBtn');
   const legacyBtn = document.getElementById('obSaveWhitelistBtn');
@@ -1285,27 +1278,33 @@ async function saveWhitelistChanges() {
   const legacyMsg = document.getElementById('obWhitelistMsg');
   if (saveBtn) saveBtn.disabled = true;
   if (legacyBtn) legacyBtn.disabled = true;
-
   const splitIds = (v) => String(v || '').split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
   const ownerRaw = String(document.getElementById('obOwnerQQ')?.value || '').trim();
+  const adminQQsList = splitIds(document.getElementById('obAdminQQs')?.value);
+  const accessMode = document.getElementById('obAccessMode')?.value === 'blacklist' ? 'blacklist' : 'whitelist';
   const groupsList = splitIds(document.getElementById('obAllowGroups')?.value);
   const privateList = splitIds(document.getElementById('obAllowPrivate')?.value);
+  const denyGroupsList = splitIds(document.getElementById('obDenyGroups')?.value);
+  const denyPrivateList = splitIds(document.getElementById('obDenyPrivate')?.value);
   const payload = {
     ownerQQ: ownerRaw || null,
-    allow: {
-      groups: groupsList,
-      private: privateList,
-    },
+    adminQQs: adminQQsList,
+    accessMode,
+    allow: { groups: groupsList, private: privateList },
+    deny: { groups: denyGroupsList, private: denyPrivateList },
   };
-
   try {
     const r = await api('/api/whitelist', 'POST', payload);
     if (r && r.ok) {
       wlDraftDirty = false;
       applySavedWhitelistSnapshot({
         ownerQQ: r.ownerQQ !== undefined ? r.ownerQQ : (ownerRaw || null),
+        adminQQs: r.adminQQs || adminQQsList,
+        accessMode: r.accessMode || accessMode,
         allow: r.allow || { groups: groupsList, private: privateList },
+        deny: r.deny || { groups: denyGroupsList, private: denyPrivateList },
       });
+      if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
       const bar = document.getElementById('wlSaveBar');
       if (bar) {
         if (typeof window !== 'undefined' && typeof window.__lgAnimateSaveBarFlag === 'function') {
@@ -1347,21 +1346,21 @@ async function saveWhitelistChanges() {
     if (legacyBtn) legacyBtn.disabled = false;
   }
 }
-
 document.getElementById('obLoadContactsBtn')?.addEventListener('click', () => void fetchContactsQuietly({ manual: true }));
 document.getElementById('obSaveWhitelistBtn')?.addEventListener('click', () => void saveWhitelistChanges());
 document.getElementById('wlSaveBtn')?.addEventListener('click', () => void saveWhitelistChanges());
 document.getElementById('wlRevertBtn')?.addEventListener('click', revertWhitelistDraft);
-
-['obOwnerQQ', 'obAllowGroups', 'obAllowPrivate'].forEach((inputId) => {
-  document.getElementById(inputId)?.addEventListener('input', () => {
+['obOwnerQQ', 'obAdminQQs', 'obAllowGroups', 'obAllowPrivate', 'obDenyGroups', 'obDenyPrivate', 'obAccessMode'].forEach((inputId) => {
+  const el = document.getElementById(inputId);
+  if (!el) return;
+  const evtName = el.tagName === 'SELECT' ? 'change' : 'input';
+  el.addEventListener(evtName, () => {
     syncWlSaveBar();
     if (typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
     if (typeof renderUnifiedSessionsTable === 'function') renderUnifiedSessionsTable();
     if (typeof syncDrawerWhitelistButton === 'function') syncDrawerWhitelistButton();
   });
 });
-
 document.getElementById('openExternalBrowser').addEventListener('click', async function () {
   const btn = this;
   btn.disabled = true;
@@ -1450,7 +1449,6 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
   const bannerDetailBtn = document.getElementById('updateBannerDetailBtn');
   const bannerDismissBtn = document.getElementById('updateBannerDismissBtn');
   const notifyOwnerChk = document.getElementById('updNotifyOwnerChk');
-
   const DISMISS_STORAGE_KEY = 'hakimi_dismissed_update_key';
   let cachedLocal = null;
   let updateInProgress = false;
@@ -1461,14 +1459,12 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
   let stableBranchName = 'main';
   let betaBranchName = 'beta';
   let remoteBranchAvailable = true;
-
   function readDismissedUpdateKey() {
     try { return String(localStorage.getItem(DISMISS_STORAGE_KEY) || ''); } catch { return ''; }
   }
   function saveDismissedUpdateKey(k) {
     try { localStorage.setItem(DISMISS_STORAGE_KEY, String(k || '')); } catch {}
   }
-
   function syncChannelUi(updCfg = null) {
     if (updCfg && typeof updCfg === 'object') {
       const betaOn = typeof updCfg.betaEnabled === 'boolean'
@@ -1504,9 +1500,7 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
         : `GitHub 远端最新版本 (${curBranch})`;
     }
   }
-
   const UPD_STEP_ORDER = ['download', 'sync', 'mcp', 'restart'];
-
   function mapBackendStageToStep(stage) {
     const s = String(stage || '').toLowerCase();
     if (s === 'prepare' || s === 'remote' || s === 'download') return 'download';
@@ -1515,7 +1509,6 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
     if (s === 'restart' || s === 'done') return 'restart';
     return '';
   }
-
   function formatUpdSpeed(bps) {
     const n = Number(bps) || 0;
     if (n <= 0) return '0 B/s';
@@ -1523,7 +1516,6 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
     if (n >= 1024) return `${Math.round(n / 1024)} KB/s`;
     return `${Math.round(n)} B/s`;
   }
-
   function formatUpdBytes(bytes) {
     const n = Number(bytes) || 0;
     if (n <= 0) return '';
@@ -1531,7 +1523,6 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
     if (n >= 1024) return `${Math.round(n / 1024)} KB`;
     return `${Math.round(n)} B`;
   }
-
   // 更新液态玻璃进度条数值、实时网速、阶段文案与 4 步进度指示点
   function setUpdateProgress(percent, stageText, { state = 'running', step = '', speedText = '', stalled = false } = {}) {
     if (!progressWrapEl) return;
@@ -1567,7 +1558,6 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
       });
     }
   }
-
   function resetUpdateProgress() {
     if (!progressWrapEl) return;
     progressWrapEl.hidden = true;
@@ -1584,7 +1574,6 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
       progressFillEl.classList.remove('is-done', 'is-error');
     }
   }
-
   function fmtVer(ver) {
     const clean = String(ver || '2.0.0').trim().replace(/^v/i, '').split('+')[0];
     if (!clean) return '2.0';
@@ -1592,7 +1581,6 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
     const parts = clean.split('.');
     return (parts.length === 3 && parts[2] === '0') ? (parts[0] + '.' + parts[1]) : (clean || '2.0');
   }
-
   function renderLocalInfo(info, dataDir) {
     if (!info) return;
     cachedLocal = info;
@@ -1620,7 +1608,6 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
       btnLabel.textContent = brandVerTxt;
     }
   }
-
   async function runUpdateCheck({ silent = false, channelOverride = '' } = {}) {
     const reqChannel = channelOverride === 'beta' || channelOverride === 'stable' ? channelOverride : '';
     if (!silent) {
@@ -1647,7 +1634,6 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
       const isBetaChan = (r.channel || activeChannel) === 'beta';
       const chanPrefix = isBetaChan ? 'Beta ' : '';
       const locDisp = r.local?.displayVersion || fmtVer(r.local?.version);
-
       if (r.branchExists === false) {
         remoteBranchAvailable = false;
         currentRemoteUpdateKey = '';
@@ -1665,7 +1651,6 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
         }
         return;
       }
-
       remoteBranchAvailable = true;
       if (!updateInProgress) applyBtn.disabled = false;
       const rem = r.remote || {};
@@ -1676,7 +1661,6 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
       if (rem.commitMessage) remBits.push(rem.commitMessage);
       if (rem.commitDate) remBits.push(new Date(rem.commitDate).toLocaleString('zh-CN', { hour12: false }));
       remoteMetaEl.textContent = remBits.join(' ｜ ') || rem.repo || '';
-
       if (r.hasUpdate) {
         currentRemoteUpdateKey = `${isBetaChan ? 'beta' : 'stable'}:${remDisp ? `v${remDisp}` : 'commit'}@${rem.shortSha || ''}`;
         openBtn.classList.add('has-update');
@@ -1755,7 +1739,6 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
       if (!silent) checkBtn.disabled = false;
     }
   }
-
   betaToggleChk?.addEventListener('change', async () => {
     if (updateInProgress) {
       betaToggleChk.checked = activeChannel === 'beta';
@@ -1786,7 +1769,6 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
     }
     void runUpdateCheck({ silent: false, channelOverride: nextChannel });
   });
-
   saveBetaBranchBtn?.addEventListener('click', async () => {
     if (updateInProgress) return;
     const nextBetaBranch = String(betaBranchInputEl?.value || '').trim() || 'beta';
@@ -1809,7 +1791,6 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
       saveBetaBranchBtn.disabled = false;
     }
   });
-
   openBtn.addEventListener('click', async () => {
     document.getElementById('lgVolumetric')?.classList?.remove('is-playing');
     if (!updateInProgress) resetUpdateProgress();
@@ -1827,7 +1808,6 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
     }
     if (!updateInProgress) void runUpdateCheck({ silent: false });
   });
-
   closeBtn.addEventListener('click', () => overlay.classList.remove('open'));
   overlay.addEventListener('click', (ev) => {
     if (ev.target === overlay) overlay.classList.remove('open');
@@ -1857,7 +1837,6 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
       }
     } catch {}
   });
-
   applyBtn.addEventListener('click', async () => {
     if (!remoteBranchAvailable) return;
     updateInProgress = true;
@@ -1875,7 +1854,6 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
     setUpdateProgress(displayPct, `正在连接更新服务（${isBetaApply ? `Beta: ${targetApplyBranch}` : `正式版: ${targetApplyBranch}`}）…`, { state: 'running', step: 'download', speedText: '连接测速中…' });
     statusMsgEl.textContent = `⏳ 正在从 GitHub (${targetApplyBranch}) 下载最新代码、校验完整性并同步插件目录（约需 5~25 秒，请勿关闭）…`;
     statusMsgEl.className = 'meta';
-
     let pollStopped = false;
     const progressPollTimer = setInterval(async () => {
       if (pollStopped) return;
@@ -1922,7 +1900,6 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
         }
       } catch {}
     }, 350);
-
     try {
       let r = await api('/api/system/update-apply', 'POST', {
         restart: true,

@@ -34,6 +34,19 @@ const QR_TTL_MS = 180_000;
 const QR_POLL_INTERVAL_MS = 2_000;
 const NAV_TTL_MS = 10 * 60 * 1000;
 const META_CACHE_TTL_MS = 30 * 60 * 1000;
+const BILI_WATCH_NOTE_TTL_MS = 3 * 24 * 60 * 60 * 1000;
+const BILI_VIDEO_FILE_TTL_MS = 24 * 60 * 60 * 1000;
+const BILI_VIDEO_CACHE_MAX_ENTRIES = 100;
+const BILI_VIDEO_CACHE_MAX_BYTES = 300 * 1024 * 1024;
+const BILI_WATCH_NOTE_MAX_CHARS = 2400;
+const BILI_GROUP_FULL_MAX_DURATION_SEC = 600;
+const BILI_OWNER_FULL_MAX_DURATION_SEC = 1800;
+const BILI_GROUP_HEAD_TAIL_SEGMENT_SEC = 300;
+const BILI_OWNER_HEAD_TAIL_SEGMENT_SEC = 900;
+const BILI_NATIVE_TARGET_MAX_BYTES = 28 * 1024 * 1024;
+const BILI_NATIVE_RAW_DOWNLOAD_MAX_BYTES = 90 * 1024 * 1024;
+const BILI_NATIVE_OWNER_RAW_MAX_BYTES = 120 * 1024 * 1024;
+const BILI_NATIVE_CACHE_FILE_RE = /^bili_[0-9a-f]{16}\.mp4$/i;
 const THROTTLE_GAP_MS = 300;
 const BAN_CODES = new Set([-412, -352, -799, -509, -10403]);
 
@@ -384,20 +397,59 @@ export function signWbi(params = {}, wbiImg = {}, nowMs = Date.now()) {
  * 从 BV 号、av 号或 bilibili URL 提取视频标识及可选分 P 页码 (?p=N)
  */
 export function parseVideoIdentifier(input) {
-  const text = String(input || '').trim();
+  let text = String(input || '').trim();
   if (!text) return null;
+  for (let i = 0; i < 2; i += 1) {
+    text = text
+      .replace(/\\+\//g, '/')
+      .replace(/\\u00(2f|26|3f|3d|3a)/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+      .replace(/&amp;/gi, '&');
+    if (!/%[0-9a-f]{2}/i.test(text)) break;
+    try {
+      text = decodeURIComponent(text);
+    } catch {
+      break;
+    }
+  }
   let page = 0;
   const pageMatch = text.match(/[?&]p=(\d{1,4})\b/i);
   if (pageMatch) {
     const pNum = Number(pageMatch[1]);
     if (Number.isInteger(pNum) && pNum >= 1) page = pNum;
   }
-  const bvMatch = text.match(BV_RE);
-  if (bvMatch) return { bvid: bvMatch[1], aid: '', ...(page ? { page } : {}) };
-  const avMatch = text.match(AV_RE);
+  const bvMatch = text.match(/(?:^|[^0-9A-Za-z])(BV[0-9A-Za-z]{10})(?![0-9A-Za-z])/i);
+  if (bvMatch) {
+    return { bvid: `BV${bvMatch[1].slice(2)}`, aid: '', ...(page ? { page } : {}) };
+  }
+  const avMatch = text.match(/(?:^|[^0-9A-Za-z])av(\d{1,15})(?![0-9A-Za-z])/i);
   if (avMatch) return { bvid: '', aid: avMatch[1], ...(page ? { page } : {}) };
+  if (/bilibili\.com/i.test(text)) {
+    const aidParam = text.match(/[?&]aid=(\d{1,15})\b/i);
+    if (aidParam) return { bvid: '', aid: aidParam[1], ...(page ? { page } : {}) };
+  }
   if (/^\d{1,15}$/.test(text)) return { bvid: '', aid: text };
   return null;
+}
+
+function atomicWriteBinaryFile(filePath, buffer) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  if (fs.existsSync(filePath) && fs.lstatSync(filePath).isSymbolicLink()) {
+    throw new Error('拒绝写入符号链接路径');
+  }
+  const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmp, buffer, { mode: 0o600 });
+    try { fs.chmodSync(tmp, 0o600); } catch {}
+    fs.renameSync(tmp, filePath);
+  } finally {
+    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+  }
+}
+
+function isValidMp4Buffer(buf) {
+  return Buffer.isBuffer(buf)
+    && buf.length >= 16
+    && buf.toString('ascii', 4, 8) === 'ftyp';
 }
 
 function atomicWriteSecretJson(filePath, data) {
@@ -620,6 +672,8 @@ export function createBiliClient({
   const quotaFile = () => path.join(getStateDir(), 'bili-quota.json');
   const picCacheFile = () => path.join(getStateDir(), 'bili-pic-uploads.json');
   const roamFile = () => path.join(getStateDir(), 'bili-roam.json');
+  const videoCacheFile = () => path.join(getStateDir(), 'bili-video-cache.json');
+  const mediaCacheDir = () => path.join(getStateDir(), 'media-cache');
 
   let qrSession = null;
   let nextQrStartAt = 0;
@@ -1219,7 +1273,7 @@ export function createBiliClient({
   }
 
   // ── 安全下载受限体积媒体流 & FFmpeg 3×3 九宫格雪碧图提取 ─────────────────
-  async function fetchSafeBiliBytes(rawUrl, { referer = 'https://www.bilibili.com/', maxBytes = 20 * 1024 * 1024, rangeBytes = 0 } = {}) {
+  async function fetchSafeBiliBytes(rawUrl, { referer = 'https://www.bilibili.com/', maxBytes = 20 * 1024 * 1024, rangeBytes = 0, timeoutMs = 25_000 } = {}) {
     const targetUrl = String(rawUrl || '').startsWith('//') ? `https:${rawUrl}` : String(rawUrl || '');
     const u = new URL(targetUrl);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') {
@@ -1247,7 +1301,7 @@ export function createBiliClient({
       res = await fetchImpl(currentUrl.href, {
         headers,
         redirect: 'manual',
-        signal: AbortSignal.timeout(25_000),
+        signal: AbortSignal.timeout(Math.max(10_000, Number(timeoutMs) || 25_000)),
       });
       if (res.status >= 300 && res.status < 400) {
         const loc = res.headers?.get?.('location') || '';
@@ -1454,27 +1508,684 @@ export function createBiliClient({
     return null;
   }
 
-  // ── 视频阅读（元信息 + WBI 字幕 + 热评） ───────────────────────────────────
-  async function resolveShortUrlIfNeeded(rawInput) {
-    const text = String(rawInput || '').trim();
-    const m = text.match(/https?:\/\/(?:b23\.tv|bili2233\.cn)\/[A-Za-z0-9_-]+/i);
-    if (!m) return text;
+  function sortBiliStreamUrls(rawUrls = []) {
+    return [...new Set(rawUrls.map((x) => String(x || '').trim()).filter(Boolean))].sort((a, b) => {
+      const aMcdn = /\.mcdn\./i.test(a) ? 1 : 0;
+      const bMcdn = /\.mcdn\./i.test(b) ? 1 : 0;
+      return aMcdn - bMcdn;
+    });
+  }
+
+  function sanitizeSafeBiliStreamUrl(rawUrl) {
+    const targetUrl = String(rawUrl || '').startsWith('//') ? `https:${rawUrl}` : String(rawUrl || '');
     try {
-      await throttle();
-      const res = await fetchImpl(m[0], {
-        method: 'GET',
-        redirect: 'manual',
-        headers: { 'user-agent': DEFAULT_UA },
-        signal: AbortSignal.timeout(10_000),
-      });
-      const loc = res.headers?.get?.('location') || '';
-      if (loc) {
-        const u = new URL(loc, m[0]);
-        if (u.hostname === 'bilibili.com' || u.hostname.endsWith('.bilibili.com')) {
-          return u.href;
+      const u = new URL(targetUrl);
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+      if (!SAFE_BILI_MEDIA_HOST_RE.test(u.hostname)) return '';
+      u.protocol = 'https:';
+      return u.href;
+    } catch {
+      return '';
+    }
+  }
+
+  function buildBiliCacheFileName(cacheKey, clipMode = 'full') {
+    const suffix = clipMode && clipMode !== 'full' ? `:${clipMode}` : '';
+    const hash = crypto.createHash('sha1').update(`bili:${String(cacheKey)}${suffix}`).digest('hex').slice(0, 16);
+    return `bili_${hash}.mp4`;
+  }
+
+  function loadAndPruneVideoCache({
+    noteTtlMs = BILI_WATCH_NOTE_TTL_MS,
+    fileTtlMs = BILI_VIDEO_FILE_TTL_MS,
+  } = {}) {
+    const raw = readJsonSafe(videoCacheFile(), null);
+    const rawEntries = (raw && typeof raw === 'object' && raw.entries && typeof raw.entries === 'object')
+      ? raw.entries
+      : {};
+    const curNow = now();
+    const activeList = [];
+    let dirty = false;
+
+    const unlinkCachedMp4 = (fp) => {
+      if (fp && BILI_NATIVE_CACHE_FILE_RE.test(path.basename(fp))) {
+        try { if (fs.existsSync(fp)) fs.unlinkSync(fp); } catch {}
+      }
+    };
+
+    for (const [key, item] of Object.entries(rawEntries)) {
+      if (!item || typeof item !== 'object') {
+        dirty = true;
+        continue;
+      }
+      const noteExp = Number(item.noteExpiresAt || item.expiresAt)
+        || ((Number(item.lastWatchedAt || item.createdAt) || 0) + noteTtlMs);
+      if (!noteExp || noteExp <= curNow) {
+        dirty = true;
+        unlinkCachedMp4(item.filePath);
+        continue;
+      }
+      const nextItem = {
+        ...item,
+        clipMode: ['head-tail-5m', 'head-tail-15m'].includes(item.clipMode) ? item.clipMode : 'full',
+        noteExpiresAt: noteExp,
+        expiresAt: noteExp,
+      };
+      if (nextItem.filePath) {
+        const fileExp = Number(nextItem.fileExpiresAt)
+          || ((Number(nextItem.fileCreatedAt || nextItem.createdAt) || 0) + fileTtlMs);
+        if (!fileExp || fileExp <= curNow || !fs.existsSync(nextItem.filePath)) {
+          dirty = true;
+          unlinkCachedMp4(nextItem.filePath);
+          nextItem.filePath = '';
+          nextItem.bytes = 0;
+          nextItem.fileExpiresAt = 0;
+        } else {
+          nextItem.fileExpiresAt = fileExp;
         }
       }
-    } catch {}
+      activeList.push([key, nextItem]);
+    }
+
+    activeList.sort((a, b) => (Number(b[1].lastWatchedAt || b[1].createdAt || 0) - Number(a[1].lastWatchedAt || a[1].createdAt || 0)));
+
+    const keptEntries = {};
+    const keptNames = new Set();
+    let totalBytes = 0;
+    let keptCount = 0;
+    for (const [key, item] of activeList) {
+      if (keptCount >= BILI_VIDEO_CACHE_MAX_ENTRIES) {
+        dirty = true;
+        unlinkCachedMp4(item.filePath);
+        continue;
+      }
+      const fileSize = item.filePath ? (Number(item.bytes) || 0) : 0;
+      if (item.filePath && fileSize > 0 && totalBytes + fileSize > BILI_VIDEO_CACHE_MAX_BYTES) {
+        dirty = true;
+        unlinkCachedMp4(item.filePath);
+        item.filePath = '';
+        item.bytes = 0;
+        item.fileExpiresAt = 0;
+      }
+      keptEntries[key] = item;
+      if (item.filePath) {
+        keptNames.add(path.basename(item.filePath).toLowerCase());
+        totalBytes += fileSize;
+      }
+      keptCount += 1;
+    }
+
+    const dir = mediaCacheDir();
+    if (fs.existsSync(dir)) {
+      try {
+        for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (!ent.isFile() || !BILI_NATIVE_CACHE_FILE_RE.test(ent.name)) continue;
+          if (!keptNames.has(ent.name.toLowerCase())) {
+            const orphanPath = path.join(dir, ent.name);
+            try {
+              const st = fs.statSync(orphanPath);
+              if (curNow - st.mtimeMs > 60_000) fs.unlinkSync(orphanPath);
+            } catch {}
+          }
+        }
+      } catch {}
+    }
+
+    if (dirty) {
+      try {
+        atomicWriteSecretJson(videoCacheFile(), { version: 2, entries: keptEntries });
+      } catch {}
+    }
+    return { entries: keptEntries };
+  }
+
+  function saveVideoCache(cacheObj) {
+    atomicWriteSecretJson(videoCacheFile(), {
+      version: 2,
+      entries: cacheObj?.entries && typeof cacheObj.entries === 'object' ? cacheObj.entries : {},
+    });
+  }
+
+  function findVideoCacheEntry(entries, { bvid = '', aid = '', page = 1 } = {}) {
+    const p = Math.max(1, Number(page) || 1);
+    const candidates = [];
+    if (bvid) candidates.push(`${bvid}:p${p}`);
+    if (aid) candidates.push(`av${aid}:p${p}`);
+    for (const k of candidates) {
+      if (entries[k]) return { key: k, entry: entries[k] };
+    }
+    for (const [k, item] of Object.entries(entries)) {
+      if (!item || typeof item !== 'object') continue;
+      if (Number(item.page || 1) !== p) continue;
+      if ((bvid && String(item.bvid || '').toLowerCase() === String(bvid).toLowerCase())
+        || (aid && String(item.aid || '') === String(aid))) {
+        return { key: k, entry: item };
+      }
+    }
+    return { key: candidates[0] || '', entry: null };
+  }
+
+  async function saveVideoWatchNote(rawInput, {
+    page = 0,
+    note = '',
+    title = '',
+    sessionKey = '',
+    noteCacheTtlMs = BILI_WATCH_NOTE_TTL_MS,
+    fileCacheTtlMs = BILI_VIDEO_FILE_TTL_MS,
+  } = {}) {
+    const cleanNote = String(note || '').replace(/\r\n/g, '\n').trim().slice(0, BILI_WATCH_NOTE_MAX_CHARS);
+    if (!cleanNote) {
+      throw new Error('看片笔记内容不能为空');
+    }
+    const resolvedText = await resolveShortUrlIfNeeded(rawInput);
+    const idObj = parseVideoIdentifier(resolvedText);
+    if (!idObj) {
+      throw new Error('未识别到有效的 B 站 BV 号或 av 号（示例：BV1xx411c7mD）');
+    }
+    const activePageNum = Number(page) > 0 ? Number(page) : (idObj.page || 1);
+    const noteTtl = Math.max(60_000, Number(noteCacheTtlMs) || BILI_WATCH_NOTE_TTL_MS);
+    const fileTtl = Math.max(60_000, Number(fileCacheTtlMs) || BILI_VIDEO_FILE_TTL_MS);
+    const cacheObj = loadAndPruneVideoCache({ noteTtlMs: noteTtl, fileTtlMs: fileTtl });
+    const found = findVideoCacheEntry(cacheObj.entries, {
+      bvid: idObj.bvid || '',
+      aid: idObj.aid || '',
+      page: activePageNum,
+    });
+    const curNow = now();
+    const noteExpiresAt = curNow + noteTtl;
+    const prev = found.entry;
+    const cacheKey = found.key || `${idObj.bvid || `av${idObj.aid}`}:p${activePageNum}`;
+    const nextEntry = {
+      ...(prev || {}),
+      key: cacheKey,
+      bvid: prev?.bvid || idObj.bvid || '',
+      aid: prev?.aid || idObj.aid || '',
+      page: activePageNum,
+      clipMode: ['head-tail-5m', 'head-tail-15m'].includes(prev?.clipMode) ? prev.clipMode : 'full',
+      title: String(prev?.title || title || ''),
+      createdAt: Number(prev?.createdAt) || curNow,
+      lastWatchedAt: Number(prev?.lastWatchedAt) || curNow,
+      watchCount: Math.max(1, Number(prev?.watchCount) || 1),
+      watchNote: cleanNote,
+      noteUpdatedAt: curNow,
+      noteExpiresAt,
+      expiresAt: noteExpiresAt,
+      watchedBySessions: {
+        ...(prev?.watchedBySessions || {}),
+        ...(sessionKey ? { [String(sessionKey)]: curNow } : {}),
+      },
+    };
+    cacheObj.entries[cacheKey] = nextEntry;
+    saveVideoCache(cacheObj);
+    return {
+      ok: true,
+      key: cacheKey,
+      bvid: nextEntry.bvid,
+      aid: nextEntry.aid,
+      page: activePageNum,
+      clipMode: nextEntry.clipMode,
+      title: nextEntry.title,
+      watchNote: cleanNote,
+      noteUpdatedAt: new Date(curNow).toISOString(),
+      noteExpiresAt: new Date(noteExpiresAt).toISOString(),
+      fileCached: Boolean(nextEntry.filePath && Number(nextEntry.fileExpiresAt) > curNow && fs.existsSync(nextEntry.filePath)),
+      ...(nextEntry.fileExpiresAt > curNow ? { fileExpiresAt: new Date(Number(nextEntry.fileExpiresAt)).toISOString() } : {}),
+    };
+  }
+
+  async function requestPlayUrl({ bvid, aid, cid, params = {}, cred, wbiImg, referer }) {
+    const base = {
+      ...(bvid ? { bvid } : { avid: aid }),
+      cid,
+      ...params,
+    };
+    const urlStr = wbiImg
+      ? `${API_ORIGIN}/x/player/wbi/playurl?${signWbi(base, wbiImg, now())}`
+      : `${API_ORIGIN}/x/player/playurl?${new URLSearchParams(base).toString()}`;
+    return apiGetJson(urlStr, { cred, referer });
+  }
+
+  function clipModeRank(mode) {
+    if (mode === 'full') return 3;
+    if (mode === 'head-tail-15m') return 2;
+    if (mode === 'head-tail-5m') return 1;
+    return 0;
+  }
+
+  async function encodeHeadTailClip({
+    ffmpegBin,
+    inputSpec,
+    httpHeaders = '',
+    tailStartSec,
+    segmentSec = BILI_GROUP_HEAD_TAIL_SEGMENT_SEC,
+    outPath,
+  }) {
+    const inputArgs = (ss) => [
+      ...(httpHeaders ? ['-headers', httpHeaders] : []),
+      '-ss', String(Math.max(0, Math.floor(ss))),
+      '-t', String(segmentSec),
+      '-i', inputSpec,
+    ];
+    const isLongTotal = segmentSec > 300;
+    const attempts = isLongTotal
+      ? [
+          { height: 360, fps: 6, crf: 32, audioBr: '40k', withAudio: true },
+          { height: 360, fps: 4, crf: 35, audioBr: '32k', withAudio: true },
+          { height: 360, fps: 5, crf: 33, audioBr: '', withAudio: false },
+        ]
+      : [
+          { height: 480, fps: 8, crf: 30, audioBr: '48k', withAudio: true },
+          { height: 360, fps: 6, crf: 33, audioBr: '40k', withAudio: true },
+          { height: 480, fps: 8, crf: 30, audioBr: '', withAudio: false },
+        ];
+    const encTimeoutMs = isLongTotal ? 180_000 : 120_000;
+    for (const cfg of attempts) {
+      const filterComplex = cfg.withAudio
+        ? `[0:v]scale=-2:'min(${cfg.height},ih)',fps=${cfg.fps},setpts=PTS-STARTPTS[v0];[0:a]asetpts=PTS-STARTPTS[a0];[1:v]scale=-2:'min(${cfg.height},ih)',fps=${cfg.fps},setpts=PTS-STARTPTS[v1];[1:a]asetpts=PTS-STARTPTS[a1];[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]`
+        : `[0:v]scale=-2:'min(${cfg.height},ih)',fps=${cfg.fps},setpts=PTS-STARTPTS[v0];[1:v]scale=-2:'min(${cfg.height},ih)',fps=${cfg.fps},setpts=PTS-STARTPTS[v1];[v0][v1]concat=n=2:v=1:a=0[v]`;
+      const args = [
+        '-hide_banner', '-loglevel', 'error', '-y',
+        ...inputArgs(0),
+        ...inputArgs(tailStartSec),
+        '-filter_complex', filterComplex,
+        '-map', '[v]',
+        ...(cfg.withAudio ? ['-map', '[a]'] : []),
+        '-c:v', 'libx264',
+        '-preset', 'veryfast',
+        '-crf', String(cfg.crf),
+        '-pix_fmt', 'yuv420p',
+        ...(cfg.withAudio ? ['-c:a', 'aac', '-ac', '1', '-b:a', cfg.audioBr] : ['-an']),
+        '-movflags', '+faststart',
+        outPath,
+      ];
+      try {
+        await runFfmpegArgs(ffmpegBin, args, encTimeoutMs);
+        if (fs.existsSync(outPath)) {
+          const buf = fs.readFileSync(outPath);
+          if (isValidMp4Buffer(buf) && buf.length <= BILI_NATIVE_TARGET_MAX_BYTES) {
+            return { ok: true, buffer: buf };
+          }
+        }
+      } catch {}
+    }
+    return { ok: false, buffer: null };
+  }
+
+  async function downloadBiliNativeVideo({
+    bvid,
+    aid,
+    cid,
+    durationSec,
+    cred,
+    wbiImg,
+    referer,
+    cacheKey,
+    isOwner = false,
+    groupFullMaxSec = BILI_GROUP_FULL_MAX_DURATION_SEC,
+    ownerFullMaxSec = BILI_OWNER_FULL_MAX_DURATION_SEC,
+    groupHeadTailSec = BILI_GROUP_HEAD_TAIL_SEGMENT_SEC,
+    ownerHeadTailSec = BILI_OWNER_HEAD_TAIL_SEGMENT_SEC,
+  }) {
+    const fullLimitSec = isOwner ? ownerFullMaxSec : groupFullMaxSec;
+    const needHeadTail = durationSec > fullLimitSec;
+    const clipMode = needHeadTail ? (isOwner ? 'head-tail-15m' : 'head-tail-5m') : 'full';
+    const segSec = Math.max(
+      1,
+      Number(isOwner ? ownerHeadTailSec : groupHeadTailSec)
+        || (isOwner ? BILI_OWNER_HEAD_TAIL_SEGMENT_SEC : BILI_GROUP_HEAD_TAIL_SEGMENT_SEC),
+    );
+    const tailStartSec = needHeadTail
+      ? Math.max(segSec, Math.floor(durationSec - segSec))
+      : 0;
+    const rawMaxBytes = isOwner ? BILI_NATIVE_OWNER_RAW_MAX_BYTES : BILI_NATIVE_RAW_DOWNLOAD_MAX_BYTES;
+    const resolvedFfmpeg = resolveLiveFfmpeg();
+
+    if (needHeadTail && !resolvedFfmpeg) {
+      return {
+        ok: false,
+        clipMode,
+        reason: `视频时长 ${formatSec(durationSec)} 超过${isOwner ? '主人 30 分钟' : '群友 10 分钟'}完整点播上限，需 FFmpeg 截取头尾各 ${isOwner ? '15' : '5'} 分钟，但未检测到 ffmpeg`,
+      };
+    }
+
+    let rawMp4 = null;
+    let sourceTag = '';
+    let remoteStreamCandidate = '';
+
+    const progressiveQns = durationSec > 600
+      ? [32, 16, 64]
+      : [64, 32, 16];
+    for (const qn of progressiveQns) {
+      try {
+        const playRes = await requestPlayUrl({
+          bvid,
+          aid,
+          cid,
+          cred,
+          wbiImg,
+          referer,
+          params: { qn, fnval: 1, fourk: 0, platform: 'html5', high_quality: qn >= 32 ? 1 : 0 },
+        });
+        if (playRes?.code !== 0 || playRes?.data?.is_preview) continue;
+        const durlObj = Array.isArray(playRes?.data?.durl) && playRes.data.durl.length === 1
+          ? playRes.data.durl[0]
+          : null;
+        if (!durlObj) continue;
+        const streamUrls = sortBiliStreamUrls([
+          durlObj.url,
+          ...(Array.isArray(durlObj.backup_url) ? durlObj.backup_url : []),
+        ]);
+        if (!remoteStreamCandidate) {
+          for (const u of streamUrls) {
+            const safeU = sanitizeSafeBiliStreamUrl(u);
+            if (safeU) {
+              remoteStreamCandidate = safeU;
+              break;
+            }
+          }
+        }
+        if (Number(durlObj.size) > rawMaxBytes) continue;
+        for (const candidateUrl of streamUrls.slice(0, 3)) {
+          try {
+            const fetched = await fetchSafeBiliBytes(candidateUrl, {
+              referer,
+              maxBytes: rawMaxBytes + 1,
+              timeoutMs: 60_000,
+            });
+            if (fetched.buffer.length <= rawMaxBytes && isValidMp4Buffer(fetched.buffer)) {
+              rawMp4 = fetched.buffer;
+              sourceTag = `progressive-qn${qn}`; 
+              break;
+            }
+          } catch {}
+        }
+        if (rawMp4) break;
+      } catch {}
+    }
+
+    if (!rawMp4 && needHeadTail && resolvedFfmpeg && remoteStreamCandidate) {
+      let tmpDir = '';
+      try {
+        tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-bili-ht-'));
+        const outPath = path.join(tmpDir, 'head_tail.mp4');
+        const httpHeaders = `Referer: ${referer}\r\nUser-Agent: ${DEFAULT_UA}\r\n`;
+        const ht = await encodeHeadTailClip({
+          ffmpegBin: resolvedFfmpeg,
+          inputSpec: remoteStreamCandidate,
+          httpHeaders,
+          tailStartSec,
+          segmentSec: segSec,
+          outPath,
+        });
+        if (ht.ok && ht.buffer) {
+          const filePath = path.resolve(mediaCacheDir(), buildBiliCacheFileName(cacheKey, clipMode));
+          atomicWriteBinaryFile(filePath, ht.buffer);
+          return {
+            ok: true,
+            filePath,
+            mimeType: 'video/mp4',
+            bytes: ht.buffer.length,
+            transcoded: true,
+            source: isOwner ? 'remote-head-tail-15m' : 'remote-head-tail-5m',
+            clipMode,
+            fullLimitSec,
+            headSec: segSec,
+            tailStartSec,
+            tailSec: Math.min(segSec, Math.max(0, durationSec - tailStartSec)),
+          };
+        }
+      } catch {
+      } finally {
+        if (tmpDir) {
+          try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+        }
+      }
+    }
+
+    if (!rawMp4 && resolvedFfmpeg) {
+      let tmpDir = '';
+      try {
+        const dashRes = await requestPlayUrl({
+          bvid,
+          aid,
+          cid,
+          cred,
+          wbiImg,
+          referer,
+          params: { qn: durationSec > 600 ? 32 : 64, fnval: 16, fourk: 0 },
+        });
+        const dash = dashRes?.code === 0 && !dashRes?.data?.is_preview ? dashRes?.data?.dash : null;
+        const videos = Array.isArray(dash?.video) ? dash.video : [];
+        const audios = Array.isArray(dash?.audio) ? dash.audio : [];
+        const estBytes = (t) => Number(t?.size) || Math.round(((Number(t?.bandwidth) || 0) * Math.max(10, durationSec || 60)) / 8);
+        const maxH = durationSec > 600 ? 480 : 720;
+        const targetH = durationSec > 600 ? 480 : 720;
+        const videoTrackCap = Math.max(45 * 1024 * 1024, rawMaxBytes - 20 * 1024 * 1024);
+        const pickVideo = videos
+          .filter((v) => (!v.height || Number(v.height) <= maxH) && estBytes(v) <= videoTrackCap)
+          .sort((a, b) => {
+            const aAvc = /^avc/i.test(String(a.codecs || '')) ? 0 : 1;
+            const bAvc = /^avc/i.test(String(b.codecs || '')) ? 0 : 1;
+            if (aAvc !== bAvc) return aAvc - bAvc;
+            return Math.abs((Number(a.height) || 0) - targetH) - Math.abs((Number(b.height) || 0) - targetH)
+              || estBytes(a) - estBytes(b);
+          })[0] || videos.sort((a, b) => estBytes(a) - estBytes(b))[0];
+        const pickAudio = audios
+          .filter((a) => estBytes(a) <= 20 * 1024 * 1024)
+          .sort((a, b) => (Number(a.bandwidth) || 0) - (Number(b.bandwidth) || 0))[0] || null;
+
+        const downloadTrack = async (track, maxBytes) => {
+          if (!track) return null;
+          const urls = sortBiliStreamUrls([
+            track.baseUrl || track.base_url || track.url,
+            ...(Array.isArray(track.backupUrl) ? track.backupUrl : []),
+            ...(Array.isArray(track.backup_url) ? track.backup_url : []),
+          ]);
+          for (const u of urls.slice(0, 3)) {
+            try {
+              const fetched = await fetchSafeBiliBytes(u, { referer, maxBytes: maxBytes + 1, timeoutMs: 60_000 });
+              if (fetched.buffer.length <= maxBytes && isValidMp4Buffer(fetched.buffer)) {
+                return fetched.buffer;
+              }
+            } catch {}
+          }
+          return null;
+        };
+
+        if (pickVideo) {
+          const [vBuf, aBuf] = await Promise.all([
+            downloadTrack(pickVideo, videoTrackCap),
+            pickAudio ? downloadTrack(pickAudio, 20 * 1024 * 1024) : Promise.resolve(null),
+          ]);
+          if (vBuf) {
+            tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-bili-mux-'));
+            const vPath = path.join(tmpDir, 'v.m4s');
+            const outPath = path.join(tmpDir, 'mux.mp4');
+            fs.writeFileSync(vPath, vBuf);
+            const args = ['-hide_banner', '-loglevel', 'error', '-y', '-i', vPath];
+            if (aBuf) {
+              const aPath = path.join(tmpDir, 'a.m4s');
+              fs.writeFileSync(aPath, aBuf);
+              args.push('-i', aPath);
+            }
+            args.push('-c', 'copy', '-movflags', '+faststart', outPath);
+            await runFfmpegArgs(resolvedFfmpeg, args, 45_000);
+            if (fs.existsSync(outPath)) {
+              const muxBuf = fs.readFileSync(outPath);
+              if (isValidMp4Buffer(muxBuf)) {
+                rawMp4 = muxBuf;
+                sourceTag = aBuf ? 'dash-mux' : 'dash-video-only';
+              }
+            }
+          }
+        }
+      } catch {
+      } finally {
+        if (tmpDir) {
+          try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+        }
+      }
+    }
+
+    if (!rawMp4) {
+      return {
+        ok: false,
+        clipMode,
+        reason: '未能拉取可播放的 B 站视频流（可能是大会员/版权受限或节点超时）',
+      };
+    }
+
+    let finalBuf = rawMp4;
+    let transcoded = false;
+
+    if (needHeadTail) {
+      let tmpDir = '';
+      try {
+        tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-bili-ht-'));
+        const inPath = path.join(tmpDir, 'in.mp4');
+        const outPath = path.join(tmpDir, 'head_tail.mp4');
+        fs.writeFileSync(inPath, finalBuf);
+        const ht = await encodeHeadTailClip({
+          ffmpegBin: resolvedFfmpeg,
+          inputSpec: inPath,
+          tailStartSec,
+          segmentSec: segSec,
+          outPath,
+        });
+        if (!ht.ok || !ht.buffer) {
+          return {
+            ok: false,
+            clipMode,
+            reason: `超长视频头尾各 ${isOwner ? '15' : '5'} 分钟拼接失败，已自动降级为字幕/热评/画面预览模式`,
+          };
+        }
+        finalBuf = ht.buffer;
+        transcoded = true;
+      } catch (err) {
+        return { ok: false, clipMode, reason: `头尾截取拼接失败：${err?.message || err}` };
+      } finally {
+        if (tmpDir) {
+          try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+        }
+      }
+    } else if (finalBuf.length > BILI_NATIVE_TARGET_MAX_BYTES) {
+      if (!resolvedFfmpeg) {
+        return {
+          ok: false,
+          clipMode,
+          reason: `视频体积 (${Math.round(finalBuf.length / 1024 / 1024)}MB) 超过原生直看上限 (${Math.round(BILI_NATIVE_TARGET_MAX_BYTES / 1024 / 1024)}MB) 且未检测到 ffmpeg 压缩`,
+        };
+      }
+      let tmpDir = '';
+      try {
+        tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-bili-cmp-'));
+        const inPath = path.join(tmpDir, 'in.mp4');
+        const outPath = path.join(tmpDir, 'out.mp4');
+        fs.writeFileSync(inPath, finalBuf);
+        const passes = durationSec > 900
+          ? [
+              { height: 360, fps: 6, crf: 32, audioBr: '40k' },
+              { height: 360, fps: 4, crf: 35, audioBr: '32k' },
+            ]
+          : [
+              { height: 480, fps: 8, crf: 30, audioBr: '48k' },
+              { height: 360, fps: 6, crf: 34, audioBr: '40k' },
+            ];
+        let compressed = null;
+        for (const p of passes) {
+          await runFfmpegArgs(resolvedFfmpeg, [
+            '-hide_banner',
+            '-loglevel', 'error',
+            '-y',
+            '-i', inPath,
+            '-vf', `scale=-2:'min(${p.height},ih)',fps=${p.fps}`,
+            '-c:v', 'libx264',
+            '-preset', 'veryfast',
+            '-crf', String(p.crf),
+            '-pix_fmt', 'yuv420p',
+            '-c:a', 'aac',
+            '-ac', '1',
+            '-b:a', p.audioBr,
+            '-movflags', '+faststart',
+            outPath,
+          ], 120_000);
+          if (fs.existsSync(outPath)) {
+            const cmpBuf = fs.readFileSync(outPath);
+            if (isValidMp4Buffer(cmpBuf) && cmpBuf.length <= BILI_NATIVE_TARGET_MAX_BYTES) {
+              compressed = cmpBuf;
+              break;
+            }
+          }
+        }
+        if (!compressed) {
+          return {
+            ok: false,
+            clipMode,
+            reason: '视频压缩后仍超出 28MB 体积上限，已自动降级为字幕/热评/画面预览模式',
+          };
+        }
+        finalBuf = compressed;
+        transcoded = true;
+      } catch (err) {
+        return { ok: false, clipMode, reason: `本地视频压缩失败：${err?.message || err}` };
+      } finally {
+        if (tmpDir) {
+          try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+        }
+      }
+    }
+
+    const filePath = path.resolve(mediaCacheDir(), buildBiliCacheFileName(cacheKey, clipMode));
+    atomicWriteBinaryFile(filePath, finalBuf);
+    return {
+      ok: true,
+      filePath,
+      mimeType: 'video/mp4',
+      bytes: finalBuf.length,
+      transcoded,
+      source: sourceTag,
+      clipMode,
+      fullLimitSec,
+      ...(needHeadTail
+        ? {
+            headSec: segSec,
+            tailStartSec,
+            tailSec: Math.min(segSec, Math.max(0, durationSec - tailStartSec)),
+          }
+        : {}),
+    };
+  }
+
+  // ── 视频阅读（元信息 + WBI 字幕 + 热评 + 1天视频 / 3天看片笔记缓存） ─────────
+  async function resolveShortUrlIfNeeded(rawInput) {
+    let text = String(rawInput || '').trim();
+    for (let hop = 0; hop < 3; hop += 1) {
+      const m = text.match(/https?:\/\/(?:b23\.tv|bili2233\.cn)\/[A-Za-z0-9_-]+/i);
+      if (!m) return text;
+      try {
+        await throttle();
+        const res = await fetchImpl(m[0], {
+          method: 'GET',
+          redirect: 'manual',
+          headers: { 'user-agent': DEFAULT_UA },
+          signal: AbortSignal.timeout(10_000),
+        });
+        const loc = res.headers?.get?.('location') || '';
+        if (!loc) return text;
+        const u = new URL(loc, m[0]);
+        const host = u.hostname.toLowerCase();
+        if (host === 'bilibili.com' || host.endsWith('.bilibili.com')) {
+          return u.href;
+        }
+        if (host === 'b23.tv' || host === 'bili2233.cn') {
+          text = u.href;
+          continue;
+        }
+        return text;
+      } catch {
+        return text;
+      }
+    }
     return text;
   }
 
@@ -1529,6 +2240,16 @@ export function createBiliClient({
     visual = 'none',
     maxSubtitleLines = 120,
     maxComments = 10, commentQuery, picturesOnly, cacheImages,
+    forceRewatch = false,
+    isOwner = false,
+    sessionKey = '',
+    videoCacheTtlMs = 0,
+    noteCacheTtlMs = BILI_WATCH_NOTE_TTL_MS,
+    fileCacheTtlMs = BILI_VIDEO_FILE_TTL_MS,
+    groupFullMaxSec = BILI_GROUP_FULL_MAX_DURATION_SEC,
+    ownerFullMaxSec = BILI_OWNER_FULL_MAX_DURATION_SEC,
+    groupHeadTailSec = BILI_GROUP_HEAD_TAIL_SEGMENT_SEC,
+    ownerHeadTailSec = BILI_OWNER_HEAD_TAIL_SEGMENT_SEC,
   } = {}) {
     const resolvedText = await resolveShortUrlIfNeeded(rawInput);
     const idObj = parseVideoIdentifier(resolvedText);
@@ -1654,17 +2375,189 @@ export function createBiliClient({
     }
 
     const normVisual = String(visual || 'none').toLowerCase();
+    const noteTtl = Math.max(60_000, Number(videoCacheTtlMs || noteCacheTtlMs) || BILI_WATCH_NOTE_TTL_MS);
+    const fileTtl = Math.max(60_000, Number(fileCacheTtlMs) || BILI_VIDEO_FILE_TTL_MS);
+    const fullLimitSec = isOwner ? ownerFullMaxSec : groupFullMaxSec;
+    const requestedClipMode = summary.durationSec > fullLimitSec
+      ? (isOwner ? 'head-tail-15m' : 'head-tail-5m')
+      : 'full';
+    const cacheObj = loadAndPruneVideoCache({ noteTtlMs: noteTtl, fileTtlMs: fileTtl });
+    const foundCache = findVideoCacheEntry(cacheObj.entries, { bvid, aid, page: activePageNum });
+    const cacheKey = foundCache.key || `${bvid || `av${aid}`}:p${activePageNum}`;
+    const existing = foundCache.entry;
+    const curNow = now();
+    const isFreshWatched = Boolean(existing && Number(existing.noteExpiresAt || existing.expiresAt) > curNow && Number(existing.watchCount || 0) >= 1);
+    const cacheSatisfiesClip = Boolean(
+      isFreshWatched
+      && clipModeRank(existing.clipMode || 'full') >= clipModeRank(requestedClipMode),
+    );
+    const hasFreshFile = Boolean(
+      existing
+      && existing.filePath
+      && Number(existing.fileExpiresAt) > curNow
+      && fs.existsSync(existing.filePath)
+      && clipModeRank(existing.clipMode || 'full') >= clipModeRank(requestedClipMode),
+    );
+    if (isFreshWatched && existing?.watchNote) {
+      summary.watchNote = String(existing.watchNote);
+    }
+
     if (normVisual === 'native') {
-      summary.visual = await buildVideoVisual({
-        bvid,
-        cid,
-        durationSec: summary.durationSec,
-        coverUrl,
-        cred,
-        wbiImg,
-        referer,
-        mode: 'native',
-      });
+      if (cacheSatisfiesClip && !forceRewatch) {
+        const noteExp = Number(existing.noteExpiresAt || existing.expiresAt);
+        const fileExp = hasFreshFile ? Number(existing.fileExpiresAt) : 0;
+        summary.video = {
+          ok: true,
+          mode: 'cached-watched',
+          clipMode: existing.clipMode || 'full',
+          alreadyWatched: true,
+          cached: true,
+          fileCached: hasFreshFile,
+          watchCount: Number(existing.watchCount) || 1,
+          watchedAt: new Date(Number(existing.lastWatchedAt || existing.createdAt || curNow)).toISOString(),
+          noteExpiresAt: new Date(noteExp).toISOString(),
+          expiresAt: new Date(noteExp).toISOString(),
+          ...(fileExp ? { fileExpiresAt: new Date(fileExp).toISOString() } : {}),
+          bytes: hasFreshFile ? (Number(existing.bytes) || 0) : 0,
+          watchNote: String(existing.watchNote || ''),
+          noteUpdatedAt: existing.noteUpdatedAt ? new Date(Number(existing.noteUpdatedAt)).toISOString() : '',
+          note: existing.watchNote
+            ? '命中3天看片笔记缓存：该视频近期已看过，直接参考 watchNote 看片笔记与下方元信息/热评互动即可，无需重复调用 read_file 观看'
+            : '命中3天观看记录缓存：该视频近期已看过，无需重复调用 read_file 观看；仅当明确要求重看画面细节时传 forceRewatch=true',
+        };
+        summary.visual = null;
+      } else if (cacheSatisfiesClip && forceRewatch && hasFreshFile) {
+        const st = fs.statSync(existing.filePath);
+        const nextNoteExp = curNow + noteTtl;
+        existing.watchCount = (Number(existing.watchCount) || 1) + 1;
+        existing.lastWatchedAt = curNow;
+        existing.noteExpiresAt = nextNoteExp;
+        existing.expiresAt = nextNoteExp;
+        if (sessionKey) {
+          existing.watchedBySessions = { ...(existing.watchedBySessions || {}), [String(sessionKey)]: curNow };
+        }
+        saveVideoCache(cacheObj);
+        summary.video = {
+          ok: true,
+          mode: 'native',
+          clipMode: existing.clipMode || 'full',
+          filePath: existing.filePath,
+          mimeType: 'video/mp4',
+          bytes: st.size,
+          cached: true,
+          fileCached: true,
+          alreadyWatched: true,
+          rewatching: true,
+          watchCount: existing.watchCount,
+          watchNote: String(existing.watchNote || ''),
+          fileExpiresAt: new Date(Number(existing.fileExpiresAt)).toISOString(),
+          noteExpiresAt: new Date(nextNoteExp).toISOString(),
+          expiresAt: new Date(nextNoteExp).toISOString(),
+          note: '命中1天本地视频缓存（免重复下载），可直接调用 read_file 原生重看',
+        };
+        summary.visual = null;
+      } else {
+        const dl = await downloadBiliNativeVideo({
+          bvid,
+          aid,
+          cid,
+          durationSec: summary.durationSec,
+          cred,
+          wbiImg,
+          referer,
+          cacheKey,
+          isOwner,
+          groupFullMaxSec,
+          ownerFullMaxSec,
+          groupHeadTailSec,
+          ownerHeadTailSec,
+        });
+        if (dl.ok && dl.filePath) {
+          const noteExpiresAt = curNow + noteTtl;
+          const fileExpiresAt = curNow + fileTtl;
+          const nextWatchCount = (Number(existing?.watchCount) || 0) + 1;
+          const prevFilePath = existing?.filePath && existing.filePath !== dl.filePath ? existing.filePath : '';
+          if (prevFilePath && BILI_NATIVE_CACHE_FILE_RE.test(path.basename(prevFilePath))) {
+            try { if (fs.existsSync(prevFilePath)) fs.unlinkSync(prevFilePath); } catch {}
+          }
+          cacheObj.entries[cacheKey] = {
+            key: cacheKey,
+            bvid,
+            aid,
+            cid,
+            page: activePageNum,
+            clipMode: dl.clipMode || requestedClipMode,
+            title: summary.title,
+            ownerName: summary.owner.name,
+            durationSec: summary.durationSec,
+            filePath: dl.filePath,
+            mimeType: dl.mimeType,
+            bytes: dl.bytes,
+            source: dl.source,
+            transcoded: Boolean(dl.transcoded),
+            createdAt: Number(existing?.createdAt) || curNow,
+            fileCreatedAt: curNow,
+            fileExpiresAt,
+            lastWatchedAt: curNow,
+            noteExpiresAt,
+            expiresAt: noteExpiresAt,
+            watchCount: nextWatchCount,
+            watchNote: String(existing?.watchNote || ''),
+            noteUpdatedAt: Number(existing?.noteUpdatedAt) || 0,
+            watchedBySessions: {
+              ...(existing?.watchedBySessions || {}),
+              ...(sessionKey ? { [String(sessionKey)]: curNow } : {}),
+            },
+          };
+          saveVideoCache(cacheObj);
+          const isHeadTail = dl.clipMode === 'head-tail-5m' || dl.clipMode === 'head-tail-15m';
+          const segMinLabel = dl.clipMode === 'head-tail-15m' ? '15' : '5';
+          const clipDesc = isHeadTail
+            ? `原片 ${summary.durationText} 超出${isOwner ? '主人 30 分钟' : '群友 10 分钟'}完整点播上限，已自动拼接头 ${segMinLabel} 分钟（00:00–${formatSec(dl.headSec)}）与尾 ${segMinLabel} 分钟（${formatSec(dl.tailStartSec)}–${summary.durationText}）`
+            : `完整视频 ${summary.durationText}（未裁切）`;
+          summary.video = {
+            ok: true,
+            mode: 'native',
+            clipMode: dl.clipMode || requestedClipMode,
+            fullLimitSec: dl.fullLimitSec || fullLimitSec,
+            ...(isHeadTail
+              ? { headSec: dl.headSec, tailStartSec: dl.tailStartSec, tailSec: dl.tailSec }
+              : {}),
+            filePath: dl.filePath,
+            mimeType: dl.mimeType,
+            bytes: dl.bytes,
+            cached: false,
+            fileCached: true,
+            alreadyWatched: Boolean(isFreshWatched),
+            ...(isFreshWatched && forceRewatch ? { rewatching: true } : {}),
+            transcoded: Boolean(dl.transcoded),
+            source: dl.source,
+            watchNote: String(existing?.watchNote || ''),
+            fileExpiresAt: new Date(fileExpiresAt).toISOString(),
+            noteExpiresAt: new Date(noteExpiresAt).toISOString(),
+            expiresAt: new Date(noteExpiresAt).toISOString(),
+            note: `${clipDesc}已解析到本地（视频缓存1天），请调用 read_file 原生观看画面与声音，并在看完后保存3天看片笔记以免重复观看`,
+          };
+          summary.visual = null;
+        } else {
+          summary.video = {
+            ok: false,
+            mode: 'fallback',
+            clipMode: dl.clipMode || requestedClipMode,
+            reason: dl.reason || '未能拉取本地视频流，已自动降级为画面预览模式',
+          };
+          summary.visual = await buildVideoVisual({
+            bvid,
+            cid,
+            durationSec: summary.durationSec,
+            coverUrl,
+            cred,
+            wbiImg,
+            referer,
+            mode: summary.subtitle ? 'cover' : 'grid',
+          });
+        }
+      }
     } else if (normVisual === 'grid' || (normVisual === 'auto' && !summary.subtitle)) {
       summary.visual = await buildVideoVisual({
         bvid,
@@ -2343,5 +3236,7 @@ export function createBiliClient({
     pollNewEvents,
     runSilentRoamPick,
     fetchSafeBiliBytes,
+    saveVideoWatchNote,
+    getVideoCache: (opts) => loadAndPruneVideoCache(opts),
   };
 }

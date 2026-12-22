@@ -31,6 +31,7 @@ export function createExtensionScheduler({
     busy = true;
     const epoch = generation;
     try {
+      try { await extensionManager.syncQuotaSense?.({ maxAgeMs: 110_000 }); } catch {}
       const cfg = getCfg();
       const tickAllowlist = scheduledTextAllowlist(cfg);
       if (!tickAllowlist.length) return 0;

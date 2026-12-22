@@ -39,7 +39,7 @@ export function normalizeRepeatChainConfig(raw = {}) {
     threshold: clamp(src.threshold, DEFAULT_REPEAT_CHAIN_CONFIG.threshold, 2, 10),
     minDistinctUsers: clamp(src.minDistinctUsers, DEFAULT_REPEAT_CHAIN_CONFIG.minDistinctUsers, 1, 5),
     cooldownMs: clamp(src.cooldownMs, DEFAULT_REPEAT_CHAIN_CONFIG.cooldownMs, 10000, 3600000),
-    maxChars: clamp(src.maxChars, DEFAULT_REPEAT_CHAIN_CONFIG.maxChars, 10, 120),
+    maxChars: clamp(src.maxChars, DEFAULT_REPEAT_CHAIN_CONFIG.maxChars, 10, 400),
   };
 }
 

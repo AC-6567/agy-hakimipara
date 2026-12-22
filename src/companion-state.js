@@ -117,11 +117,28 @@ function cleanText(v, max = 120) {
   return String(v ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
+const VALID_SLOT_KEYS = new Set(SCHEDULE_SLOTS.map((s) => s.key));
+
+export function normalizeCustomSlotPools(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const key of VALID_SLOT_KEYS) {
+    const val = raw[key];
+    const list = Array.isArray(val)
+      ? val
+      : (typeof val === 'string' ? val.split(/[|\n｜;；]+/) : []);
+    const cleaned = [...new Set(list.map((x) => cleanText(x, 80)).filter(Boolean))].slice(0, 12);
+    if (cleaned.length > 0) out[key] = cleaned;
+  }
+  return out;
+}
+
 /**
  * 归一化心情与日程配置。
  */
 export function normalizeCompanionConfig(raw = {}) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const customSlotPools = normalizeCustomSlotPools(src.customSlotPools);
   return {
     moodEnabled: src.moodEnabled !== false,
     scheduleEnabled: src.scheduleEnabled !== false,
@@ -129,6 +146,7 @@ export function normalizeCompanionConfig(raw = {}) {
     moodHalfLifeHours: clampNum(src.moodHalfLifeHours, 0.5, 24, DEFAULT_COMPANION_CONFIG.moodHalfLifeHours),
     baselineValence: Math.round(clampNum(src.baselineValence, -50, 50, DEFAULT_COMPANION_CONFIG.baselineValence)),
     baselineArousal: Math.round(clampNum(src.baselineArousal, 15, 85, DEFAULT_COMPANION_CONFIG.baselineArousal)),
+    ...(Object.keys(customSlotPools).length > 0 ? { customSlotPools } : {}),
   };
 }
 
@@ -530,7 +548,9 @@ export function createCompanionStateManager({
 
   function ensureTodaySchedule(nowMs = now(), { forceRegenerate = false } = {}) {
     const clock = getBeijingClock(nowMs);
-    if (!forceRegenerate && state.scheduleDate === clock.dateStr && Array.isArray(state.slots) && state.slots.length === SCHEDULE_SLOTS.length) {
+    const cfg = normalizeCompanionConfig(getConfig());
+    const poolsSig = JSON.stringify(cfg.customSlotPools || {});
+    if (!forceRegenerate && state.scheduleDate === clock.dateStr && state.poolsSig === poolsSig && Array.isArray(state.slots) && state.slots.length === SCHEDULE_SLOTS.length) {
       return state.slots;
     }
     if (forceRegenerate) {
@@ -538,14 +558,19 @@ export function createCompanionStateManager({
     }
     const roleName = cleanText(getRoleName() || '哈基米', 32) || '哈基米';
     state.scheduleDate = clock.dateStr;
-    state.slots = SCHEDULE_SLOTS.map((slot, idx) => ({
-      key: slot.key,
-      label: slot.label,
-      rangeText: slot.rangeText,
-      startMin: slot.startMin,
-      endMin: slot.endMin,
-      activity: deterministicPick(slot.pool, `${clock.dateStr}::${roleName}::${idx}::${state.scheduleSeed}`),
-    }));
+    state.poolsSig = poolsSig;
+    state.slots = SCHEDULE_SLOTS.map((slot, idx) => {
+      const customPool = cfg.customSlotPools?.[slot.key];
+      const pool = Array.isArray(customPool) && customPool.length > 0 ? customPool : slot.pool;
+      return {
+        key: slot.key,
+        label: slot.label,
+        rangeText: slot.rangeText,
+        startMin: slot.startMin,
+        endMin: slot.endMin,
+        activity: deterministicPick(pool, `${clock.dateStr}::${roleName}::${idx}::${state.scheduleSeed}`),
+      };
+    });
     saveState();
     return state.slots;
   }

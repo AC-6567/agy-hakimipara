@@ -296,8 +296,15 @@ export function containsGoodnightKeyword(text, keywords = DEFAULT_OWNER_PROACTIV
 
 /** 剥离隐藏标记 [SLEEP] / [SKIP]，避免泄露到 QQ 聊天窗口 */
 export function stripHiddenProactiveTags(text) {
-  return String(text ?? '')
-    .replace(/\r\n/g, '\n')
+  const hiddenLineRe = /(?:^|\n)[ \t]*(?:\[(?:SLEEP|SKIP)\]|[\[【]\s*(?:手账|角色手账|角色日记|羁绊印象|专属称呼|diary|impression)\s*[:：]\s*[^\]】\r\n]{2,280}\s*[\]】])[ \t]*(?=\n|$)/gi;
+  let cleaned = String(text ?? '').replace(/\r\n/g, '\n');
+  // 独占整行的隐藏标签直接整行移除，避免在普通主动聊天消息中间留下意外空行
+  let prev;
+  do {
+    prev = cleaned;
+    cleaned = cleaned.replace(hiddenLineRe, '');
+  } while (cleaned !== prev);
+  return cleaned
     .replace(/[ \t]*\[(?:SLEEP|SKIP)\][ \t]*/gi, ' ')
     .replace(/[ \t]*[\[【]\s*(?:手账|角色手账|角色日记|羁绊印象|专属称呼|diary|impression)\s*[:：]\s*[^\]】\r\n]{2,280}\s*[\]】][ \t]*/gi, ' ')
     .replace(/[ \t]{2,}/g, ' ')
@@ -695,50 +702,55 @@ export function classifyOwnerProactiveEvent({
     pushCandidate(
       'circadian_care',
       86,
-      `你正处于【${circ.label}】（唤醒度 ${Math.round(circ.wakeProgress * 100)}%），适合带点刚睡醒揉眼睛的迷糊感打招呼`,
-      `带着「${circ.label}」的软糯赖床感跟主人冒个泡（比如刚睡醒揉眼睛、找早饭吃或问主人醒了没），字句慢半拍。`,
-      '顺口提一件今天想干的小事，保持松弛。',
+      `你正处于【${circ.label}】（唤醒度 ${Math.round(circ.wakeProgress * 100)}%），适合按当前角色人设表达刚醒神时的问候`,
+      `结合「${circ.label}」时段状态与自身角色卡口吻跟主人打个招呼（如刚醒不久准备开启新一天，或随口问主人醒了没），节奏自然。`,
+      '可顺口提一件符合自身人设的今日小计划，严禁违背角色卡设定。',
     );
   } else if (circ.phase === 'drowsy' && elapsedMin >= 45) {
     pushCandidate(
       'circadian_care',
       84,
-      `夜深进入【${circ.label}】（困意 ${Math.round(circ.drowsiness * 100)}%），适合打着哈欠轻声夜聊或提醒早点休息`,
-      `带着「${circ.label}」的困倦软糯语气冒个泡（如打哈欠、缩被窝玩手机、小声问主人睡没睡或叮嘱别熬太晚）。`,
-      '字数一定要短促轻软，像困迷糊时随手发的一条消息。',
+      `夜深进入【${circ.label}】（困意 ${Math.round(circ.drowsiness * 100)}%），适合按当前角色人设简短夜聊或提醒休息`,
+      `结合「${circ.label}」的夜间倦意与自身角色卡口吻简短冒个泡（如准备收尾休息、问主人睡没睡或提醒别熬太晚）。`,
+      '字数保持简短克制，严格贴合自身角色夜间说话风格。',
     );
   } else if (bjMin >= 450 && bjMin <= 615 && isFirstMorningToday) {
     pushCandidate(
       'circadian_care',
       82,
-      `今天上午首次主动冒泡（${bjNow.hhmm}），适合开启新一天的元气早安或早餐话题`,
-      '自然跟主人道个早安或问问上午忙不忙、早饭吃了什么，开启今天的第一句互动。',
-      '也可以顺口吐槽一下早起或分享你刚准备干嘛。',
+      `今天上午首次主动冒泡（${bjNow.hhmm}），适合按当前角色人设开启早间问候`,
+      '按自身角色卡风格自然跟主人道个早安，或问问上午忙不忙，开启今天的第一句互动。',
+      '可顺带提一句符合自身人设的早间状态，不套用与人设冲突的模板。',
     );
   } else if ((bjMin >= 700 && bjMin <= 810 || bjMin >= 1060 && bjMin <= 1180) && elapsedMin >= 60) {
-    const mealTag = bjMin < 900 ? '午饭/午休点' : '傍晚饭点/下班点';
+    const mealTag = bjMin < 900 ? '午间休息/饭点' : '傍晚收工/饭点';
     pushCandidate(
       'circadian_care',
       78,
-      `当前恰逢北京时间 ${bjNow.hhmm}（${mealTag}），适合自然问候吃饭或喘口气`,
-      `结合当下${mealTag}随口问问主人吃没吃、忙完手头这一阵没，或者纠结一下吃什么好。`,
-      '语气像平时一起吃饭唠嗑的身边人，别像定时打卡闹钟。',
+      `当前恰逢北京时间 ${bjNow.hhmm}（${mealTag}），适合按当前角色人设自然问候近况`,
+      `结合当下${mealTag}与自身角色卡习惯，随口问问主人忙完手头这一阵没、有没有按时吃饭或喘口气。`,
+      '语气保持熟稔自然，严格遵循角色卡性格，别像定时打卡闹钟。',
     );
   }
 
-  // 4) 猫猫日常与冲浪见闻分享 (life_share —— 零回复压力，尤其适合上一条未回或需要换口味时)
+  // 4) 日常与冲浪见闻分享 (life_share —— 严格尊重日程注入开关，关闭时绝不回退硬编码词池)
   const realAct = companionSnapshot?.schedule?.realActivityActive
     ? String(companionSnapshot.schedule.realActivity?.activity || '').trim()
     : '';
-  const dailyAct = String(dailyScheduleSlot?.activity || companionSnapshot?.schedule?.currentSlot?.activity || '').trim();
+  const companionScheduleAllowed = !companionSnapshot?.config
+    || (companionSnapshot.config.scheduleEnabled !== false && companionSnapshot.config.injectPrompt !== false);
+  const fallbackCompanionAct = companionScheduleAllowed
+    ? String(companionSnapshot?.schedule?.currentSlot?.activity || '').trim()
+    : '';
+  const dailyAct = String(dailyScheduleSlot?.activity || fallbackCompanionAct || '').trim();
   const dailyScene = String(dailyScheduleSlot?.scene || '').trim();
   if (realAct) {
     pushCandidate(
       'life_share',
       unanswered >= 1 ? 92 : 87,
       `你刚刚有真实冲浪/听歌动态「${realAct}」，非常适合随手分享给主人`,
-      `像看到好玩的东西第一时间想发给最亲的人一样，用 1~2 句话随手跟主人分享或吐槽你刚看的「${realAct}」，不用硬逼他回答问题。`,
-      '带上你自己的真实小反应（好笑/好听/离谱），绝不报流水账。',
+      `像看到有意思的内容随手发给熟人一样，按自身角色口吻用 1~2 句话跟主人分享或点评你刚看的「${realAct}」，不用硬逼他回答问题。`,
+      '带上符合自身人设的真实小反应，绝不报流水账。',
     );
   } else if (dailyAct) {
     const sceneSuffix = dailyScene ? `（在${dailyScene}）` : '';

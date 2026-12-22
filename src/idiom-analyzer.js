@@ -274,6 +274,7 @@ export const DEFAULT_IDIOM_ANALYZER_CONFIG = Object.freeze({
   ownerSlashUseLlm: true,
   enableOnlineLookup: true,
   showDerivation: true,
+  packAsForward: false,
   replyPrefix: '',
   llmStyle: DEFAULT_LLM_STYLE,
 });
@@ -340,6 +341,7 @@ export function normalizeIdiomAnalyzerConfig(raw = {}, prev = {}) {
     ownerSlashUseLlm: pickBool('ownerSlashUseLlm', DEFAULT_IDIOM_ANALYZER_CONFIG.ownerSlashUseLlm),
     enableOnlineLookup: pickBool('enableOnlineLookup', DEFAULT_IDIOM_ANALYZER_CONFIG.enableOnlineLookup),
     showDerivation: pickBool('showDerivation', DEFAULT_IDIOM_ANALYZER_CONFIG.showDerivation),
+    packAsForward: pickBool('packAsForward', DEFAULT_IDIOM_ANALYZER_CONFIG.packAsForward),
     replyPrefix: rawPrefix.slice(0, 80),
     llmStyle: (rawStyle || DEFAULT_LLM_STYLE).slice(0, 500),
   };
@@ -612,7 +614,9 @@ export function lookupIdiomLocal(word) {
     };
   }
   if (customDictState.count > 0 && customDictState.mode === 'replace') return null;
-  const tuple = getIdiomMap()[w];
+  const builtinMap = getIdiomMap();
+  if (!Object.prototype.hasOwnProperty.call(builtinMap, w)) return null;
+  const tuple = builtinMap[w];
   if (!tuple) return null;
   return {
     word: w,
@@ -718,25 +722,38 @@ export function clearIdiomOnlineCache() {
 export async function lookupIdiomOnline(word, { timeoutMs = ONLINE_TIMEOUT_MS, fetchImpl = fetch, useCache } = {}) {
   if (typeof fetchImpl !== 'function') return null;
   const cleanWord = String(word ?? '').trim();
-  if (!cleanWord) return null;
+  // 严格仅允许 2~12 字纯汉字词条请求汉典，彻底阻断路径注入与无效外部请求
+  if (!cleanWord || !/^[\u4e00-\u9fff]{2,12}$/.test(cleanWord)) return null;
   const cacheEnabled = useCache !== undefined ? Boolean(useCache) : (fetchImpl === fetch);
   const now = Date.now();
   if (cacheEnabled && onlineLookupCache.has(cleanWord)) {
     const cached = onlineLookupCache.get(cleanWord);
     if (cached && cached.expiresAt > now) {
+      // LRU 刷新最近访问顺序
+      onlineLookupCache.delete(cleanWord);
+      onlineLookupCache.set(cleanWord, cached);
       return cached.value ? { ...cached.value } : null;
     }
     onlineLookupCache.delete(cleanWord);
   }
   const writeCache = (val) => {
     if (!cacheEnabled) return;
-    if (onlineLookupCache.size >= ONLINE_CACHE_MAX) {
-      const oldestKey = onlineLookupCache.keys().next().value;
-      if (oldestKey !== undefined) onlineLookupCache.delete(oldestKey);
+    const writeNow = Date.now();
+    if (onlineLookupCache.has(cleanWord)) {
+      onlineLookupCache.delete(cleanWord);
+    } else if (onlineLookupCache.size >= ONLINE_CACHE_MAX) {
+      for (const [k, v] of onlineLookupCache.entries()) {
+        if (!v || v.expiresAt <= writeNow) onlineLookupCache.delete(k);
+      }
+      while (onlineLookupCache.size >= ONLINE_CACHE_MAX) {
+        const oldestKey = onlineLookupCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        onlineLookupCache.delete(oldestKey);
+      }
     }
     onlineLookupCache.set(cleanWord, {
       value: val ? { ...val } : null,
-      expiresAt: Date.now() + (val ? ONLINE_CACHE_HIT_TTL_MS : ONLINE_CACHE_MISS_TTL_MS),
+      expiresAt: writeNow + (val ? ONLINE_CACHE_HIT_TTL_MS : ONLINE_CACHE_MISS_TTL_MS),
     });
   };
   const controller = new AbortController();
@@ -842,7 +859,7 @@ export function buildIdiomLlmDirective({ word, entry = null, config = DEFAULT_ID
   const cfg = normalizeIdiomAnalyzerConfig(config);
   const styleGuide = cfg.llmStyle || DEFAULT_LLM_STYLE;
   const parts = [
-    `${sender}正在查询成语「${word}」。请严格按纯文本逐行格式回复（不要使用 Markdown 加粗/标题符号），不要寒暄跑题。标题后空一行，【释义】/【出处】/【样句】必须各自单独成行，不要连写在上一句末尾。`,
+    `${sender}正在查询成语「${word}」。请严格按纯文本逐行格式回复（不要使用 Markdown 加粗/标题符号），不要寒暄跑题。标题后空一行，【释义】/【出处】/【样句】必须各自单独成行，不要连写在上一句末尾。整条解析必须放在单个气泡内一次性完整输出，严禁使用 || 拆分成多条消息，也不要附带表情包。`,
     `输出格式：`,
     cfg.replyPrefix ? cfg.replyPrefix : '',
     `📖 ${word}（准确带声调拼音）`,

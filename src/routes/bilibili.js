@@ -454,7 +454,8 @@ export function createBilibiliRoutes(ctx) {
             || ''
           ).trim();
           const page = Number(url.searchParams.get('page')) || 0;
-          const visual = String(url.searchParams.get('visual') || 'auto').trim();
+          const visual = String(url.searchParams.get('visual') || 'native').trim();
+          const forceRewatch = url.searchParams.get('forceRewatch') === '1' || url.searchParams.get('forceRewatch') === 'true';
           const includeSubtitles = url.searchParams.get('subtitles') !== '0';
           const includeComments = url.searchParams.get('comments') !== '0';
           const maxSubtitleLines = Number(url.searchParams.get('maxSubLines')) || 120;
@@ -462,6 +463,9 @@ export function createBilibiliRoutes(ctx) {
           const resVideo = await biliClient.readVideo(target, {
             page,
             visual,
+            forceRewatch,
+            isOwner: ownerOrConsoleKinds.has(caller.kind),
+            sessionKey: caller.key || caller.kind || '',
             includeSubtitles,
             includeComments,
             maxSubtitleLines,
@@ -471,6 +475,27 @@ export function createBilibiliRoutes(ctx) {
             cacheImages: url.searchParams.get('cacheImages') === '1',
           });
           sendJson(resVideo);
+        } catch (err) {
+          sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });
+        }
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/bili/agent/video-note') {
+        const caller = rejectIfReadOnlyBiliToolDisabledOrInvalid('biliReadVideo');
+        if (!caller) return true;
+        try {
+          const body = await readBody();
+          const target = String(body?.target || body?.bvid || body?.url || '').trim();
+          const page = Number(body?.page) || 0;
+          const note = String(body?.note || body?.watchNote || body?.saveNote || '').trim();
+          const title = String(body?.title || '').trim();
+          const saved = await biliClient.saveVideoWatchNote(target, {
+            page,
+            note,
+            title,
+            sessionKey: caller.key || caller.kind || '',
+          });
+          sendJson(saved);
         } catch (err) {
           sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });
         }

@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { applyVoiceTranscripts, observeSmartChimeIncoming } from '../group-enhancements.js';
+import { truncateText, truncateTextTail } from '../md-to-plain.js';
 import { isPrivateSessionKey } from '../platform-key.js';
 import { handleTrpgCommand } from '../trpg-dice.js';
 import {
@@ -153,6 +154,7 @@ export function createIncomingCommandAndChatHandler({
   sendToQQ,
   lastSendSucceeded,
   recordSentMessagesV2,
+  recordExtensionHistoryV2 = null,
   appendSocialV2Message,
   resolveSessionWakeOverrideV2,
   readThroughSeqV2,
@@ -451,6 +453,7 @@ export function createIncomingCommandAndChatHandler({
     let textContent = '';
     let plainContent = '';
     let quoteTargetIsSelf = false;
+    let quotedMessageId = null;
     if (!segmentsToText || segmentsToText === defaultSegmentsToText) {
       const parsedSegs = await parseIncomingMessageSegments(rawSegments, {
         resolveAtName,
@@ -459,6 +462,7 @@ export function createIncomingCommandAndChatHandler({
       });
       textContent = parsedSegs.textContent;
       plainContent = parsedSegs.plainContent;
+      quotedMessageId = parsedSegs.quotedMessageId || null;
       if (parsedSegs.hasReplySegment) {
         // 未核实的引用只能显示占位，不能以二次 get_msg 重新开启等待或补授权限。
         quoteTargetIsSelf = bounded || resolvedReplyInfoCount > 0
@@ -472,8 +476,11 @@ export function createIncomingCommandAndChatHandler({
         segmentsToText(rawSegments, { resolveAtName, resolveReply }),
         segmentsToText(rawSegments, { resolveAtName, includeReply: false }),
       ]);
-      const hasReplySeg = Array.isArray(rawSegments) && rawSegments.some((s) => s?.type === 'reply' && s?.data?.id != null);
-      if (hasReplySeg) {
+      const firstReplySeg = Array.isArray(rawSegments)
+        ? rawSegments.find((s) => s?.type === 'reply' && s?.data?.id != null && String(s.data.id).trim() !== '')
+        : null;
+      if (firstReplySeg) {
+        quotedMessageId = String(firstReplySeg.data.id).trim();
         if (resolvedReplyInfoCount > 0 && event.self_id != null) {
           const infos = await Promise.all([...replyPromiseById.values()]);
           quoteTargetIsSelf = infos.some((info) => info?.userId != null && String(info.userId) === String(event.self_id));
@@ -590,6 +597,7 @@ export function createIncomingCommandAndChatHandler({
       quotedForwardIds,
       quotedMetaList,
       quoteTargetIsSelf,
+      quotedMessageId,
       isOwner,
       roleState,
     };
@@ -752,6 +760,7 @@ export function createIncomingCommandAndChatHandler({
     mediaList,
     messageRef,
     quoteTargetIsSelf,
+    quotedMessageId = null,
     isOwner,
   }) {
     const currentMode = getCurrentMode();
@@ -1106,20 +1115,99 @@ export function createIncomingCommandAndChatHandler({
       && !/^\/成语(?:加白|移白|白名单)(?:\s|$)/u.test(strippedIdiomText);
     if (extensionManager && !isBuiltinIdiomSlash) {
       const extCtx = { sessionKey: key, kind, id, userId: event.user_id, isOwner, text: plainContent, rawText: textContent };
+      const buildExtHistoryUserMessage = () => ({
+        sender: kind === 'group'
+          ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
+          : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || '私聊'),
+        userId: event.user_id ?? null,
+        text: textContent,
+        plain: plainContent,
+        quoteTargetIsSelf,
+        isOwner,
+        messageId: event.message_id ?? event.msg_id ?? null,
+        time: receivedAt || Date.now(),
+      });
+      const writeExtensionHistory = (replyItems = [], { includeUserMessage = true } = {}) => {
+        if (getCurrentMode() !== 'reserved2') return;
+        if (typeof recordExtensionHistoryV2 === 'function') {
+          recordExtensionHistoryV2(key, {
+            userMessage: includeUserMessage ? buildExtHistoryUserMessage() : null,
+            replies: replyItems,
+          });
+          return;
+        }
+        if (typeof getSocialV2State !== 'function') return;
+        const stHist = getSocialV2State(key);
+        if (!stHist || !Array.isArray(stHist.recentMessages)) return;
+        const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
+        if (includeUserMessage && plainContent) {
+          const um = buildExtHistoryUserMessage();
+          const nextSeq = (stHist.lastUnreadSeq || 0) + 1;
+          stHist.lastUnreadSeq = nextSeq;
+          if (Array.isArray(stHist.unread) && stHist.unread.length === 0) {
+            stHist.lastReadThroughSeq = Math.max(Number(stHist.lastReadThroughSeq) || 0, nextSeq);
+          }
+          stHist.recentMessages.push({
+            seq: nextSeq,
+            ...(um.messageId != null && String(um.messageId) !== '' ? { messageId: String(um.messageId) } : {}),
+            sender: um.sender,
+            userId: um.userId != null ? String(um.userId) : null,
+            text: truncateText(String(um.text || um.plain), 200),
+            plain: truncateText(String(um.plain), 200),
+            tail: truncateText(String(um.plain), 200),
+            quoteTargetIsSelf: Boolean(um.quoteTargetIsSelf),
+            isOwner: Boolean(um.isOwner),
+            ownerLabel: um.isOwner ? `管理员（ownerQQ ${cfg.ownerQQ ?? ''}）` : '',
+            isSelf: false,
+            media: [],
+            hasMedia: false,
+            forwardIds: [],
+            hasForward: false,
+            time: um.time,
+          });
+          if (stHist.recentMessages.length > recentLimit) {
+            stHist.recentMessages.splice(0, stHist.recentMessages.length - recentLimit);
+          }
+        }
+        const summaries = replyItems
+          .map((item) => truncateText(String(item?.historySummary || item?.reply || '').trim(), 200))
+          .filter(Boolean);
+        if (summaries.length > 0 && typeof recordSentMessagesV2 === 'function') {
+          recordSentMessagesV2(key, summaries);
+        }
+        saveSocialV2State?.({ key });
+      };
       if (plainContent.startsWith('/')) {
         const cmdRes = await extensionManager.runCommand(plainContent, extCtx);
         if (cmdRes?.handled) {
           if (cmdRes.reply) await sendToQQ(key, cmdRes.reply);
+          if (cmdRes.recordToHistory === true) {
+            writeExtensionHistory(
+              [{ extensionId: cmdRes.extensionId, reply: cmdRes.reply, historySummary: cmdRes.historySummary }],
+              { includeUserMessage: true },
+            );
+          }
           return;
         }
       }
       const msgHook = await extensionManager.runHook('onMessage', extCtx);
+      const fallbackHistoryRecords = [];
       if (Array.isArray(msgHook?.replies)) {
         for (const r of msgHook.replies) {
           if (r?.reply) await sendToQQ(key, r.reply);
+          if (r?.recordToHistory === true) {
+            fallbackHistoryRecords.push({ extensionId: r.extensionId, reply: r.reply, historySummary: r.historySummary });
+          }
         }
       }
-      if (msgHook?.blocked || msgHook?.block) {
+      const isBlockedByExt = Boolean(msgHook?.blocked || msgHook?.block);
+      const effectiveHistoryRecords = Array.isArray(msgHook?.historyRecords) && msgHook.historyRecords.length > 0
+        ? msgHook.historyRecords
+        : fallbackHistoryRecords;
+      if (effectiveHistoryRecords.length > 0) {
+        writeExtensionHistory(effectiveHistoryRecords, { includeUserMessage: isBlockedByExt });
+      }
+      if (isBlockedByExt) {
         log(`[extensions] 消息已被扩展钩子拦截 ${key}`);
         return;
       }
@@ -1228,7 +1316,7 @@ export function createIncomingCommandAndChatHandler({
           trpgCritEvent = trpgRes;
         } else {
           if (currentMode === 'reserved2') {
-            appendSocialV2Message(key, trpgSender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, []);
+            appendSocialV2Message(key, trpgSender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, [], receivedAt, false, quotedMessageId);
             if (trpgRes.publicReply) {
               appendSocialV2Message(key, '骰娘', trpgRes.publicReply, trpgRes.publicReply, false, false, null, [], selfUserId, []);
             }
@@ -1296,7 +1384,7 @@ export function createIncomingCommandAndChatHandler({
         }
         appendActivity(`${pubTargetKey} [tabletop] ${ttSender}：${plainContent.slice(0, 60)}`);
         if (currentMode === 'reserved2') {
-          appendSocialV2Message(key, ttSender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, [], receivedAt);
+          appendSocialV2Message(key, ttSender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, [], receivedAt, false, quotedMessageId);
           if (ttRes.aiHostDirective) {
             const hostNote = `[海龟汤汤主指令] ${ttRes.aiHostDirective}`;
             appendSocialV2Message(key, '系统', hostNote, hostNote, false, false, null, [], null, []);
@@ -1340,7 +1428,7 @@ export function createIncomingCommandAndChatHandler({
         && event.message.every((seg) => seg?.type === 'text' && typeof seg.data?.text === 'string')
         && !mediaList.length && !allForwardIds.length
         && event.message.map((seg) => seg.data.text).join('').trim() === String(plainContent || '').trim();
-      const incoming = appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, allForwardIds, receivedAt, habitEvidence);
+      const incoming = appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, allForwardIds, receivedAt, habitEvidence, quotedMessageId);
       // QQ 的 @ 段与正文不一定有空格。仅给实时、明确点名后的纯文字保留断句提示；
       // 展示、权限、发给模型的原文及落盘快照均不改变。
       if (incoming && ticket.liveOneBot && kind === 'group' && incomingChannel === 'qq'
@@ -1436,7 +1524,8 @@ export function createIncomingCommandAndChatHandler({
                 ? formatLocalIdiomReply(entry, { showDerivation: idiomCfg.showDerivation, prefix: idiomCfg.replyPrefix })
                 : formatIdiomNotFoundReply(idiomTrigger.word, { prefix: idiomCfg.replyPrefix });
               let sentOk = false;
-              try { sentOk = Boolean(await sendToQQ(key, replyText, { ai: false })); } catch { sentOk = false; }
+              const idiomForwardMode = idiomCfg.packAsForward ? 'force' : 'never';
+              try { sentOk = Boolean(await sendToQQ(key, replyText, { ai: false, forwardMode: idiomForwardMode })); } catch { sentOk = false; }
               if (sentOk && lastSendSucceeded(key)) {
                 recordSentMessagesV2(key, [replyText]);
                 acknowledgeMessagesV2(st, idiomSnapSeq);
@@ -1829,6 +1918,7 @@ export function createIncomingCommandAndChatHandler({
       mediaList,
       messageRef,
       quoteTargetIsSelf,
+      quotedMessageId,
       isOwner,
     });
   }

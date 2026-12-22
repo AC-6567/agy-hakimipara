@@ -1,3 +1,7 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
 // Serialize annotations per endpoint/conversation. No titles, ids or tokens enter metrics.
 const lanes = new Map();
 const superseded = { ok: false, superseded: true };
@@ -141,5 +145,332 @@ export async function cleanupSemanticTurn({ enabled, fresh, sessionKey, id, curr
   } catch {
     // Older clients may not expose conversation metadata. Keep the archive.
     return false;
+  }
+}
+
+const UUID_LIKE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CAT_OWNED_TAGS = new Set(['qq-cat', 'semantic-aux', 'im-task']);
+
+function collectIdsFromJsonValue(val, outSet, depth = 0) {
+  if (!val || depth > 6) return;
+  if (typeof val === 'string') {
+    const s = val.trim();
+    if (UUID_LIKE_RE.test(s) || (s.length >= 12 && !s.includes('/') && !s.includes(' ') && !s.includes(':'))) {
+      outSet.add(s);
+    }
+    return;
+  }
+  if (Array.isArray(val)) {
+    for (const item of val) collectIdsFromJsonValue(item, outSet, depth + 1);
+    return;
+  }
+  if (typeof val === 'object') {
+    for (const [k, v] of Object.entries(val)) {
+      if (typeof v === 'string' && /(?:id|conv|cascade|session)$/i.test(k)) {
+        const s = v.trim();
+        if (s) outSet.add(s);
+      } else if (v && typeof v === 'object') {
+        collectIdsFromJsonValue(v, outSet, depth + 1);
+      }
+    }
+  }
+}
+
+function removeIdFromRegistryFile(regFile, targetId) {
+  try {
+    if (!fs.existsSync(regFile)) return false;
+    const parsed = JSON.parse(fs.readFileSync(regFile, 'utf8'));
+    if (!Array.isArray(parsed?.conversationIds) || !parsed.conversationIds.includes(targetId)) return false;
+    const nextIds = parsed.conversationIds.filter((id) => id !== targetId);
+    const tmp = `${regFile}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify({ updatedAt: Date.now(), conversationIds: nextIds }, null, 2)}\n`, { mode: 0o600 });
+    fs.renameSync(tmp, regFile);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 按白名单登记表清理已废弃归档的猫猫客户端会话（绝不枚举用户历史，绝不触碰活跃会话或用户个人对话）：
+ * 1. 仅扫描 `<stateDir>/client-ls-registry.json` 中由本插件亲手登记的会话 ID；
+ * 2. 自动排除 `activeIds` 及 `<stateDir>/agy-sessions.json` 中所有活跃与预热池会话；
+ * 3. 逐条调 `ConversationService/GetConversation` 严格核验 `RUN_STATE_IDLE` + `archived === true` + 猫猫专属标签/标题前缀；
+ * 4. 支持按 `maxAgeMs` 保留近期归档（`maxAgeMs = 0` 表示控制台手动一键全清），清理后同步移出登记表。
+ */
+export async function cleanupArchivedCatConversations({
+  stateDir = '',
+  activeIds = [],
+  maxAgeMs = 0,
+  endpoint = null,
+  discoverClientLanguageServer,
+  callClientLsRpc,
+  unregisterSandbox = null,
+  fetchImpl = fetch,
+  nowFn = () => Date.now(),
+  log = () => {},
+} = {}) {
+  const summary = {
+    ok: true,
+    scanned: 0,
+    deleted: 0,
+    prunedStale: 0,
+    skippedActive: 0,
+    skippedUnarchived: 0,
+    skippedTooRecent: 0,
+    failed: 0,
+    deletedIds: [],
+  };
+  if (!stateDir) return { ...summary, ok: false, error: 'stateDir 未配置' };
+  const absStateDir = path.resolve(String(stateDir));
+  const regFile = path.join(absStateDir, 'client-ls-registry.json');
+  if (!fs.existsSync(regFile)) return summary;
+
+  let candidateIds = [];
+  try {
+    const reg = JSON.parse(fs.readFileSync(regFile, 'utf8'));
+    if (Array.isArray(reg?.conversationIds)) {
+      candidateIds = [...new Set(reg.conversationIds.map((x) => String(x || '').trim()).filter(Boolean))];
+    }
+  } catch {
+    return { ...summary, ok: false, error: '读取 client-ls-registry.json 失败' };
+  }
+  if (candidateIds.length === 0) return summary;
+
+  const protectedIds = new Set(
+    (Array.isArray(activeIds) ? activeIds : []).map((x) => String(x || '').trim()).filter(Boolean),
+  );
+  const sessionsFile = path.join(absStateDir, 'agy-sessions.json');
+  try {
+    if (fs.existsSync(sessionsFile)) {
+      const sessData = JSON.parse(fs.readFileSync(sessionsFile, 'utf8'));
+      collectIdsFromJsonValue(sessData, protectedIds);
+    }
+  } catch {}
+
+  if (typeof callClientLsRpc !== 'function') {
+    return { ...summary, ok: false, error: '缺少 callClientLsRpc 实现' };
+  }
+  const ep = endpoint || (typeof discoverClientLanguageServer === 'function'
+    ? await discoverClientLanguageServer({ force: false, fetchImpl })
+    : null);
+  if (!ep?.address) {
+    return { ...summary, ok: false, error: '未连接到本机 Antigravity 客户端内置引擎 (Language Server)' };
+  }
+
+  const minAgeMs = Math.max(0, Number(maxAgeMs) || 0);
+  const nowMs = nowFn();
+  const unregister = (cid) => {
+    if (typeof unregisterSandbox === 'function') {
+      try { unregisterSandbox(absStateDir, cid); } catch {}
+    }
+    removeIdFromRegistryFile(regFile, cid);
+  };
+
+  for (const cid of candidateIds) {
+    summary.scanned += 1;
+    if (protectedIds.has(cid)) {
+      summary.skippedActive += 1;
+      continue;
+    }
+    let info;
+    try {
+      info = await callClientLsRpc(
+        ep,
+        'product.v1.ConversationService/GetConversation',
+        { conversationId: cid },
+        5000,
+        fetchImpl,
+      );
+    } catch (err) {
+      const msg = String(err?.message || err || '');
+      if (/not[\s_]*found|404|does not exist|no conversation/i.test(msg)) {
+        unregister(cid);
+        summary.prunedStale += 1;
+        continue;
+      }
+      summary.failed += 1;
+      continue;
+    }
+    const conv = info?.conversation ?? info;
+    const returnedId = String(conv?.conversationId ?? conv?.id ?? '');
+    const runState = String(info?.state?.runState ?? conv?.state?.runState ?? '');
+    const annotations = conv?.annotations;
+    const tags = Array.isArray(annotations?.tags) ? annotations.tags.map((t) => String(t)) : [];
+    const title = String(annotations?.title || '');
+    const hasCatOwnership = tags.some((t) => CAT_OWNED_TAGS.has(t))
+      || /^\[(?:QQ猫猫|IM远程任务)\]/.test(title);
+
+    if (
+      returnedId !== cid
+      || runState !== 'RUN_STATE_IDLE'
+      || annotations?.archived !== true
+      || !hasCatOwnership
+    ) {
+      summary.skippedUnarchived += 1;
+      continue;
+    }
+
+    if (minAgeMs > 0) {
+      const rawTs = conv?.updateTime || conv?.updatedAt || conv?.lastModifiedTime || info?.updateTime || '';
+      const updatedAtMs = Date.parse(String(rawTs || ''));
+      if (!Number.isFinite(updatedAtMs) || (nowMs - updatedAtMs) < minAgeMs) {
+        summary.skippedTooRecent += 1;
+        continue;
+      }
+    }
+
+    try {
+      await callClientLsRpc(
+        ep,
+        'exa.language_server_pb.LanguageServerService/DeleteCascadeTrajectory',
+        { cascadeId: cid },
+        6000,
+        fetchImpl,
+      );
+      unregister(cid);
+      summary.deleted += 1;
+      summary.deletedIds.push(cid);
+    } catch (err) {
+      summary.failed += 1;
+      log(`[client-ls] 清理已归档猫猫会话失败 (${cid}): ${String(err?.message || err).slice(0, 140)}`);
+    }
+  }
+  return summary;
+}
+
+export function selectOverflowRotatedIds(ids, keepCount = 3) {
+  if (!Array.isArray(ids) || ids.length === 0) return [];
+  const keep = Number.isFinite(Number(keepCount)) ? Math.max(0, Math.min(20, Math.round(Number(keepCount)))) : 3;
+  if (ids.length <= keep) return [];
+  return ids.slice(0, ids.length - keep);
+}
+
+export function normalizeRotatedArchiveIds(raw, maxTracked = 50) {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.map((x) => String(x || '').trim()).filter((x) => x && !x.startsWith('ext-')))].slice(-maxTracked);
+}
+
+export function appendRotatedArchiveId(session, convId, maxTracked = 50) {
+  const cid = String(convId || '').trim();
+  if (!session || !cid || cid.startsWith('ext-')) return false;
+  if (!Array.isArray(session.rotatedArchiveIds)) session.rotatedArchiveIds = [];
+  const idx = session.rotatedArchiveIds.indexOf(cid);
+  if (idx !== -1) session.rotatedArchiveIds.splice(idx, 1);
+  session.rotatedArchiveIds.push(cid);
+  if (session.rotatedArchiveIds.length > maxTracked) {
+    session.rotatedArchiveIds.splice(0, session.rotatedArchiveIds.length - maxTracked);
+  }
+  return true;
+}
+
+export function isProtectedSessionConversation(convId, sessions, standbyMap) {
+  const cid = String(convId || '').trim();
+  if (!cid) return true;
+  if (sessions) {
+    for (const s of sessions.values()) {
+      if (s?.conversationId === cid) return true;
+    }
+  }
+  if (standbyMap) {
+    for (const st of standbyMap.values()) {
+      if (st?.cascadeId === cid) return true;
+    }
+  }
+  return false;
+}
+
+export function scheduleSessionRotatedArchivePrune({
+  session,
+  getContextGuard,
+  isProtected,
+  pruneFn,
+  fetchImpl,
+  homeDir,
+  log,
+  saveState,
+}) {
+  if (!session || getContextGuard?.()?.pruneRotatedArchives !== true || typeof pruneFn !== 'function') {
+    return Promise.resolve();
+  }
+  const prev = session._rotatePruneChain || Promise.resolve();
+  const run = prev.catch(() => {}).then(async () => {
+    const cg = getContextGuard?.();
+    if (cg?.pruneRotatedArchives !== true) return;
+    const ids = Array.isArray(session.rotatedArchiveIds) ? session.rotatedArchiveIds : [];
+    const overflow = selectOverflowRotatedIds(ids, cg.keepRotatedArchives ?? 3);
+    if (overflow.length === 0) return;
+    let changed = false;
+    for (const cid of overflow) {
+      if (isProtected(cid)) continue;
+      const res = await pruneFn(cid, { enabled: true, isProtected, fetchImpl, homeDir, log });
+      if (res?.deleted || res?.gone) {
+        const pos = session.rotatedArchiveIds.indexOf(cid);
+        if (pos !== -1) {
+          session.rotatedArchiveIds.splice(pos, 1);
+          changed = true;
+        }
+      }
+    }
+    if (changed) saveState?.();
+  });
+  session._rotatePruneChain = run;
+  return run;
+}
+
+export function archiveAndPruneRotatedSession({
+  session,
+  convId,
+  archiveFn,
+  pruneFn,
+  getContextGuard,
+  isProtected,
+  fetchImpl,
+  homeDir,
+  log,
+  saveState,
+}) {
+  return Promise.resolve(archiveFn(convId, { fetchImpl, homeDir })).then((ok) => {
+    if (!ok || !appendRotatedArchiveId(session, convId)) return undefined;
+    saveState?.();
+    return getContextGuard?.()?.pruneRotatedArchives === true
+      ? scheduleSessionRotatedArchivePrune({ session, getContextGuard, isProtected, pruneFn, fetchImpl, homeDir, log, saveState })
+      : undefined;
+  }).catch(() => {});
+}
+
+// Only remove conversation IDs explicitly registered by this plugin during
+// context-guard rotation. Never enumerate user history; verify archived +
+// exact ['qq-cat', 'rotated'] tags + RUN_STATE_IDLE before deleting.
+export async function cleanupRotatedArchive({ enabled, id, isProtected, rpc }) {
+  const cid = String(id || '').trim();
+  if (enabled !== true || !cid || typeof rpc !== 'function' || isProtected?.(cid)) {
+    return { deleted: false, gone: false };
+  }
+  let info;
+  try {
+    info = await rpc('product.v1.ConversationService/GetConversation', { conversationId: cid });
+  } catch (err) {
+    const msg = String(err?.message || err || '');
+    const unsupported = /unimplemented|unknown\s+service|method\s+not\s+found|405/i.test(msg);
+    const notFound = !unsupported && /\b404\b|not[_\s-]?found|no\s+such\s+conversation/i.test(msg);
+    return { deleted: false, gone: notFound };
+  }
+  const conv = info?.conversation ?? info;
+  const annotations = conv?.annotations;
+  const tags = annotations?.tags;
+  if ((conv?.conversationId ?? conv?.id ?? cid) !== cid
+    || (info?.state?.runState ?? conv?.state?.runState) !== 'RUN_STATE_IDLE'
+    || annotations?.archived !== true
+    || !Array.isArray(tags) || tags.length !== 2
+    || !tags.includes('qq-cat') || !tags.includes('rotated')
+    || isProtected?.(cid)) {
+    return { deleted: false, gone: false };
+  }
+  try {
+    await rpc('exa.language_server_pb.LanguageServerService/DeleteCascadeTrajectory', { cascadeId: cid });
+    return { deleted: true, gone: true };
+  } catch {
+    return { deleted: false, gone: false };
   }
 }

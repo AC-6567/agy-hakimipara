@@ -799,6 +799,36 @@ for (const id of ['v2GroupWelcomeMode', 'v2GroupWelcomeTemplate']) {
     }
   });
 }
+for (const id of ['v2RepeatChainThreshold', 'v2RepeatChainMaxChars']) {
+  document.getElementById(id)?.addEventListener('change', async () => {
+    if (typeof window !== 'undefined' && window.__v2HydratingForm) return;
+    const threshEl = document.getElementById('v2RepeatChainThreshold');
+    const maxCharsEl = document.getElementById('v2RepeatChainMaxChars');
+    if (!threshEl || !maxCharsEl) return;
+    let threshold = Number(threshEl.value);
+    if (!Number.isFinite(threshold)) threshold = 3;
+    threshold = Math.min(10, Math.max(2, Math.round(threshold)));
+    let maxChars = Number(maxCharsEl.value);
+    if (!Number.isFinite(maxChars)) maxChars = 40;
+    maxChars = Math.min(400, Math.max(10, Math.round(maxChars)));
+    threshEl.value = String(threshold);
+    maxCharsEl.value = String(maxChars);
+    try {
+      const r = await api('/api/socialV2/config', 'POST', {
+        repeatChain: {
+          enabled: document.getElementById('v2RepeatChainEnabled')?.checked !== false,
+          threshold,
+          maxChars,
+        },
+        activePreset: '',
+      });
+      if (r?.ok) markV2ManualPresetState();
+      showConsoleToast(r?.ok ? `✅ 跟风复读参数已保存（${threshold} 条 · 最长 ${maxChars} 字）` : ('❌ 保存失败：' + (r?.error || '未知错误')));
+    } catch (err) {
+      showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
+    }
+  });
+}
 // 对话合并等待期、独立私聊防抢话等待期与最长等待秒数：边界修正后单独即时保存，卡片框与高级设置框双向联动。
 for (const id of ['v2MessageMergeWaitSec', 'v2PrivateMergeWaitCardSec', 'v2PrivateMergeWaitSec', 'v2MessageMergeMaxWaitSec']) {
   document.getElementById(id)?.addEventListener('change', async (ev) => {

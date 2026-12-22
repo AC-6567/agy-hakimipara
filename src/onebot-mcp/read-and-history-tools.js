@@ -87,7 +87,7 @@ export function registerOneBotReadAndHistoryTools({
         const a = getAccess();
         const data = await onebot('get_group_list');
         const list = (Array.isArray(data) ? data : (data?.data ?? []))
-            .filter((g) => isAllowed(a.allowGroups, a.denyGroups, g.group_id, a.allowAllWhenEmpty))
+            .filter((g) => isAllowed(a.allowGroups, a.denyGroups, g.group_id, a.allowAllWhenEmpty, a.accessMode))
             .map((g) => ({ group_id: g.group_id, group_name: g.group_name }));
         return { content: [{ type: 'text', text: serializeModelData(list) }] };
       } catch (error) {
@@ -139,7 +139,7 @@ export function registerOneBotReadAndHistoryTools({
         return { content: [{ type: 'text', text: `无法确认当前模式，拒绝读取：${error?.message ?? error}` }], isError: true };
       }
       const a = getAccess();
-      if (!isAllowed(a.allowGroups, a.denyGroups, g, a.allowAllWhenEmpty)) {
+      if (!isAllowed(a.allowGroups, a.denyGroups, g, a.allowAllWhenEmpty, a.accessMode)) {
         return { content: [{ type: 'text', text: `拒绝：群 ${g} 不在只读白名单中` }], isError: true };
       }
       try {
@@ -718,13 +718,15 @@ export function registerBiliAndDouyinMcpTools({
 
   server.tool(
     'bili_read_video',
-    '读取 B 站视频的标题、UP主、统计、简介、官方/AI 中文字幕时间轴、热门评论，以及画面（只读）。当群友或主人在聊天/私信中发来 BV 号、av 号或 bilibili.com / b23.tv / bili2233.cn 链接（含 QQ 哔哩哔哩小程序卡片）时调用。默认 visual="auto" 会在无字幕时抽取 3×3 九宫格雪碧图、有字幕时附封面；想原生多模态看连续画面并听音轨时传 visual="native"（复用受控缓存落盘为 mp4 返回 filePath，拿到后立即调 read_file(Path=filePath) 观看；失败自动降级为九宫格/封面）。',
+    '解析 QQ 聊天/私信里的 B 站视频链接或哔哩哔哩小程序卡片（BV/av/bilibili.com/b23.tv/bili2233.cn，只读）。注意：群聊中仅当收到群友明确指向性意图（@你、点名或明确请你帮忙看/总结/评价）或主人点播时才调用观看，群友随手互甩链接时切勿主动调用。默认 visual="native" 优先 720P 落盘 mp4 供 read_file 原生观看（群友点播 10 分钟内完整直看、超长自动拼接头尾各 5 分钟；主人点播 30 分钟内完整直看、超长自动拼接头尾各 15 分钟）。本地 mp4 缓存 1 天自动清理，看片笔记与已看去重记录缓存 3 天：首次看完后请传 saveNote="..." 保存 3 天看片笔记，3 天内再次聊到会直接返回 watchNote 笔记，不再重复观看消耗 token（仅当明确要求重看细节时传 forceRewatch=true）。',
     {
       target: z.string().optional().describe('视频 BV 号（如 BV1xx411c7mD）、av 号或完整的 bilibili.com / b23.tv / bili2233.cn 视频链接（也可使用别名 bvid 或 url）'),
       bvid: z.string().optional().describe('target 的别名：视频 BV 号（如 BV1xx411c7mD）'),
       url: z.string().optional().describe('target 的别名：完整 bilibili.com / b23.tv / bili2233.cn 视频链接'),
       page: z.number().int().min(1).max(200).optional().describe('可选：多 P 视频的分集页码（默认取链接中的 ?p= 或第 1 集）'),
-      visual: z.enum(['auto', 'native', 'grid', 'cover', 'none']).optional().describe('画面视觉模式：auto（默认，无字幕自动抽 3×3 九宫格雪碧图，有字幕附封面）、native（落盘受控 mp4 返回 filePath 供 read_file 原生观看连续画面与音轨，失败自动降级）、grid（强制抽取 3×3 九宫格画面）、cover（仅封面）、none（纯文本最省流）'),
+      visual: z.enum(['native', 'auto', 'grid', 'cover', 'none']).optional().describe('画面视觉模式：native（默认，落盘本地 mp4 供 read_file 原生观看，本地视频缓存1天、看片笔记缓存3天）、auto（无字幕九宫格/有字幕封面）、grid（3×3 九宫格）、cover（仅封面）、none（纯文本最省流）'),
+      forceRewatch: z.boolean().optional().describe('可选：默认 false（3天内已看过直接复用看片笔记，不重复观看）；仅当对方明确要求重看画面细节时传 true（1天内零下载复用本地 mp4）'),
+      saveNote: z.string().max(2400).optional().describe('可选：首次原生看完视频后传入此参数保存 3 天看片笔记（记录画面细节、关键台词、梗点与观感；传入时仅写入笔记缓存，不会重新下载或观看视频）'),
       includeSubtitles: z.boolean().optional().describe('是否拉取视频字幕，默认 true'),
       includeComments: z.boolean().optional().describe('是否拉取热门评论，默认 true'),
       maxSubLines: z.number().int().min(10).max(400).optional().describe('最多返回多少行字幕，默认 120'),
@@ -734,7 +736,7 @@ export function registerBiliAndDouyinMcpTools({
       maxComments: z.number().int().min(1).max(30).optional().describe('最多返回多少条热评，默认 10'),
       token: z.string().optional().describe('当前唤醒会话令牌（客户端免 CLI 模式下必填，见提示词【会话身份与令牌】）'),
     },
-    async ({ target, bvid, url, page, visual = 'auto', includeSubtitles = true, includeComments = true, maxSubLines = 120, maxComments = 10, commentQuery, picturesOnly, cacheImages, token = '' }) => {
+    async ({ target, bvid, url, page, visual = 'native', forceRewatch = false, saveNote = '', includeSubtitles = true, includeComments = true, maxSubLines = 120, maxComments = 10, commentQuery, picturesOnly, cacheImages, token = '' }) => {
       try {
         const suppliedTargets = [target, bvid, url]
           .filter((v) => v !== undefined && String(v).trim() !== '')
@@ -746,10 +748,31 @@ export function registerBiliAndDouyinMcpTools({
           return { content: [{ type: 'text', text: '读取 B 站视频失败：参数 target / bvid / url 传入了不一致的值，请只传一种写法' }], isError: true };
         }
         const resolvedTarget = suppliedTargets[0];
+        const tok = String(token || '').trim();
+        const noteText = String(saveNote || '').trim();
+        if (noteText) {
+          const saved = await agentApi('/api/bili/agent/video-note', {
+            method: 'POST',
+            body: JSON.stringify({
+              target: resolvedTarget,
+              ...(page ? { page } : {}),
+              note: noteText,
+            }),
+            timeoutMs: 20000,
+            ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          });
+          return {
+            content: [{
+              type: 'text',
+              text: `[3天看片笔记已保存] ${saved?.key || resolvedTarget}（笔记缓存至 ${saved?.noteExpiresAt || '3天后'}；本地 mp4 视频文件会在 1 天后自动清理省空间，3 天内再次聊到该视频将直接复用此看片笔记，不再重复观看消耗 token）`,
+            }],
+          };
+        }
         const q = new URLSearchParams({
           target: resolvedTarget,
           ...(page ? { page: String(page) } : {}),
-          visual: String(visual || 'auto'),
+          visual: String(visual || 'native'),
+          ...(forceRewatch ? { forceRewatch: '1' } : {}),
           subtitles: includeSubtitles === false ? '0' : '1',
           comments: includeComments === false ? '0' : '1',
           maxSubLines: String(maxSubLines),
@@ -758,12 +781,12 @@ export function registerBiliAndDouyinMcpTools({
           ...(picturesOnly && { picturesOnly: '1' }),
           ...(cacheImages && { cacheImages: '1' }),
         });
-        const tok = String(token || '').trim();
         const data = await agentApi(`/api/bili/agent/video?${q.toString()}`, {
-          timeoutMs: 55000,
+          timeoutMs: 240000,
           ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
         });
         const visualObj = data?.visual && typeof data.visual === 'object' ? data.visual : null;
+        const videoObj = data?.video && typeof data.video === 'object' ? data.video : null;
         const textPayload = { ...data };
         if (visualObj) {
           // 剥离 base64 字段，改用原生多模态 image 块承载，节省百倍文本 Token！
@@ -776,7 +799,28 @@ export function registerBiliAndDouyinMcpTools({
           };
         }
         const textParts = [];
-        if (visualObj?.mode === 'native' && visualObj?.filePath) {
+        if (videoObj?.ok && videoObj.filePath) {
+          const kb = Math.round((Number(videoObj.bytes) || 0) / 1024);
+          const clipHint = videoObj.clipMode === 'head-tail-15m'
+            ? '，已自动拼接头尾各15分钟'
+            : videoObj.clipMode === 'head-tail-5m'
+              ? '，已自动拼接头尾各5分钟'
+              : '';
+          const noteTarget = JSON.stringify(data?.bvid || resolvedTarget);
+          textParts.push(
+            `[B站本地视频已就绪 (${videoObj.mimeType || 'video/mp4'}, ${kb}KB${clipHint}${videoObj.cached ? '，命中1天本地视频缓存免下载' : '，本地视频缓存1天'})] 请立即调用 read_file(Path=${JSON.stringify(videoObj.filePath)}) 原生观看画面与声音；看完后请顺手调用 bili_read_video(target=${noteTarget}, saveNote="简明看片笔记：关键画面/台词/梗点/观感", token=...) 将看片笔记缓存 3 天（3天内再次聊到可直接复用笔记，不再重复观看消耗 token）。`,
+          );
+        } else if (videoObj?.alreadyWatched && !videoObj.filePath) {
+          if (videoObj.watchNote) {
+            textParts.push(
+              `[3天看片笔记缓存命中（已于 ${videoObj.watchedAt || '近期'} 看过，笔记保留至 ${videoObj.noteExpiresAt || '3天内'}）]\n【上次看片笔记】${videoObj.watchNote}\n无需再次调用 read_file 重复观看，请直接结合上方看片笔记与下方元信息/热评互动；仅当对方明确要求重看画面细节时再传 forceRewatch=true。`,
+            );
+          } else {
+            textParts.push(
+              `[3天观看缓存命中（已于 ${videoObj.watchedAt || '近期'} 看过，有效至 ${videoObj.noteExpiresAt || '3天内'}）] 无需再次调用 read_file 重复观看，请直接结合下方标题/字幕/热评和已有记忆互动；仅当对方明确要求重看画面细节时再传 forceRewatch=true。`,
+            );
+          }
+        } else if (visualObj?.mode === 'native' && visualObj?.filePath) {
           textParts.push(`[B站视频已就绪 (${visualObj.mimeType || 'video/mp4'}, ${Math.round((visualObj.bytes || 0) / 1024)}KB)] 请立即调用 read_file(Path=${JSON.stringify(visualObj.filePath)}) 原生观看视频画面与声音。`);
         }
         textParts.push(serializeModelData(textPayload));

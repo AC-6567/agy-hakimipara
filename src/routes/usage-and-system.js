@@ -8,7 +8,8 @@ import { pathToFileURL } from 'node:url';
 import { estimatePreToggleSavings } from '../prompt-audit.js';
 import { ensureRuntimeInitialized, resolveNodeRuntimeExecutable } from '../runtime-paths.js';
 import { runSystemDoctor } from '../doctor.js';
-import { probeClientLsSpeedupHealth } from '../client-ls-runner.js';
+import { cleanupArchivedCatConversations } from '../client-ls-maintenance.js';
+import { probeClientLsSpeedupHealth, unregisterCatClientConversation } from '../client-ls-runner.js';
 import {
   isSafeGitBranchName,
   normalizeUpdaterConfig,
@@ -100,6 +101,47 @@ export function createUsageAndSystemRoutes(ctx) {
     appendActivity,
     log,
   } = ctx;
+
+  const resolveStateDir = () => ctx.STATE_DIR || (ROOT ? path.join(ROOT, 'state') : '');
+  const collectLiveActiveConvIds = () => {
+    const ids = new Set();
+    try {
+      const live = ctx.getApi?.()?.getLiveStatus?.();
+      for (const s of (Array.isArray(live?.sessions) ? live.sessions : [])) {
+        for (const v of [s?.sessionId, s?.convId, s?.cascadeId, s?.standbyConvId]) {
+          if (typeof v === 'string' && v.trim()) ids.add(v.trim());
+        }
+      }
+    } catch {}
+    try {
+      for (const t of (ctx.remoteTaskRunner?.listTasks?.() || [])) {
+        if (t?.status === 'running' && typeof t?.conversationId === 'string' && t.conversationId.trim()) {
+          ids.add(t.conversationId.trim());
+        }
+      }
+    } catch {}
+    return [...ids];
+  };
+
+  if (ctx.enableFullBridgeRoutes === true && resolveStateDir()) {
+    const autoTimer = setInterval(() => {
+      const curCfg = typeof getCfg === 'function' ? getCfg() : null;
+      const hrs = Number(curCfg?.agy?.autoCleanupArchivedHours) || 0;
+      if (hrs <= 0) return;
+      void cleanupArchivedCatConversations({
+        stateDir: resolveStateDir(),
+        activeIds: collectLiveActiveConvIds(),
+        maxAgeMs: Math.max(1, hrs) * 3600_000,
+        discoverClientLanguageServer,
+        callClientLsRpc,
+        unregisterSandbox: unregisterCatClientConversation,
+        log,
+      }).then((r) => {
+        if (r?.deleted > 0) log?.(`[client-ls] 定时自动清理已废弃猫猫归档会话 ${r.deleted} 条（保留阈值 ${hrs}h）`);
+      }).catch(() => {});
+    }, 3600_000);
+    autoTimer.unref?.();
+  }
 
   return async function handleUsageAndSystemRoutes(req, _res, url, { readBody, sendJson }) {
     const cfg = getCfg();
@@ -280,6 +322,30 @@ export function createUsageAndSystemRoutes(ctx) {
             ...speedupSnapshot(),
             probe,
           });
+        } catch (err) {
+          sendJson({ ok: false, error: err?.message ?? String(err) }, 500, { safeError: true });
+        }
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/system/cleanup-archived-sessions') {
+        try {
+          let body = {};
+          try { body = (await readBody()) || {}; } catch { body = {}; }
+          const olderThanHours = Math.max(0, Number(body?.olderThanHours) || 0);
+          const out = await cleanupArchivedCatConversations({
+            stateDir: resolveStateDir(),
+            activeIds: collectLiveActiveConvIds(),
+            maxAgeMs: olderThanHours > 0 ? olderThanHours * 3600_000 : 0,
+            discoverClientLanguageServer,
+            callClientLsRpc,
+            unregisterSandbox: unregisterCatClientConversation,
+            log,
+          });
+          if (out.ok) {
+            log?.(`控制台：一键清理已废弃猫猫归档会话完成（删除 ${out.deleted} 条，跳过活跃 ${out.skippedActive} 条，清理陈旧登记 ${out.prunedStale} 条）`);
+            appendActivity?.(`[system] 清理猫猫旧归档会话：删除 ${out.deleted} 条 / 扫描 ${out.scanned} 条`);
+          }
+          sendJson(out, out.ok ? 200 : 400);
         } catch (err) {
           sendJson({ ok: false, error: err?.message ?? String(err) }, 500, { safeError: true });
         }

@@ -155,10 +155,11 @@ const {
 } = mcpRuntimeHttp;
 const cfg = getConfig();
 
-// 与 bridge.allowed 保持一致：allow 列表为空时按 allowAllWhenEmpty 放行
-function isAllowed(allowList, denyList, id, allowAllWhenEmpty) {
+// 与 bridge.allowed 保持一致：支持 blacklist 模式，whitelist 模式下 allow 为空时按 allowAllWhenEmpty 放行
+function isAllowed(allowList, denyList, id, allowAllWhenEmpty, accessMode = 'whitelist') {
   const s = String(id);
   if (denyList.includes(s)) return false;
+  if (accessMode === 'blacklist') return true;
   if (allowList.length > 0) return allowList.includes(s);
   return allowAllWhenEmpty;
 }
@@ -193,7 +194,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '4.4.9' });
+const server = new McpServer({ name: 'onebot-safe', version: '4.5.0' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -290,7 +291,7 @@ const TOOL_ARGUMENT_ALIASES = {
   qq_send_sticker: { key: ['target'], stickerId: ['id', 'emojiId'], replyToMessageId: ['replyTo'] },
   qq_mark_read: { key: ['target'], throughSeq: ['readThroughSeq', 'seq'] },
   qq_compose_music: { key: ['target'], replyText: ['comment', 'message', 'text'], throughSeq: ['readThroughSeq', 'seq'] },
-  ncm_room_join: { input: ['url', 'link', 'inviteUrl', 'roomUrl', 'roomId', 'room_id', 'text'] },
+  ncm_room_join: { input: ['url', 'link', 'inviteUrl', 'roomUrl', 'roomId', 'room_id', 'target', 'text'] },
 };
 
 function foldArgumentAliases(args, aliases, required = new Set()) {
@@ -544,7 +545,7 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   ncm_room_join: '创建或加入网易云一起听房间（参数 input 传邀请链接或 roomId，留空为自建房）。',
   bili_get_user_dynamics: '只读查询 B 站用户近期动态。',
   bili_read_dynamic_comments: '只读查询 B 站动态评论及楼中楼。',
-  bili_read_video: '解析 B 站视频（BV/av/bilibili.com/b23.tv/bili2233.cn）标题、UP主、字幕、热评与九宫格/封面；visual="native" 返回受控 mp4 filePath 供 read_file 原生看画面与听音轨。',
+  bili_read_video: '【仅明确指向意图才调】解析 B 站视频/QQ小程序卡片并落盘 720P mp4 供 read_file 原生看（群友10分钟内完整/超长头尾各5分钟，主人30分钟内完整/超长头尾各15分钟；视频缓存1天，传 saveNote 保存3天看片笔记防重复看）。',
   bili_search_videos: '按关键词搜索 B 站视频列表。',
   music_listen: '解析歌曲，必要时用 read_file 读取返回的音频。',
   music_search: '搜索歌曲。',

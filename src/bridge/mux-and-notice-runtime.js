@@ -507,7 +507,8 @@ export function createMuxAndNoticeRuntime({
               } else if (stStream.stepIndex === stepNo) {
                 stStream.stepText = fullText !== null ? fullText : (stStream.stepText + deltaText);
               }
-              if (stStream.stepIndex === stepNo && !stStream.poisoned && !stStream.abortedByPerm) {
+              const isIdiomWakeStream = String(getSocialV2State(key)?.lastWakeReason || '').split(':')[0] === 'idiom_analyze';
+              if (stStream.stepIndex === stepNo && !stStream.poisoned && !stStream.abortedByPerm && !isIdiomWakeStream) {
                 const allowSentenceSplit = cfg.socialV2?.fastPath?.streamSentenceSplit !== false;
                 const liveTurn = wakeTimings.get(frame.sessionId);
                 const isExternalXmlStream = ['openai-compat', 'gemini-api'].includes(String(frame.event.data?.backend || ''));
@@ -901,9 +902,13 @@ export function createMuxAndNoticeRuntime({
                           ? botPermissions.evaluate({ action: 'sendText', actorRole: 'autonomous', groupId: grpId, sessionKey: key, commit: true })
                           : { allowed: true });
                       if (permCheck.allowed) {
+                        const isIdiomWakeReply = String(stFast?.lastWakeReason || '').split(':')[0] === 'idiom_analyze';
+                        const idiomPackForward = Boolean(isIdiomWakeReply && cfg.socialV2?.idiomAnalyzer?.packAsForward);
                         const sendCfg = sessionSendConfig(cfg, key, isOwnerChatSessionKey);
-                        const maxMsgs = sendCfg.burstEnabled === false ? 1 : Math.max(1, Number(sendCfg.burstMaxMessages) || 8);
-                        const maxChars = Math.max(1, Number(sendCfg.maxMessageChars) || 500);
+                        const maxMsgs = (sendCfg.burstEnabled === false || isIdiomWakeReply) ? 1 : Math.max(1, Number(sendCfg.burstMaxMessages) || 8);
+                        const maxChars = isIdiomWakeReply
+                          ? Math.max(1200, Number(sendCfg.maxMessageChars) || 500)
+                          : Math.max(1, Number(sendCfg.maxMessageChars) || 500);
                         const preExtractedScores = extractAndStripHakimiScoreBlocks(fastEnv.rawBody || '').scoreBlocks;
                         const canonPromiseKey = canonicalV2Key(key) || key;
                         const epFast = alreadyStreamedCnt === 0 && cfg.socialV2?.fastPath?.emptyPromiseGuard !== false
@@ -940,9 +945,11 @@ export function createMuxAndNoticeRuntime({
                             reconciledRawMessages = [streamSt.sentSentencePrefix, ...tailParts];
                           }
                         }
-                        const cappedRaw = sendCfg.burstEnabled === false
-                          ? [reconciledRawMessages.join(' ')]
-                          : reconciledRawMessages.slice(0, maxMsgs);
+                        const cappedRaw = isIdiomWakeReply
+                          ? [reconciledRawMessages.join('\n').trim()].filter(Boolean)
+                          : (sendCfg.burstEnabled === false
+                            ? [reconciledRawMessages.join(' ')]
+                            : reconciledRawMessages.slice(0, maxMsgs));
                         if (!streamSt?.sleepTagNoted && cappedRaw.some((m) => /\[sleep\]/i.test(String(m || '')))) {
                           onOwnerRawSleepTagV2?.(key);
                         }
@@ -1014,19 +1021,20 @@ export function createMuxAndNoticeRuntime({
                             for (let i = 0; i < bubbles.length; i++) stFast.sendTimes.push(nowFast);
                             if (stFast.sendTimes.length > 500) stFast.sendTimes = stFast.sendTimes.slice(-500);
                             let actualReplyId = null;
-                            if (alreadyStreamedCnt === 0 && fastEnv.replyToMessageId && /^-?[1-9]\d*$/.test(fastEnv.replyToMessageId)) {
+                            if (!idiomPackForward && alreadyStreamedCnt === 0 && fastEnv.replyToMessageId && /^-?[1-9]\d*$/.test(fastEnv.replyToMessageId)) {
                               try {
                                 const resolved = await resolveReplyTargetV2(stFast, parsedTarget?.kind || 'group', parsedTarget?.id || '', fastEnv.replyToMessageId, parsedTarget?.platform, { idOnly: true });
                                 if (resolved?.messageId) actualReplyId = resolved.messageId;
                               } catch {}
                             }
-                            let effStickerId = fastEnv.stickerId || '';
+                            let effStickerId = isIdiomWakeReply ? '' : (fastEnv.stickerId || '');
                             let shouldSendFastSticker = false;
-                            if (effStickerId && cfg.socialV2?.sticker?.enabled !== false && v2ToolEnabled('sendSticker')) {
+                            if (!isIdiomWakeReply && effStickerId && cfg.socialV2?.sticker?.enabled !== false && v2ToolEnabled('sendSticker')) {
                               const sGate = evaluateStickerTurnGate(stFast, cfg.socialV2?.sticker?.sendProbability);
                               if (sGate.allowed) shouldSendFastSticker = true;
                             } else if (
-                              !effStickerId
+                              !isIdiomWakeReply
+                              && !effStickerId
                               && cfg.socialV2?.smartChime && typeof cfg.socialV2.smartChime === 'object'
                               && cfg.socialV2?.sticker?.enabled !== false
                               && v2ToolEnabled('sendSticker')
@@ -1089,7 +1097,7 @@ export function createMuxAndNoticeRuntime({
                               let acceptedTailCnt = 0;
                               if (bubbles.length > 0) {
                                 let autoVoiceHandled = false;
-                                if (alreadyStreamedCnt === 0 && canSessionAutoVoice(key)) {
+                                if (!isIdiomWakeReply && alreadyStreamedCnt === 0 && canSessionAutoVoice(key)) {
                                   const preRolledVal = autoVoicePreRoll;
                                   const autoVoiceCheck = shouldConvertReplyToAutoVoice({
                                     kind: parsedTarget?.kind || 'group',
@@ -1147,6 +1155,7 @@ export function createMuxAndNoticeRuntime({
                                   const deferredTailLive = [];
                                   if (clock && bubbles.length) clock.readyAt ??= Date.now();
                                   const sentFast = await sendMessagesV2(key, bubbles, delays, actualReplyId, null, {
+                                    forwardMode: isIdiomWakeReply ? (idiomPackForward ? 'force' : 'never') : undefined,
                                     returnAfterFirst: useFastRet,
                                     onTailFinish: trackTail ? () => ownerContext.finishTailDelivery(key) : undefined,
                                     onFirstBubbleSent: (at) => { fastReplyFirstSentAt = at; },

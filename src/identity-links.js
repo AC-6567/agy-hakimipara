@@ -193,7 +193,10 @@ export function createIdentityResolver({
       return Boolean(ownerWx && resolvedInput && resolvedInput === ownerWx);
     }
     const ownerQq = resolveOwnerQqUid();
-    return Boolean(ownerQq && cleanQqAccountRef(uid) === ownerQq);
+    const cleanUid = cleanQqAccountRef(uid);
+    if (ownerQq && cleanUid === ownerQq) return true;
+    const cfg = getCfg() || {};
+    return Boolean(cleanUid && Array.isArray(cfg.adminQQs) && cfg.adminQQs.some((a) => String(a ?? '').trim() === cleanUid));
   }
 
   function getOwnerInteropContext() {

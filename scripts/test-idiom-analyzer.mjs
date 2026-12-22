@@ -23,11 +23,14 @@ import {
   stripLeadingAtMentions,
 } from '../src/idiom-analyzer.js';
 import { createIdiomAnalyzerRoutes } from '../src/routes/idiom-analyzer.js';
+import { isIdiomMapLoaded } from '../src/idiom-data.mjs';
 import { stripHiddenProactiveTags } from '../src/owner-proactive.js';
 
-test('idiom dictionary loads 30,895 entries and strips leading @ mentions safely', () => {
+test('idiom dictionary lazy-loads 30,895 entries from brotli and strips leading @ mentions safely', () => {
   assert.equal(IDIOM_COUNT, 30895);
+  assert.equal(isIdiomMapLoaded(), false, 'dictionary must stay unloaded before first lookup');
   assert.ok(lookupIdiomLocal('画蛇添足')?.pinyin);
+  assert.equal(isIdiomMapLoaded(), true, 'dictionary should load on first lookup');
   assert.equal(stripLeadingAtMentions('@哈基米 /成语加白 @张三'), '/成语加白 @张三');
   assert.equal(stripLeadingAtMentions('@哈基米/成语 自作多情'), '/成语 自作多情');
   assert.equal(stripLeadingAtMentions('@A @B 画蛇添足是什么意思'), '画蛇添足是什么意思');
@@ -220,5 +223,112 @@ test('idiom formatting and stripHiddenProactiveTags preserve paragraph newlines'
   }), expected);
   assert.equal(stripHiddenProactiveTags(expected), expected);
   assert.equal(stripHiddenProactiveTags('第一行  \r\n\r\n第二行 [SLEEP] \n【手账：开心】\n\n\n第三行 [SKIP]'), '第一行\n\n第二行\n\n第三行');
-  assert.ok(buildIdiomLlmDirective({ word: '一毛不拔' }).includes('各自单独成行'));
+  // 独占整行的隐藏标签应整行剥离，不在普通主动消息中间留下多余空行
+  assert.equal(stripHiddenProactiveTags('早安呀\n[SLEEP]\n明天见'), '早安呀\n明天见');
+  assert.equal(stripHiddenProactiveTags('晚安啦\n【手账：今天聊得很开心】\n好梦'), '晚安啦\n好梦');
+  const directive = buildIdiomLlmDirective({ word: '一毛不拔' });
+  assert.ok(directive.includes('各自单独成行'));
+  assert.ok(directive.includes('严禁使用 ||'));
+});
+
+test('prototype pollution guard, zdic strict CJK validation & 500-entry LRU cache eviction', async () => {
+  for (const key of ['toString', 'constructor', '__proto__', 'valueOf', 'hasOwnProperty']) {
+    assert.equal(lookupIdiomLocal(key), null, `lookupIdiomLocal(${key}) must return null`);
+  }
+  const badDict = parseCustomIdiomDataset({ __proto__: ['x', 'bad'], constructor: ['x', 'bad'], 正常词条: ['zhèng cháng', '释义'] });
+  assert.equal(badDict.ok, true);
+  assert.equal(badDict.count, 1);
+
+  let fetchCalled = 0;
+  const mockFetch = async () => {
+    fetchCalled += 1;
+    return { ok: true, text: async () => '<div class="content definitions jnr"><p>解释</p></div>' };
+  };
+  for (const badWord of ['../etc', '画蛇?a=1', 'abc', '一', '一二三四五六七八九十十一十二']) {
+    const r = await lookupIdiomOnline(badWord, { fetchImpl: mockFetch, useCache: true });
+    assert.equal(r, null);
+  }
+  assert.equal(fetchCalled, 0, 'non-CJK or path-injection inputs must never hit zdic fetch');
+
+  clearIdiomOnlineCache();
+  let calls = 0;
+  const cacheFetch = async () => {
+    calls += 1;
+    return {
+      ok: true,
+      text: async () => '<div class="z_it2_jbs"><span class="dicpy">cè shì</span></div><div class="content definitions jnr"><p>测试释义内容</p></div>',
+    };
+  };
+  for (let i = 0; i < 505; i += 1) {
+    const a = String.fromCharCode(0x4e00 + Math.floor(i / 30));
+    const b = String.fromCharCode(0x4e20 + (i % 30));
+    await lookupIdiomOnline(`${a}${b}`, { fetchImpl: cacheFetch, useCache: true });
+  }
+  const callsAfterFill = calls;
+  const lastA = String.fromCharCode(0x4e00 + Math.floor(504 / 30));
+  const lastB = String.fromCharCode(0x4e20 + (504 % 30));
+  await lookupIdiomOnline(`${lastA}${lastB}`, { fetchImpl: cacheFetch, useCache: true });
+  assert.equal(calls, callsAfterFill, 'most recent entry after eviction must hit cache');
+  clearIdiomOnlineCache();
+});
+
+test('packAsForward config normalization and forwardMode force/never & cross-channel safety', async () => {
+  assert.equal(normalizeIdiomAnalyzerConfig({}).packAsForward, false);
+  assert.equal(normalizeIdiomAnalyzerConfig({ packAsForward: true }).packAsForward, true);
+  assert.equal(normalizeIdiomAnalyzerConfig({ packAsForward: false }, { packAsForward: true }).packAsForward, false);
+
+  const { createBurstAndV2Sender } = await import('../src/bridge/burst-and-v2-sender.js');
+  const calls = [];
+  const sender = createBurstAndV2Sender({
+    SEND_TIMEOUT_MS: 5000,
+    getCfg: () => ({
+      sendDelayMs: 0,
+      socialV2: { longForward: { enabled: true, minChars: 280, minLines: 8 } },
+    }),
+    getSocialV2: () => ({ conversations: new Map() }),
+    hasKnownTokenFragment: () => false,
+    redactKnownTokensOnly: (s) => s,
+    escapeCqText: (s) => s,
+    sendChainFor: () => Promise.resolve(),
+    rememberSendChain: (_k, c) => c,
+    captureSendGuard: () => () => {},
+    sendChainKey: (k) => k,
+    runInActiveSendChain: (_k, fn) => fn(),
+    log: () => {},
+    getBotForKey: () => ({
+      call: async (action, params) => { calls.push({ type: 'normal', action, params }); return { message_id: '1' }; },
+      sendGroupMessage: async (_id, segs) => { calls.push({ type: 'normal', segs }); return { message_id: '1' }; },
+      sendPrivateMessage: async (_id, segs) => { calls.push({ type: 'normal', segs }); return { message_id: '2' }; },
+    }),
+    withTimeout: (p) => p,
+    lastSendFailed: new Map(),
+    trySendGroupForward: async (_id, text) => { calls.push({ type: 'forward', text }); return true; },
+    rememberSelfSentMessageId: () => {},
+    cancelProactiveCheckV2: () => {},
+    markGroupMuted: () => {},
+    sleep: async () => {},
+    randInt: () => 0,
+  });
+
+  const tenLineMsg = Array.from({ length: 10 }, (_, i) => `第${i + 1}行`).join('\n');
+  await sender.sendMessagesV2('qq:group:100001', [tenLineMsg], [], null, null, { forwardMode: 'never' });
+  assert.equal(calls.at(-1).type, 'normal', 'forwardMode=never must bypass 8-line auto-forward');
+
+  await sender.sendMessagesV2('qq:group:100001', ['短成语'], [], null, null, { forwardMode: 'force' });
+  assert.equal(calls.at(-1).type, 'forward', 'forwardMode=force on QQ group must pack into forward card');
+
+  await sender.sendMessagesV2('wechat:group:200001', ['短成语'], [], null, null, { forwardMode: 'force' });
+  assert.equal(calls.at(-1).type, 'normal', 'wechat group must never call QQ forward card');
+
+  await sender.sendMessagesV2('qq:private:100001', ['短成语'], [], null, null, { forwardMode: 'force' });
+  assert.equal(calls.at(-1).type, 'normal', 'private chat must never call group forward card');
+
+  await sender.sendMessagesV2('qq:group:100001', ['短成语'], [], '999', null, { forwardMode: 'force' });
+  assert.equal(calls.at(-1).type, 'normal', 'reply message must not conflict with forward node');
+
+  await sender.sendMessagesV2('qq:group:100001', ['短成语'], [], null, '100002', { forwardMode: 'force' });
+  assert.equal(calls.at(-1).type, 'normal', 'at-mention message must not conflict with forward node');
+
+  await sender.sendMessagesV2('qq:group:100001', [tenLineMsg], [], null, null, {});
+  assert.equal(calls.at(-1).type, 'forward', 'default forwardMode=auto preserves existing 8-line auto-forward');
 });

@@ -75,6 +75,9 @@ import {
   AGY_DEFAULT_EFFORT,
   normalizeReasoningEffort,
   normalizeOwnerQQ,
+  normalizeAdminQQs,
+  normalizeAccessMode,
+  isQqAdminOrOwner,
   normalizeIdList,
   normalizeWechatConfig,
   sanitizeMediaSummary,
@@ -316,6 +319,8 @@ export function createConfigAndTokenGuard({
       agentPreset: file.agentPreset ?? 'qq-chat',
       workspaceTitle: file.workspaceTitle ?? 'QQ 聊天',
       ownerQQ: normalizeOwnerQQ(file.ownerQQ),
+      adminQQs: normalizeAdminQQs(file.adminQQs, normalizeOwnerQQ(file.ownerQQ)),
+      accessMode: normalizeAccessMode(file.accessMode),
       proactiveGroupIds: normalizeIdList(file.proactiveGroupIds),
       allow: {
         private: normalizeIdList(file.allow?.private ?? file.allow?.privates ?? []),
@@ -989,7 +994,7 @@ export function createConfigAndTokenGuard({
     const normPlat = SUPPORTED_PLATFORMS.includes(p) ? p : '';
     const denyList = cfg?.deny?.[kind] ?? cfg?.deny?.[kind + 's'] ?? [];
     if (matchesPlatformScopedList(denyList, kind, s, normPlat)) return false;
-    if (kind === 'private' && (!normPlat || normPlat === 'qq') && cfg?.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' && s === String(cfg.ownerQQ).trim()) {
+    if (kind === 'private' && (!normPlat || normPlat === 'qq') && isQqAdminOrOwner(s, cfg)) {
       return true;
     }
     if (kind === 'private' && normPlat === 'wechat') {
@@ -997,6 +1002,7 @@ export function createConfigAndTokenGuard({
         || (() => { const raw = cleanWechatAccountRef(cfg?.wechat?.ownerWechatId ?? ''); return /^\d+$/.test(raw) ? raw : ''; })();
       if (ownerWx && s === ownerWx) return true;
     }
+    if (normalizeAccessMode(cfg?.accessMode) === 'blacklist') return true;
     const allowList = cfg?.allow?.[kind] ?? cfg?.allow?.[kind + 's'] ?? [];
     if (allowList.length > 0) return matchesPlatformScopedList(allowList, kind, s, normPlat);
     return Boolean(cfg?.allowAllWhenEmpty);

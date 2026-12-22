@@ -23,15 +23,18 @@ import {
   MAX_TOTAL_HOOK_EXTRA_PROMPT_CHARS,
   coerceSettingValue,
   createDirPollFallbackWatcher,
+  formatExtensionRegistryEntry,
   isPlainObject,
   reloadExtensionsInProcess,
   reloadExtensionsSandboxed,
+  sanitizeExtensionHistoryText,
   sanitizeHookExtraPrompt,
   sanitizeSetupGuide,
   snapshotExtensionDirEntries,
   withTimeout,
 } from './extensions/loader-helpers.js';
-
+import { buildMenuCatalogFromRegistry, hasMatchingMenuConsumerInRegistry } from './extensions/menu-metadata.js';
+import { syncQuotaSenseSnapshots as defaultSyncQuotaSenseSnapshots } from './quota-sense-sync.js';
 import { sanitizeTickDeliveries } from './extensions/scheduled-text-policy.js';
 
 export { MARKET_SOURCE_FILE };
@@ -51,6 +54,7 @@ export function createExtensionManager({
   baseEnv = process.env,
   watchImpl = fs.watch,
   watchRetryBaseMs = 200,
+  quotaSyncFn = defaultSyncQuotaSenseSnapshots,
   log = () => {},
 } = {}) {
   const extDir = path.resolve(extensionsDir || path.join(stateDir || process.cwd(), 'extensions'));
@@ -555,48 +559,9 @@ export function createExtensionManager({
     return sandboxHost ? Promise.resolve(sandboxHost.close()) : Promise.resolve();
   }
 
-  function list() {
-    return [...registry.values()].map((r) => ({
-      id: r.id,
-      name: r.name,
-      version: r.version,
-      description: r.description,
-      author: r.author || '',
-      license: r.license || '',
-      homepage: r.homepage || '',
-      module: r.module || 'ops',
-      moduleLabel: r.moduleLabel || '管理与运维',
-      capsuleId: r.capsuleId || '',
-      capsuleLabel: r.capsuleLabel || '',
-      tags: Array.isArray(r.tags) ? r.tags : [],
-      capabilities: Array.isArray(r.capabilities) ? r.capabilities : [],
-      api: Number(r.api ?? 1) || 1,
-      source: r.source || 'local',
-      marketSource: r.marketSource || null,
-      isDirectory: Boolean(r.isDirectory),
-      fileName: r.fileName,
-      enabled: !disabledIds.has(r.id) && !r.loadFailed,
-      loadFailed: Boolean(r.loadFailed),
-      sandboxed: useSandbox,
-      hasSetupGuide: Boolean(r.hasSetupGuide),
-      commands: Object.keys(r.commands || {}),
-      hooks: Object.keys(r.hooks || {}),
-      settings: Array.isArray(r.settings) ? r.settings : [],
-      hasCustomSettings: Array.isArray(r.settings) && r.settings.length > 0,
-      config: getConfig(r.id, { maskSecrets: true }),
-      secretConfigured: getSecretConfiguredMap(r.id),
-      actions: Object.values(r.actions || {}).map((a) => ({
-        id: a.id,
-        label: a.label,
-        description: a.description,
-        ...(a.hidden ? { hidden: true } : {}), ...(a.timeoutMs ? { timeoutMs: a.timeoutMs } : {}),
-      })),
-      errorCount: r.errorCount || 0,
-      lastError: r.lastError || '',
-      hitCount: r.hitCount || 0,
-      loadedAt: r.loadedAt || 0,
-    }));
-  }
+  const list = () => [...registry.values()].map((r) => formatExtensionRegistryEntry(r, { disabledIds, useSandbox, getConfig, getSecretConfiguredMap }));
+  const getMenuCatalog = () => buildMenuCatalogFromRegistry(registry, disabledIds);
+  const hasMatchingMenuConsumer = (field, name, selected = null) => hasMatchingMenuConsumerInRegistry(registry, disabledIds, field, name, selected);
 
   function purgeState(id) {
     const clean = String(id || '').trim();
@@ -748,6 +713,22 @@ export function createExtensionManager({
     };
   }
 
+  async function maybeSyncQuotaSense({ force = false, maxAgeMs = 60_000 } = {}) {
+    if (!stateDir || typeof quotaSyncFn !== 'function') return null;
+    const qRec = registry.get('quota-sense');
+    if (!qRec || qRec.loadFailed || disabledIds.has('quota-sense') || !qRec.enabled) return null;
+    try {
+      return await quotaSyncFn({
+        stateDir: path.resolve(String(stateDir)),
+        sandboxHomeDir: resolvedSandboxHome,
+        force,
+        maxAgeMs,
+      });
+    } catch {
+      return null;
+    }
+  }
+
   async function runAction(id, actionId, payload = {}) {
     await waitForPlugin(id);
     const clean = String(id || '').trim();
@@ -759,6 +740,9 @@ export function createExtensionManager({
     const action = rec.actions?.[actKey];
     if (!action) {
       return { ok: false, status: 404, error: `未知调试动作: ${actKey}` };
+    }
+    if (clean === 'quota-sense') {
+      await maybeSyncQuotaSense({ force: actKey === 'refreshNow', maxAgeMs: 30_000 });
     }
     const startedAt = Date.now();
     const cfg = getConfig(clean, { maskSecrets: false });
@@ -854,6 +838,9 @@ export function createExtensionManager({
     if (!rec.hasSetupGuide) {
       return { ok: true, id: clean, hasSetupGuide: false, guide: null };
     }
+    if (clean === 'quota-sense') {
+      await maybeSyncQuotaSense({ force: false, maxAgeMs: 60_000 });
+    }
     const cfg = getConfig(clean, { maskSecrets: false });
     if (useSandbox) {
       try {
@@ -913,12 +900,14 @@ export function createExtensionManager({
     }
     const startedAt = Date.now();
     const cfg = getConfig(clean, { maskSecrets: false });
+    const menuCatalog = rec.needsMenuCatalog ? getMenuCatalog() : null;
 
     if (useSandbox) {
       try {
         const res = await sandboxHost.testCommand(clean, raw, {
           ctx,
           config: cfg,
+          menuCatalog,
           timeoutMs: HOOK_TIMEOUT_MS,
         });
         if (!res?.ok) {
@@ -968,6 +957,7 @@ export function createExtensionManager({
       const res = await withTimeout(
         handler({
           ...ctx,
+          ...(menuCatalog ? { menuCatalog } : {}),
           command: cmdToken,
           args: restParts.join(' '),
           rawText: raw,
@@ -1021,11 +1011,14 @@ export function createExtensionManager({
       if (!hasActiveCandidate()) return { handled: false };
     }
 
+    const menuCatalog = hasMatchingMenuConsumer('commands', cmdToken) ? getMenuCatalog() : null;
+
     if (useSandbox) {
       try {
         const res = await sandboxHost.runCommand(raw, {
           ctx,
           configs: getMatchingConfigs('commands', cmdToken),
+          menuCatalog,
           disabledIds: [...disabledIds],
           timeoutMs: HOOK_TIMEOUT_MS,
         });
@@ -1042,10 +1035,14 @@ export function createExtensionManager({
           }
         }
         if (res?.handled || res?.matched) {
+          const recordToHistory = res.recordToHistory === true;
+          const historySummary = recordToHistory ? sanitizeExtensionHistoryText(res.historySummary) : '';
           return {
             handled: true,
             extensionId: res.extensionId || res.pluginId,
             reply: typeof res.reply === 'string' ? res.reply : '',
+            ...(recordToHistory ? { recordToHistory: true } : {}),
+            ...(historySummary ? { historySummary } : {}),
           };
         }
       } catch (err) {
@@ -1064,6 +1061,7 @@ export function createExtensionManager({
         const res = await withTimeout(
           handler({
             ...ctx,
+            ...(rec.needsMenuCatalog && menuCatalog ? { menuCatalog } : {}),
             command: cmdToken,
             args: argsText,
             rawText: raw,
@@ -1075,10 +1073,14 @@ export function createExtensionManager({
         );
         rec.hitCount = (rec.hitCount || 0) + 1;
         if (res && (res.handled || res.reply)) {
+          const recordToHistory = res.recordToHistory === true;
+          const historySummary = recordToHistory ? sanitizeExtensionHistoryText(res.historySummary) : '';
           return {
             handled: true,
             extensionId: rec.id,
             reply: typeof res.reply === 'string' ? res.reply : '',
+            ...(recordToHistory ? { recordToHistory: true } : {}),
+            ...(historySummary ? { historySummary } : {}),
           };
         }
       } catch (err) {
@@ -1112,6 +1114,7 @@ export function createExtensionManager({
     let blocked = false;
     let skip = false;
     const replies = [];
+    const historyRecords = [];
     const extraPrompts = [];
     const deliveries = [];
     let extraPromptChars = 0;
@@ -1119,7 +1122,29 @@ export function createExtensionManager({
     const formatHookReturn = () => {
       if (hookName === 'onBeforeWake') return { blocked, skip, replies, extraPrompts };
       if (hookName === 'onTick') return { deliveries };
+      if (hookName === 'onMessage') return { blocked, skip, replies, historyRecords };
       return { blocked, skip, replies };
+    };
+    const collectMessageReplyAndHistory = (extensionId, out) => {
+      const trimmedReply = typeof out.reply === 'string' ? out.reply.trim() : '';
+      const recordToHistory = hookName === 'onMessage' && out.recordToHistory === true;
+      const historySummary = recordToHistory ? sanitizeExtensionHistoryText(out.historySummary) : '';
+      if (trimmedReply) {
+        replies.push({
+          extensionId,
+          reply: trimmedReply,
+          ...(recordToHistory ? { recordToHistory: true } : {}),
+          ...(historySummary ? { historySummary } : {}),
+        });
+      }
+      if (recordToHistory) {
+        const replyText = sanitizeExtensionHistoryText(trimmedReply);
+        historyRecords.push({
+          extensionId,
+          ...(replyText ? { reply: replyText } : {}),
+          ...(historySummary ? { historySummary } : {}),
+        });
+      }
     };
     const collectExtraPrompt = (extensionId, rawExtra) => {
       if (hookName !== 'onBeforeWake' || extraPromptChars >= MAX_TOTAL_HOOK_EXTRA_PROMPT_CHARS) return;
@@ -1139,6 +1164,10 @@ export function createExtensionManager({
     if (!hasActiveHook(hookName, selected)) {
       return formatHookReturn();
     }
+    if (hookName === 'onBeforeWake' && (!selected || selected.has('quota-sense'))) {
+      await maybeSyncQuotaSense({ force: false, maxAgeMs: 90_000 });
+    }
+    const menuCatalog = hasMatchingMenuConsumer('hooks', hookName, selected) ? getMenuCatalog() : null;
 
     if (useSandbox) {
       try {
@@ -1146,6 +1175,7 @@ export function createExtensionManager({
           ctx,
           configs: getMatchingConfigs('hooks', hookName, selected),
           heartSnapshot: registry.get('hakimi-heart')?.enabled && !disabledIds.has('hakimi-heart') ? heartSnapshot : null,
+          menuCatalog,
           only: Boolean(selected),
           disabledIds: [...disabledIds],
           timeoutMs: hookTimeoutMs,
@@ -1171,9 +1201,7 @@ export function createExtensionManager({
             }
             if (out.block === true) blocked = true;
             if (out.skip === true) skip = true;
-            if (typeof out.reply === 'string' && out.reply.trim()) {
-              replies.push({ extensionId: item.pluginId, reply: out.reply.trim() });
-            }
+            collectMessageReplyAndHistory(item.pluginId, out);
             collectExtraPrompt(item.pluginId, out.extraPrompt);
           }
         }
@@ -1191,7 +1219,13 @@ export function createExtensionManager({
       try {
         const cfg = getConfig(rec.id, { maskSecrets: false });
         const res = await withTimeout(
-          fn({ ...ctx, ...(rec.id === 'hakimi-heart' && hookName === 'onBeforeWake' ? { heartSnapshot } : {}), config: cfg, getConfig: () => getConfig(rec.id, { maskSecrets: false }) }),
+          fn({
+            ...ctx,
+            ...(rec.id === 'hakimi-heart' && hookName === 'onBeforeWake' ? { heartSnapshot } : {}),
+            ...(rec.needsMenuCatalog && menuCatalog ? { menuCatalog } : {}),
+            config: cfg,
+            getConfig: () => getConfig(rec.id, { maskSecrets: false }),
+          }),
           hookTimeoutMs,
           `ext:${rec.id}:${hookName}`,
         );
@@ -1203,9 +1237,7 @@ export function createExtensionManager({
           }
           if (res.block === true) blocked = true;
           if (res.skip === true) skip = true;
-          if (typeof res.reply === 'string' && res.reply.trim()) {
-            replies.push({ extensionId: rec.id, reply: res.reply.trim() });
-          }
+          collectMessageReplyAndHistory(rec.id, res);
           collectExtraPrompt(rec.id, res.extraPrompt);
         }
       } catch (err) {
@@ -1240,12 +1272,14 @@ export function createExtensionManager({
     getStateDir: () => (stateDir ? path.resolve(stateDir) : ''),
     init,
     reload,
+    syncQuotaSense: (opts = {}) => maybeSyncQuotaSense(opts),
     pauseWatch,
     resumeWatch,
     startWatch,
     stopWatch,
     close,
     list,
+    getMenuCatalog,
     setEnabled,
     getConfig,
     updateConfig,

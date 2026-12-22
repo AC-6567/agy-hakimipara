@@ -280,13 +280,34 @@
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
               <span class="meta" id="v2SliderMsg" role="status"></span>
+              <button type="button" class="small" id="v2WakeFoldAllBtn" title="一键展开或折叠当前页所有会话卡片">全部展开</button>
               <button type="button" class="small" id="v2ApplyWakeSlidersBtn" title="滑块拖动后已自动保存并同步到默认群聊；点击此按钮可将曾单独调过概率/上限的群也统一重置为当前全局值">重置单群微调并同步全群</button>
               <button type="button" class="small" id="v2WakeMonitorRefresh">刷新监控</button>
             </div>
           </div>
+          <div class="wake-monitor-toolbar" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0 10px">
+            <input type="search" id="v2WakeSearchInput" placeholder="搜索群名或群号…" aria-label="搜索唤醒状态会话" style="flex:1;min-width:160px;padding:5px 10px;font-size:12px">
+            <select id="v2WakeScopeSelect" aria-label="准入范围过滤" style="width:auto;min-width:136px;padding:5px 8px;font-size:12px">
+              <option value="allowed_groups" selected>仅当前准入群聊</option>
+              <option value="allowed_all">当前准入全部(含私聊)</option>
+              <option value="all_records">全部历史记录</option>
+            </select>
+            <select id="v2WakeSortSelect" aria-label="排序方式" style="width:auto;min-width:132px;padding:5px 8px;font-size:12px">
+              <option value="wakes_desc" selected>本小时唤醒 ↓</option>
+              <option value="reply_desc">最近回复 ↓</option>
+              <option value="prob_desc">随机概率 ↓</option>
+              <option value="name_asc">名称 A-Z</option>
+            </select>
+            <select id="v2WakePageSize" aria-label="每页显示条数" style="width:auto;min-width:92px;padding:5px 8px;font-size:12px">
+              <option value="10" selected>10 条/页</option>
+              <option value="20">20 条/页</option>
+              <option value="50">50 条/页</option>
+            </select>
+          </div>
           <div id="v2WakeMonitorList" class="wake-monitor-list">
             <div class="meta">加载各群唤醒状态中…</div>
           </div>
+          <div id="v2WakePager" style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;font-size:12px" hidden></div>
         </div>
 
         <div id="section-context-guard" class="wake-monitor-panel">
@@ -553,6 +574,14 @@
             <input type="number" id="v2PreSleepWaitCardMin" min="0.5" max="30" step="0.5" value="5" style="width:68px" aria-label="结束前蹲守时长（分钟）">
           </label>
           <span class="meta" id="v2PreSleepWaitCardHint">5分钟 (300秒)</span>
+        </div>
+        <div id="v2RepeatChainExtraWrap" hidden style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px">
+          <label style="display:inline-flex;align-items:center;gap:4px;margin:0">触发条数
+            <input type="number" id="v2RepeatChainThreshold" min="2" max="10" step="1" value="3" style="width:56px" aria-label="跟风复读触发连续条数">
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:4px;margin:0">最长字数
+            <input type="number" id="v2RepeatChainMaxChars" min="10" max="400" step="10" value="40" style="width:68px" aria-label="跟风复读单句最长字数">
+          </label>
         </div>
         <div class="v2-hub" id="v2FeatureHub" style="margin-top:0">
           <div class="v2-hub-head">
@@ -1329,6 +1358,13 @@
             <div class="meta">有可靠典故出处时展示【出处】段落。</div>
           </div>
         </label>
+        <label class="bili-switch-item">
+          <input type="checkbox" id="v2IdiomPackForward">
+          <div>
+            <strong>群聊打包为合并转发卡片</strong>
+            <div class="meta">关闭=单条普通气泡完整直发（不拆段、不折叠）；开启=统一打包成聊天记录卡片防刷屏。</div>
+          </div>
+        </label>
       </div>
 
       <div class="row" style="margin-top:10px;gap:10px;flex-wrap:wrap">
@@ -1666,6 +1702,29 @@
             <strong>海龟汤启用 AI 人设汤主裁定</strong>
             <div class="meta">开启时由当前角色卡担任汤主判定「是 / 不是 / 无关 / 破案」；关闭或 AI 暂停时自动降级 0-Token 本地关键词裁判。谁是卧底与数字炸弹全程 100% 0-Token 本地状态机运行。</div>
           </div>
+        </label>
+        <label class="bili-switch-item">
+          <input type="checkbox" id="v2TabletopAllowPrefixless">
+          <div>
+            <strong>允许不带 <code>.</code> 前缀触发桌游指令</strong>
+            <div class="meta">默认关闭（需带 <code>.</code> / <code>。</code> 前缀）；开启后支持直接发「海龟汤」「谁是卧底」「数字炸弹」「上桌」「散桌」「提示」「发牌」等精确指令，普通闲聊不误触。</div>
+          </div>
+        </label>
+      </div>
+
+      <div class="row" style="margin-top:10px;gap:14px;flex-wrap:wrap;align-items:center">
+        <span class="meta" style="font-weight:600">启用子桌游：</span>
+        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;font-size:12.5px;cursor:pointer">
+          <input class="u-w-auto" type="checkbox" id="v2TabletopGameSoup" checked>
+          <span>海龟汤</span>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;font-size:12.5px;cursor:pointer">
+          <input class="u-w-auto" type="checkbox" id="v2TabletopGameUndercover" checked>
+          <span>谁是卧底</span>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;font-size:12.5px;cursor:pointer">
+          <input class="u-w-auto" type="checkbox" id="v2TabletopGameBomb" checked>
+          <span>数字炸弹</span>
         </label>
       </div>
 

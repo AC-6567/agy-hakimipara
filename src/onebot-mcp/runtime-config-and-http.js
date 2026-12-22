@@ -127,11 +127,16 @@ export function createMcpRuntimeHttp({
   function getAccess() {
     const c = getConfig();
     const owner = c.ownerQQ != null && String(c.ownerQQ).trim() !== '' ? String(c.ownerQQ).trim() : '';
+    const adminQQs = Array.isArray(c.adminQQs) ? c.adminQQs.map((x) => String(x ?? '').trim()).filter(Boolean) : [];
     const ownerWx = resolveOwnerWechatUidForMcp(c);
     const allowPrivate = (c.allow?.private ?? []).map(String);
     if (owner && !allowPrivate.includes(owner)) allowPrivate.push(owner);
+    for (const adm of adminQQs) {
+      if (!allowPrivate.includes(adm)) allowPrivate.push(adm);
+    }
     if (ownerWx && !allowPrivate.includes(`wechat:private:${ownerWx}`)) allowPrivate.push(`wechat:private:${ownerWx}`);
     return {
+      accessMode: String(c.accessMode ?? '').trim().toLowerCase() === 'blacklist' ? 'blacklist' : 'whitelist',
       allowGroups: (c.allow?.groups ?? []).map(String),
       allowPrivate,
       denyGroups: (c.deny?.groups ?? []).map(String),

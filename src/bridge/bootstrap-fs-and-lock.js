@@ -183,6 +183,46 @@ export function normalizeOwnerQQ(value) {
   return n;
 }
 
+export function normalizeAdminQQs(value, ownerQQ = null, { strict = false } = {}) {
+  if (value === undefined || value === null || value === '') return [];
+  const rawList = Array.isArray(value)
+    ? value
+    : (typeof value === 'string' ? value.split(/[\s,，、;；]+/).filter(Boolean) : []);
+  const ownerStr = ownerQQ != null && String(ownerQQ).trim() !== '' ? String(ownerQQ).trim() : '';
+  const seen = new Set();
+  const out = [];
+  for (const item of rawList) {
+    const s = String(item ?? '').trim().replace(/^(?:qq:)?(?:private:)?/i, '');
+    if (!s) continue;
+    if (!/^\d+$/.test(s)) {
+      if (strict) throw new Error(`副管理员 QQ 号无效：${s}（必须是正整数）`);
+      continue;
+    }
+    const n = Number(s);
+    if (!Number.isSafeInteger(n) || n <= 0) {
+      if (strict) throw new Error(`副管理员 QQ 号无效：${s}（必须是正整数）`);
+      continue;
+    }
+    const key = String(n);
+    if (key === ownerStr || seen.has(key)) continue;
+    seen.add(key);
+    out.push(n);
+    if (out.length >= 50) break;
+  }
+  return out;
+}
+
+export function normalizeAccessMode(value) {
+  return String(value ?? '').trim().toLowerCase() === 'blacklist' ? 'blacklist' : 'whitelist';
+}
+
+export function isQqAdminOrOwner(userId, cfg) {
+  const s = String(userId ?? '').trim().replace(/^(?:qq:)?(?:private:)?/i, '');
+  if (!s || !/^\d+$/.test(s)) return false;
+  if (cfg?.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' && s === String(cfg.ownerQQ).trim()) return true;
+  return Array.isArray(cfg?.adminQQs) && cfg.adminQQs.some((a) => String(a).trim() === s);
+}
+
 export function normalizeIdList(value) {
   if (!Array.isArray(value)) return [];
   const out = [];
@@ -203,7 +243,7 @@ export function normalizeIdList(value) {
 
 export function ignoredSender(id, cfg) {
   const sender = String(id ?? '');
-  if (!sender || sender === String(cfg.ownerQQ ?? '')) return false;
+  if (!sender || isQqAdminOrOwner(sender, cfg)) return false;
   return Array.isArray(cfg.ignore?.sendQQ) && cfg.ignore.sendQQ.includes(sender);
 }
 
@@ -280,6 +320,7 @@ export async function parseIncomingMessageSegments(segments, options = {}) {
       textContent: trimmed,
       plainContent: trimmed,
       quoteTargetIsSelf: false,
+      quotedMessageId: null,
       hasReplySegment: false,
       replyInfos: new Map(),
     };
@@ -331,6 +372,7 @@ export async function parseIncomingMessageSegments(segments, options = {}) {
   const textOut = [];
   const plainOut = [];
   let quoteTargetIsSelf = false;
+  let quotedMessageId = null;
   const selfStr = selfId != null ? String(selfId) : '';
 
   for (const seg of list) {
@@ -382,6 +424,9 @@ export async function parseIncomingMessageSegments(segments, options = {}) {
         break;
       }
       case 'reply': {
+        if (quotedMessageId === null && d.id != null && String(d.id).trim() !== '') {
+          quotedMessageId = String(d.id).trim();
+        }
         const info = d.id != null ? replyMap.get(String(d.id)) : null;
         if (selfStr && info?.userId != null && String(info.userId) === selfStr) {
           quoteTargetIsSelf = true;
@@ -444,6 +489,7 @@ export async function parseIncomingMessageSegments(segments, options = {}) {
     textContent: textOut.join('').trim(),
     plainContent: plainOut.join('').trim(),
     quoteTargetIsSelf,
+    quotedMessageId,
     hasReplySegment,
     replyInfos: replyMap,
   };

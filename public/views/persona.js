@@ -2525,6 +2525,11 @@ function renderCompanionState(data, { fillForm = false } = {}) {
     setChk('compMoodEnabled', cfg.moodEnabled !== false);
     setChk('compScheduleEnabled', cfg.scheduleEnabled !== false);
     setChk('compInjectPrompt', cfg.injectPrompt !== false);
+    const pools = cfg.customSlotPools && typeof cfg.customSlotPools === 'object' ? cfg.customSlotPools : {};
+    document.querySelectorAll('[data-comp-slot-pool]').forEach((inp) => {
+      const k = inp.dataset.compSlotPool;
+      if (k && document.activeElement !== inp) inp.value = Array.isArray(pools[k]) ? pools[k].join(' ｜ ') : '';
+    });
   }
 
   const dateEl = document.getElementById('compScheduleDate');
@@ -2592,16 +2597,23 @@ document.getElementById('compSaveCfgBtn')?.addEventListener('click', async funct
   this.disabled = true;
   if (msgEl) { msgEl.textContent = '保存中…'; msgEl.className = 'meta'; }
   try {
+    const customSlotPools = {};
+    document.querySelectorAll('[data-comp-slot-pool]').forEach((inp) => {
+      const k = inp.dataset.compSlotPool;
+      const items = String(inp.value || '').split(/[|\n｜;；]+/).map((s) => s.trim()).filter(Boolean);
+      if (k && items.length) customSlotPools[k] = items;
+    });
     const payload = {
       moodEnabled: Boolean(document.getElementById('compMoodEnabled')?.checked),
       scheduleEnabled: Boolean(document.getElementById('compScheduleEnabled')?.checked),
       injectPrompt: Boolean(document.getElementById('compInjectPrompt')?.checked),
+      customSlotPools,
     };
     const r = await api('/api/companion/config', 'POST', { config: payload });
     if (r?.ok) {
       renderCompanionState(r, { fillForm: true });
       if (msgEl) { msgEl.textContent = '✅ 已保存并立即生效'; msgEl.className = 'meta ok'; }
-      showConsoleToast('✅ 已保存心情与日程开关');
+      showConsoleToast('✅ 已保存心情与生活轨迹配置');
     } else if (msgEl) {
       msgEl.textContent = '❌ ' + (r?.error || '保存失败');
       msgEl.className = 'meta err';
@@ -2629,6 +2641,41 @@ let agySchActiveDay = 'today';
 let agySchLastStatus = null;
 let agySchCfgLoaded = false;
 
+function renderAgyDayTypesEditor(dayTypes = []) {
+  const wrap = document.getElementById('agySchDayTypesList');
+  if (!wrap) return;
+  const list = Array.isArray(dayTypes) ? dayTypes : [];
+  if (!list.length) {
+    wrap.innerHTML = '<span class="meta">加载日程模板中…</span>';
+    return;
+  }
+  const escH = typeof esc === 'function' ? esc : (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  wrap.innerHTML = list.map((dt) => {
+    const ap = dt.appliesTo === 'weekday' || dt.appliesTo === 'weekend' ? dt.appliesTo : 'all';
+    const wt = Number.isFinite(Number(dt.weight)) ? Number(dt.weight) : 1;
+    return `<div data-agy-dt-id="${escH(dt.id)}" class="row" style="gap:6px;flex-wrap:wrap;align-items:center;padding:6px 8px;border:1px solid var(--border-subtle);border-radius:8px;background:var(--surface)">
+      <label class="chk" style="min-width:52px"><input type="checkbox" data-agy-dt-field="enabled"${dt.enabled !== false ? ' checked' : ''}><span>启用</span></label>
+      <input type="text" data-agy-dt-field="name" value="${escH(dt.name || dt.id)}" placeholder="模板名称" style="width:116px" aria-label="日程模板名称">
+      <select data-agy-dt-field="appliesTo" style="width:86px" aria-label="适用日期"><option value="all"${ap === 'all' ? ' selected' : ''}>全周</option><option value="weekday"${ap === 'weekday' ? ' selected' : ''}>工作日</option><option value="weekend"${ap === 'weekend' ? ' selected' : ''}>周末</option></select>
+      <label class="meta" style="display:inline-flex;align-items:center;gap:4px">权重<input type="number" min="0" max="20" step="1" data-agy-dt-field="weight" value="${wt}" style="width:52px"></label>
+      <input type="text" data-agy-dt-field="outline" value="${escH(dt.outline || '')}" placeholder="全天大纲（贴合角色卡生活节奏与身份）" style="flex:1;min-width:220px" aria-label="日程大纲">
+    </div>`;
+  }).join('');
+}
+
+function collectAgyDayTypesFromEditor() {
+  const wrap = document.getElementById('agySchDayTypesList');
+  if (!wrap) return [];
+  return Array.from(wrap.querySelectorAll('[data-agy-dt-id]')).map((row) => ({
+    id: (row.getAttribute('data-agy-dt-id') || '').trim(),
+    enabled: row.querySelector('[data-agy-dt-field="enabled"]')?.checked !== false,
+    name: (row.querySelector('[data-agy-dt-field="name"]')?.value || '').trim(),
+    appliesTo: row.querySelector('[data-agy-dt-field="appliesTo"]')?.value || 'all',
+    weight: Math.max(0, Math.min(20, Number(row.querySelector('[data-agy-dt-field="weight"]')?.value ?? 1) || 0)),
+    outline: (row.querySelector('[data-agy-dt-field="outline"]')?.value || '').trim(),
+  })).filter((d) => d.id);
+}
+
 function renderAgySchedule(data, { fillForm = false } = {}) {
   if (data) agySchLastStatus = data;
   const st = agySchLastStatus;
@@ -2645,6 +2692,7 @@ function renderAgySchedule(data, { fillForm = false } = {}) {
     if (hourEl) hourEl.value = String(cfg.generateHour ?? 22);
     const bgEl = document.getElementById('agySchFixedBg');
     if (bgEl && document.activeElement !== bgEl) bgEl.value = cfg.fixedBackground || '';
+    renderAgyDayTypesEditor(Array.isArray(cfg.dayTypes) ? cfg.dayTypes : []);
   }
 
   document.getElementById('agySchTodayBtn')?.classList.toggle('primary', agySchActiveDay === 'today');
@@ -2712,11 +2760,13 @@ document.getElementById('agySchSaveCfgBtn')?.addEventListener('click', async fun
   this.disabled = true;
   if (msgEl) { msgEl.textContent = '保存中…'; msgEl.className = 'meta'; }
   try {
+    const dayTypes = collectAgyDayTypesFromEditor();
     const payload = {
       enabled: document.getElementById('agySchEnabled')?.checked !== false,
       linkImageStudio: document.getElementById('agySchLinkStudio')?.checked !== false,
       generateHour: Number(document.getElementById('agySchGenHour')?.value ?? 22),
       fixedBackground: document.getElementById('agySchFixedBg')?.value?.trim() || '',
+      ...(dayTypes.length > 0 ? { dayTypes } : {}),
     };
     const r = await api('/api/agy-schedule/config', 'POST', { config: payload });
     if (r?.ok) {
@@ -2726,6 +2776,18 @@ document.getElementById('agySchSaveCfgBtn')?.addEventListener('click', async fun
     } else if (msgEl) {
       msgEl.textContent = '❌ ' + (r?.error || '保存失败');
       msgEl.className = 'meta err';
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+document.getElementById('agySchResetDayTypesBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  try {
+    const r = await api('/api/agy-schedule/config', 'POST', { config: { dayTypes: [] } });
+    if (r?.ok) {
+      showConsoleToast('✅ 已恢复默认 6 套日程模板');
+      await loadAgySchedule({ fillForm: true });
     }
   } finally {
     this.disabled = false;

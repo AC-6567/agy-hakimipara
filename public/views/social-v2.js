@@ -574,11 +574,15 @@ async function loadV2Config(options = {}) {
     const lf = c.longForward || {};
     const gw = c.groupWelcome || {};
     const rcEl = document.getElementById('v2RepeatChainEnabled');
+    const rcThreshEl = document.getElementById('v2RepeatChainThreshold');
+    const rcMaxCharsEl = document.getElementById('v2RepeatChainMaxChars');
     const lfEl = document.getElementById('v2LongForwardEnabled');
     const gwEl = document.getElementById('v2GroupWelcomeEnabled');
     const gwModeEl = document.getElementById('v2GroupWelcomeMode');
     const gwTplEl = document.getElementById('v2GroupWelcomeTemplate');
     if (rcEl) rcEl.checked = rc.enabled !== false;
+    if (rcThreshEl) rcThreshEl.value = String(Math.min(10, Math.max(2, Math.round(Number(rc.threshold) || 3))));
+    if (rcMaxCharsEl) rcMaxCharsEl.value = String(Math.min(400, Math.max(10, Math.round(Number(rc.maxChars) || 40))));
     if (lfEl) lfEl.checked = lf.enabled !== false;
     if (gwEl) gwEl.checked = gw.enabled === true;
     if (gwModeEl) gwModeEl.value = gw.mode === 'ai' ? 'ai' : 'template';
@@ -735,7 +739,9 @@ async function saveV2Config(options = {}) {
       notifyOwnerOnError: document.getElementById('v2FeedbackNotifyOwner').checked
     },
     repeatChain: {
-      enabled: document.getElementById('v2RepeatChainEnabled')?.checked !== false
+      enabled: document.getElementById('v2RepeatChainEnabled')?.checked !== false,
+      threshold: Math.min(10, Math.max(2, Math.round(Number(document.getElementById('v2RepeatChainThreshold')?.value) || 3))),
+      maxChars: Math.min(400, Math.max(10, Math.round(Number(document.getElementById('v2RepeatChainMaxChars')?.value) || 40))),
     },
     longForward: {
       enabled: document.getElementById('v2LongForwardEnabled')?.checked !== false
@@ -1000,6 +1006,8 @@ const V2_SELF_SAVING_CONTROL_IDS = new Set([
   'v2MessageMergeMaxWaitSec',
   'v2GroupWelcomeMode',
   'v2GroupWelcomeTemplate',
+  'v2RepeatChainThreshold',
+  'v2RepeatChainMaxChars',
   'v2LockAgentWakeOverride',
 ]);
 let __v2ScopedAutoSaveTimer = null;
@@ -1181,7 +1189,7 @@ const V2_HUB_FEATURES = [
   { id: 'recQuestion', cat: 'trigger', name: '提问唤醒', cost: 'mid', short: '群里有人提问时主动唤醒', desc: '群里出现疑似提问时也唤醒猫猫回答。', el: 'v2RecQuestion', body: (on) => ({ wake: { recommendedQuestion: on } }) },
   { id: 'recPoke', cat: 'trigger', name: '拍一拍唤醒', cost: 'low', short: '被拍一拍时唤醒回应', desc: '有人拍一拍猫猫时唤醒回应。', el: 'v2RecPoke', body: (on) => ({ wake: { recommendedPoke: on } }) },
   { id: 'burst', cat: 'trigger', name: '多条连发', cost: 'low', short: '一次回复按间隔分条发出', desc: '允许一次回复拆成多条，带真人化间隔依次发出。', el: 'v2BurstEnabled', body: (on) => ({ send: { burstEnabled: on } }) },
-  { id: 'repeat', cat: 'trigger', name: '跟风复读', cost: 'zero', short: '多人同句时零耗时跟风复读', desc: '3 位以上群友连发相同短句时由网关直接复读一句，单群 3 分钟冷却。', el: 'v2RepeatChainEnabled', body: (on) => ({ repeatChain: { enabled: on } }) },
+  { id: 'repeat', cat: 'trigger', name: '跟风复读', cost: 'zero', short: '多人同句时零耗时跟风复读', desc: '多位群友连发相同句子达到触发条数时由网关直接复读一句（单群 3 分钟冷却，支持 10~400 字）。', el: 'v2RepeatChainEnabled', body: (on) => ({ repeatChain: { enabled: on } }), extra: 'repeat' },
   { id: 'welcome', cat: 'trigger', name: '新人入群欢迎', cost: 'zero', short: '新群友进群时自动欢迎', desc: '自动欢迎新群友，单群 60 秒冷却；可选 0 Token 模板或 AI 人设欢迎。', el: 'v2GroupWelcomeEnabled', body: (on) => ({ groupWelcome: { enabled: on } }), extra: 'welcome' },
   { id: 'longForward', cat: 'trigger', name: '长回复合并转发', cost: 'zero', short: '长文本自动打包合并转发', desc: '回复超过 280 字或 8 行时打包成合并转发卡片，避免刷屏。', el: 'v2LongForwardEnabled', body: (on) => ({ longForward: { enabled: on } }) },
   { id: 'reminders', cat: 'trigger', name: '持久化每日闹钟与定时提醒', cost: 'zero', short: '聊天一句话设跨重启定时提醒', desc: '直接对猫猫说「每天 7:30 叫我起床」即可写入本地持久化闹钟，跨会话/重启不掉，平时 0 Token 消耗，到点自动唤醒。', el: 'v2RemindersEnabled', body: (on) => ({ tools: { reminders: on } }) },
@@ -1319,6 +1327,7 @@ function v2HubBindToggles(container) {
 let v2HubWelcomeStash = null;
 let v2HubMessageMergeStash = null;
 let v2HubPreSleepStash = null;
+let v2HubRepeatChainStash = null;
 
 function formatPreSleepHintText(minVal) {
   const secs = Math.round(minVal * 60);
@@ -1372,6 +1381,22 @@ function v2HubStashPreSleepExtra() {
 function v2HubMountPreSleepExtra(container) {
   const slot = container.querySelector('[data-feat-id="preSleep"] .v2-feat-extra');
   const wrap = document.getElementById('v2PreSleepExtraWrap');
+  if (!slot || !wrap) return;
+  wrap.hidden = false;
+  slot.append(wrap);
+}
+
+function v2HubStashRepeatChainExtra() {
+  const wrap = document.getElementById('v2RepeatChainExtraWrap');
+  if (!wrap) return;
+  if (!v2HubRepeatChainStash) v2HubRepeatChainStash = wrap.parentElement;
+  wrap.hidden = true;
+  if (v2HubRepeatChainStash && wrap.parentElement !== v2HubRepeatChainStash) v2HubRepeatChainStash.append(wrap);
+}
+
+function v2HubMountRepeatChainExtra(container) {
+  const slot = container.querySelector('[data-feat-id="repeat"] .v2-feat-extra');
+  const wrap = document.getElementById('v2RepeatChainExtraWrap');
   if (!slot || !wrap) return;
   wrap.hidden = false;
   slot.append(wrap);
@@ -1513,6 +1538,7 @@ function renderV2FeatureHub({ animate = false, force = false } = {}) {
   v2HubStashWelcomeExtra();
   v2HubStashMessageMergeExtra();
   v2HubStashPreSleepExtra();
+  v2HubStashRepeatChainExtra();
 
   const groups = visibleGroups.map(({ cat, inCat, shown }) => {
     const onInCat = inCat.filter(v2HubIsOn).length;
@@ -1527,6 +1553,7 @@ function renderV2FeatureHub({ animate = false, force = false } = {}) {
   v2HubMountWelcomeExtra(body);
   v2HubMountMessageMergeExtra(body);
   v2HubMountPreSleepExtra(body);
+  v2HubMountRepeatChainExtra(body);
   renderSlangQuickSwitches();
   if (animate) {
     const nodes = Array.from(body.querySelectorAll('.v2-hub-group-head, .v2-feat')).slice(0, 24);
