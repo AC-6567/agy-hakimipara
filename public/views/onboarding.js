@@ -1011,7 +1011,7 @@ function createObSelectOption(label, value) {
   return option;
 }
 
-for (const [key, title] of Object.entries(obRules.formats)) obFormat.add(createObSelectOption(title, key));
+obFormat.replaceChildren(...Object.entries(obRules.formats).map(([key, title]) => createObSelectOption(title, key)));
 
 function obTarget() {
   return JSON.stringify([obBaseInput.value.trim().replace(/\/+$/, ''), obModelInput.value.trim()]);
