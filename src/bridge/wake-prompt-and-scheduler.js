@@ -667,11 +667,11 @@ export function createWakePromptAndScheduler(deps) {
       selfNames: selfNameCandidates,
       isPrivate: isPrivWakeNow,
       isOwner: Boolean(checkOwnerChat(key)),
-      directedWake: isPrivWakeNow || /^(?:atMention|nameMention|poke|bootstrap|direct)/i.test(String(reason || '')),
+      directedWake: isPrivWakeNow || /^(?:atMention|nameMention|bootstrap|direct)/i.test(String(reason || '')),
       lazyEnabled: onDemandActive || (cfg.socialV2?.fastPath?.lazyToolGuides !== false && studioCfg.proactiveStrategy !== 'contextual'),
     });
     const localMemeHit = Boolean(intentSniff.needsMemeCheck && typeof confirmedSlangListV2 === 'function' && hasConfirmedLocalSlangMatch(confirmedSlangListV2(key, { query: '', limit: 200 }), intentSniff.suspectedMeme?.plan || intentSniff.suspectedMeme?.candidate));
-    const suspectedMemeLine = (!providerActive && intentSniff.needsMemeCheck) ? buildSuspectedMemeTurnHint(intentSniff.suspectedMeme, { hasNativeSearchWeb, localAlreadyMatched: localMemeHit }) : '';
+    const suspectedMemeLine = (!providerActive && intentSniff.needsMemeCheck) ? buildSuspectedMemeTurnHint(intentSniff.suspectedMeme, { hasNativeSearchWeb, hasLocalHit: localMemeHit }) : '';
     const stickerLine = stickerCfg.enabled === false
       ? ''
       : (!stickerGate.allowed

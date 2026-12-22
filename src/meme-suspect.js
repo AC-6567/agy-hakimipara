@@ -303,6 +303,20 @@ function classifySinglePhraseAsSuspectedMeme(rawMsgText, {
   return null;
 }
 
+const SYSTEM_NOTICE_PREFIX_RE = /^\[(?:拍一拍|新人入群|海龟汤汤主指令|系统通知)\]/i;
+
+function isSystemNoticeMessage(m) {
+  if (!m) return true;
+  const kind = String(m.kind || '').trim().toLowerCase();
+  if (kind === 'poke' || kind === 'system' || kind === 'notice') return true;
+  if (String(m.sender || '').trim() === '系统') return true;
+  const plain = String(m.plain || '').trim();
+  const text = String(m.text || '').trim();
+  if (!plain && !text) return true;
+  return (Boolean(plain) && SYSTEM_NOTICE_PREFIX_RE.test(plain))
+    || (Boolean(text) && SYSTEM_NOTICE_PREFIX_RE.test(text));
+}
+
 /**
  * `<0.15ms` 零模型开销的会话级「疑似梗」嗅探器：
  * 同时支持首轮抛梗识别（「康神开播了」「kskbl」）与次轮追问纠偏回溯（「不是梗吗」自动回溯上一条用户原话）。
@@ -317,13 +331,13 @@ export function detectSuspectedMeme({
   selfNames = [],
 } = {}) {
   const humanUnread = (Array.isArray(unreadMessages) ? unreadMessages : [])
-    .filter((m) => m && !m.isSelf && String(m.plain || m.text || '').trim());
+    .filter((m) => m && !m.isSelf && !isSystemNoticeMessage(m));
   if (humanUnread.length === 0) {
     return { suspected: false, category: '', candidate: '', abbrevHint: '', entityHint: '', plan: null };
   }
 
   const humanRecent = (Array.isArray(recentMessages) ? recentMessages : [])
-    .filter((m) => m && !m.isSelf && String(m.plain || m.text || '').trim())
+    .filter((m) => m && !m.isSelf && !isSystemNoticeMessage(m))
     .slice(-8);
 
   // 统计窗口内短句复读频次（去重同一 seq 避免 unread 与 recentMessages 重叠双计）
@@ -345,7 +359,8 @@ export function detectSuspectedMeme({
     }
   }
 
-  const isDirectedOrPrivate = Boolean(
+  const isNonTextNoticeWake = /^(?:poke|group_increase|group_decrease|notice)(?:$|:|_)/i.test(String(wakeReason || '').trim());
+  const isDirectedOrPrivate = !isNonTextNoticeWake && Boolean(
     isPrivate
     || isOwner
     || directedWake
@@ -431,13 +446,14 @@ export function hasConfirmedLocalSlangMatch(slangList, planOrCandidate) {
  */
 export function buildSuspectedMemeTurnHint(memeSniff, {
   hasLocalHit = false,
+  localAlreadyMatched = false,
   hasNativeSearchWeb = true,
 } = {}) {
   if (!memeSniff?.suspected || !memeSniff.candidate) return '';
   const cand = String(memeSniff.candidate).replace(/["`\r\n]/g, '').trim();
   if (!cand) return '';
 
-  if (hasLocalHit) {
+  if (Boolean(hasLocalHit || localAlreadyMatched)) {
     return `【接梗提示】对方刚发的「${cand}」已命中本地黑话词典，请直接顺着梗意或下句自然接话互动，不要先一本正经按字面解释。\n\n`;
   }
 
