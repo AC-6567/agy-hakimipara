@@ -763,12 +763,12 @@ server.tool(
   'qq_qzone',
   'QQ 空间（Qzone）说说发布、动态读取与互动单聚合工具（仅当控制台开启 QQ 空间物理热插拔总开关且动作权限矩阵放行 postQzone 时可用；严禁在公开说说中写入任何私聊隐私内容）。',
   {
-    action: z.enum(['status', 'list_feeds', 'publish', 'like', 'comment', 'delete']).describe('动作：status=查看空间状态与今日配额，list_feeds=读取空间说说列表，publish=发布图文说说，like=点赞说说，comment=评论说说，delete=删除说说'),
+    action: z.enum(['status', 'list_feeds', 'list_friend_feeds', 'publish', 'like', 'comment', 'delete']).describe('动作：status=查看空间状态与今日配额，list_feeds=读取指定QQ空间说说，list_friend_feeds=刷好友动态广场最新说说，publish=发布图文说说，like=点赞说说，comment=评论说说，delete=删除说说'),
     content: z.string().max(800).optional().describe('publish 说说正文（<=800字）或 comment 评论内容（<=240字）'),
     imagePaths: z.array(z.string().min(1).max(500)).max(9).optional().describe('可选：publish 配图本地路径列表（最多 9 张，仅限 AGY 生图工作室/会话媒体缓存白名单目录）'),
     tid: z.string().max(80).optional().describe('like / comment / delete 目标说说的 tid'),
     targetUin: z.string().max(20).optional().describe('可选：目标空间主人 QQ 号（留空默认为机器人自身空间）'),
-    count: z.number().int().min(1).max(20).optional().describe('list_feeds 读取条数（1~20，默认 10）'),
+    count: z.number().int().min(1).max(20).optional().describe('list_feeds / list_friend_feeds 读取条数（1~20，默认 10）'),
     token: z.string().optional().describe('可选：当前唤醒会话令牌'),
   },
   async ({ action, content, imagePaths, tid, targetUin, count, token = '' }) => {

@@ -1462,6 +1462,20 @@
             <div class="meta">存在「本人」主设参考图时可自动配图上传至空间相册。</div>
           </div>
         </label>
+        <label class="bili-switch-item">
+          <input type="checkbox" id="qzAutoBrowseEnabled">
+          <div>
+            <strong>拟人化低频自主刷好友动态与点赞/评论互动</strong>
+            <div class="meta">默认关闭（0 请求 0 Token）；开启后在活跃时段随机巡逻好友说说并按人设自然点赞或简短评论。</div>
+          </div>
+        </label>
+        <label class="bili-switch-item">
+          <input type="checkbox" id="qzRecordSightings" checked>
+          <div>
+            <strong>将刷空间公开见闻写入共享日常记忆</strong>
+            <div class="meta">经过出站脱敏守卫过滤后记入公开层记忆，聊天时可自然提起好友近期动态。</div>
+          </div>
+        </label>
       </div>
 
       <div class="row" style="margin-top:10px;gap:10px;flex-wrap:wrap">
@@ -1491,6 +1505,49 @@
         </div>
       </div>
 
+      <div class="row" style="margin-top:10px;gap:10px;flex-wrap:wrap">
+        <div style="flex:0 0 175px">
+          <label for="qzFriendFilterMode">好友互动过滤</label>
+          <select id="qzFriendFilterMode">
+            <option value="all">全部好友动态 (all)</option>
+            <option value="whitelist">仅白名单好友 (whitelist)</option>
+            <option value="blacklist">跳过黑名单好友 (blacklist)</option>
+          </select>
+        </div>
+        <div style="flex:0 0 170px">
+          <label for="qzInteractStrategy">自主互动策略</label>
+          <select id="qzInteractStrategy">
+            <option value="like_and_comment">点赞 + 概率评论</option>
+            <option value="like_only">仅点赞不评论</option>
+          </select>
+        </div>
+        <div style="flex:0 0 105px">
+          <label for="qzCommentProbability">评论概率(0-1)</label>
+          <input type="number" id="qzCommentProbability" min="0" max="1" step="0.05" value="0.35">
+        </div>
+        <div style="flex:0 0 130px">
+          <label for="qzBrowseActiveHours">活跃时段</label>
+          <input type="text" id="qzBrowseActiveHours" value="09:00-23:00" placeholder="09:00-23:00">
+        </div>
+        <div style="flex:0 0 105px">
+          <label for="qzBrowseMinIntervalMin">巡逻最短(分)</label>
+          <input type="number" id="qzBrowseMinIntervalMin" min="5" max="720" value="30">
+        </div>
+        <div style="flex:0 0 105px">
+          <label for="qzBrowseMaxIntervalMin">巡逻最长(分)</label>
+          <input type="number" id="qzBrowseMaxIntervalMin" min="5" max="1440" value="90">
+        </div>
+        <div style="flex:0 0 95px">
+          <label for="qzBrowseBatchSize">单次查看数</label>
+          <input type="number" id="qzBrowseBatchSize" min="1" max="15" value="5">
+        </div>
+      </div>
+
+      <div class="row" style="margin-top:8px;gap:10px;flex-wrap:wrap">
+        <input class="u-flex-1-min220" type="text" id="qzFriendWhitelist" placeholder="可选：白名单好友 QQ 号（逗号或空格分隔，仅白名单模式或动态流降级轮询使用）">
+        <input class="u-flex-1-min220" type="text" id="qzFriendBlacklist" placeholder="可选：黑名单好友 QQ 号（逗号或空格分隔，黑名单模式下自动跳过）">
+      </div>
+
       <div class="row" style="margin-top:8px;gap:10px;flex-wrap:wrap">
         <input class="u-flex-1-min220" type="password" id="qzManualCookie" autocomplete="new-password" data-1p-ignore="true" data-lpignore="true" placeholder="可选：手动 Cookie（含 uin=o...; p_skey=...）作为主凭据或 OneBot 兜底">
         <input class="u-flex-1-min220" type="text" id="qzWebhookUrl" placeholder="可选：Webhook 模式网关 URL（http/https）">
@@ -1500,6 +1557,8 @@
         <button type="button" class="small" id="qzSaveConfigBtn" hidden>保存空间配置（热插拔生效）</button>
         <button type="button" class="small" id="qzTestCookieBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="m10.9 12.1 9.1-9.1M17 6l2.5 2.5M14.5 8.5 17 11"/></svg>检测空间 Cookie / g_tk</button>
         <button type="button" class="small" id="qzListFeedsBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6a3 3 0 0 1 3 3v12a2.5 2.5 0 0 0-2.5-2.5H3Z"/><path d="M21 5h-6a3 3 0 0 0-3 3v12a2.5 2.5 0 0 1 2.5-2.5H21Z"/></svg>读取近期说说</button>
+        <button type="button" class="small" id="qzListFriendFeedsBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3"/><circle cx="17" cy="9" r="2.5"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/><path d="M14.5 19a4.5 4.5 0 0 1 6.5-3.8"/></svg>刷好友动态广场</button>
+        <button type="button" class="small" id="qzAutoBrowseNowBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.5s-7-4.4-7-10.2A4.3 4.3 0 0 1 12 7a4.3 4.3 0 0 1 7 3.3c0 5.8-7 10.2-7 10.2Z"/></svg>试刷一次空间互动</button>
         <button type="button" class="small" id="qzClearPauseBtn" hidden><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="11" width="15" height="10" rx="2.2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/></svg>解除风控熔断</button>
         <span class="meta" id="qzStatusMsg" role="status">自动保存 · 热插拔生效</span>
       </div>

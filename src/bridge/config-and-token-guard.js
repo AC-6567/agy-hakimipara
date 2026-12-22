@@ -21,6 +21,7 @@ import { normalizeBiliConfig } from '../bili-client.js';
 import { normalizeCompanionConfig } from '../companion-state.js';
 import { normalizeGroupStyleConfig } from '../group-style.js';
 import { DEFAULT_DOUYIN_CONFIG, normalizeDouyinConfig } from '../douyin-watch.js';
+import { DEFAULT_QZONE_CONFIG, normalizeQzoneConfig } from '../qzone-client.js';
 import { normalizeSharedMemoryConfig } from '../shared-memory.js';
 import { normalizeGenericChannelConfig } from '../generic-adapter.js';
 import { normalizeFfmpegPathInput } from '../voice-core.js';
@@ -890,6 +891,7 @@ export function createConfigAndTokenGuard({
     cfg.groupStyle = normalizeGroupStyleConfig(file.groupStyle);
     cfg.updater = normalizeUpdaterConfig(file.updater);
     cfg.desktopPet = normalizeDesktopPetConfig(file.desktopPet);
+    cfg.qzone = normalizeQzoneConfig(file.qzone ?? DEFAULT_QZONE_CONFIG);
 
     return cfg;
 }

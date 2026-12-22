@@ -237,7 +237,13 @@ export function createVoiceAndMusicRuntime({
         throw new Error('微信通道暂不支持发送 QQ 语音条（record）');
       }
       const { kind, id } = partsVoice;
-      const recordSegment = { type: 'record', data: { file: sendPath } };
+      const audioBuf = await fs.promises.readFile(sendPath);
+      if (!audioBuf.length) throw new Error('音频文件为空，无法发送');
+      const maxPayloadBytes = Math.max(Number(vc.maxBytes) || 0, 16 * 1024 * 1024);
+      if (audioBuf.length > maxPayloadBytes) {
+        throw new Error(`音量处理后的音频超过上限（${Math.round(audioBuf.length / 1024)}KB > ${Math.round(maxPayloadBytes / 1024)}KB）`);
+      }
+      const recordSegment = { type: 'record', data: { file: 'base64://' + audioBuf.toString('base64') } };
       let resolveSend;
       let rejectSend;
       const sendPromise = new Promise((resolve, reject) => { resolveSend = resolve; rejectSend = reject; });

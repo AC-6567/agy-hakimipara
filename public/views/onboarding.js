@@ -1172,7 +1172,7 @@ document.getElementById('obRefreshModels').addEventListener('click', async funct
     if (!obBaseInput.value.trim() || !obBaseInput.checkValidity()) throw new Error('请填写有效的 Base URL');
     showObModelsMessage('正在获取模型列表…');
     const externalApi = collectExternalApiFormPayload({ modelsOnly: true });
-    const result = await api('/api/agy/external-test', 'POST', { provider: 'openai-compat', externalApi, modelsOnly: true });
+    const result = await api('/api/agy/external-models', 'POST', { provider: 'openai-compat', externalApi, modelsOnly: true });
     if (rev !== obModelsRevision) return;
     if (!result?.ok || !result.models?.length) throw new Error('未获取到模型列表，请检查端点及密钥，或手动填写模型 ID。');
     rebuildObModelOptions(result.models);

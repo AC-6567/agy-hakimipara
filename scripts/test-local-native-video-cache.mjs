@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   LOCAL_VIDEO_POLICY_DEFAULTS,
   lookupLocalVideoCacheByMessage,
@@ -98,7 +98,10 @@ try {
     Buffer.from('isommp41'),
     Buffer.alloc(2048, 0x00),
   ]);
-  const liveFfmpeg = resolveFfmpeg();
+  const candidateFfmpeg = resolveFfmpeg();
+  const liveFfmpeg = (candidateFfmpeg && spawnSync(candidateFfmpeg, ['-version'], { stdio: 'ignore', windowsHide: true }).status === 0)
+    ? candidateFfmpeg
+    : '';
   if (liveFfmpeg) {
     const genPath = path.join(tmpRoot, 'fixture.mp4');
     execFileSync(liveFfmpeg, [

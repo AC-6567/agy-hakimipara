@@ -449,7 +449,7 @@ test('Web UI 模块化拆分：4 个 public/styles/*.css 与 15 个 public/views
   const rootDir = path.resolve(import.meta.dirname, '..');
   const expectedStyles = ['base.css', 'components.css', 'liquid-glass.css', 'google-dark.css'];
   const expectedViews = [
-    'core.js', 'persona.js', 'models.js', 'sessions.js', 'social-v2.js',
+    'core.js', 'external-reasoning.js', 'persona.js', 'models.js', 'sessions.js', 'social-v2.js',
     'slang-security.js', 'router.js', 'usage.js', 'live.js', 'onboarding.js',
     'memory.js', 'updater-shared.js', 'bilibili.js', 'douyin.js', 'ncm.js', 'liquid-glass.js',
   ];
@@ -2604,7 +2604,7 @@ test('loadConfig(): loads bilibili, updater, sharedMemory, genericChannel, compa
   assert.ok(startIdx > 0 && altEndIdx > startIdx, '应能在 src/bridge.js 中定位到完整 loadConfig() 函数体');
   const loadConfigBody = bridgeSrc.slice(startIdx, altEndIdx);
 
-  for (const key of ['bilibili', 'updater', 'sharedMemory', 'genericChannel', 'companion', 'groupStyle']) {
+  for (const key of ['bilibili', 'qzone', 'updater', 'sharedMemory', 'genericChannel', 'companion', 'groupStyle']) {
     assert.match(loadConfigBody, new RegExp(`\\bfile\\.${key}\\b`), `loadConfig() 遗漏读取 file.${key}`);
   }
 
@@ -2614,7 +2614,7 @@ test('loadConfig(): loads bilibili, updater, sharedMemory, genericChannel, compa
   for (const name of fs.readdirSync(routesDir)) {
     if (!name.endsWith('.js')) continue;
     const content = fs.readFileSync(path.join(routesDir, name), 'utf8');
-    for (const m of content.matchAll(/\bfile\.([A-Za-z0-9_]+)\s*=/g)) {
+    for (const m of content.matchAll(/\b(?:file|fileObj)\.([A-Za-z0-9_]+)\s*=/g)) {
       persistedKeys.add(m[1]);
     }
   }

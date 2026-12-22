@@ -17,7 +17,8 @@ import { truncateText } from '../md-to-plain.js';
 import { extractVideoStoryboardGrid, prepareNativeAudioFile, prepareNativeVideoFile } from '../native-media.js';
 import { SENSITIVE_RE } from '../sensitive.js';
 import { sanitizeCanonicalFactKey } from '../semantic-backend.js';
-import { evaluateReplyGuard, extractAndStripHakimiScoreBlocks, resolveTurnComposerOwnerContext } from '../v2-hybrid-speedup.js';
+import { normalizeGeneratedTaskSessionKey, verifyGeneratedImageResend } from '../generated-preview.js';
+import { evaluateReplyGuard, extractAndStripHakimiScoreBlocks, resolveTurnComposerOwnerContext, sniffWakePromptIntents } from '../v2-hybrid-speedup.js';
 import {
   buildSlangContext,
   createSlangEntry,
@@ -241,6 +242,49 @@ export function createSocialV2MediaRoutes(ctx) {
         }
         return true;
       }
+      let resendAuth = null;
+      {
+        const nowMs = Number(body?._nowMs) > 0 ? Number(body._nowMs) : Date.now();
+        const bareKey = normalizeGeneratedTaskSessionKey(canonicalKey);
+        const rawLease = ctx.activeTurnReadOnlyLeases?.get?.(canonicalKey) || ctx.activeTurnReadOnlyLeases?.get?.(bareKey) || null;
+        const validLease = rawLease && rawLease.expiresAt > nowMs ? rawLease : null;
+        const stConv = ctx.socialV2?.conversations?.get?.(canonicalKey) || ctx.socialV2?.conversations?.get?.(bareKey) || null;
+        let isDeliveryOnly = Boolean(
+          body?.resendOnly === true
+          || validLease?.deliveryOnly
+          || (validLease?.enforceActionGate && Array.isArray(validLease.allowedCategories)
+            && validLease.allowedCategories.includes('imageSend') && !validLease.allowedCategories.includes('imageGen')),
+        );
+        let requesterUserIds = Array.isArray(validLease?.imageDeliveryUserIds) ? [...validLease.imageDeliveryUserIds] : [];
+        if (!validLease && !isDeliveryOnly && kind === 'group' && Array.isArray(stConv?.unread) && stConv.unread.length > 0) {
+          const unreadSniff = sniffWakePromptIntents({ unreadMessages: stConv.unread });
+          if (unreadSniff.needsImageDelivery && !unreadSniff.needsImageGen) {
+            isDeliveryOnly = true;
+            requesterUserIds = unreadSniff.imageDeliveryUserIds || [];
+          }
+        } else if (isDeliveryOnly && requesterUserIds.length === 0 && Array.isArray(stConv?.unread) && stConv.unread.length > 0) {
+          requesterUserIds = sniffWakePromptIntents({ unreadMessages: stConv.unread }).imageDeliveryUserIds || [];
+        }
+        if (isDeliveryOnly) {
+          const ownerQq = String(ctx.cfg?.socialV2?.ownerQQ || '').trim();
+          const adminQqs = Array.isArray(ctx.cfg?.socialV2?.adminQQs) ? ctx.cfg.socialV2.adminQQs.map((x) => String(x).trim()) : [];
+          const isOwnerCaller = Boolean(
+            (typeof ctx.isOwnerSession === 'function' && ctx.isOwnerSession(canonicalKey))
+            || requesterUserIds.some((uid) => (ownerQq && uid === ownerQq) || adminQqs.includes(uid) || (typeof ctx.isOwnerUser === 'function' && ctx.isOwnerUser(uid, platform))),
+          );
+          const preCheck = verifyGeneratedImageResend({
+            key: canonicalKey,
+            requesterUserIds,
+            isOwner: isOwnerCaller,
+            now: nowMs,
+          });
+          if (!preCheck.allowed) {
+            sendJson({ ok: false, error: preCheck.error, code: preCheck.code }, preCheck.status || 403);
+            return true;
+          }
+          resendAuth = { enabled: true, requesterUserIds, isOwner: isOwnerCaller, now: nowMs };
+        }
+      }
       const igGuardRes = reserveImagegenGuardOrReject(ctx, canonicalKey, body, sendJson);
       if (!igGuardRes.allowed) return true;
       const hasGenAt = body.atUserId !== undefined && body.atUserId !== null && String(body.atUserId).trim() !== '';
@@ -254,7 +298,8 @@ export function createSocialV2MediaRoutes(ctx) {
       try {
         const result = await ctx.sendGeneratedImageV2(canonicalKey, imagePath, {
           replyToMessageId: body.replyToMessageId,
-          atUserId: body.atUserId
+          atUserId: body.atUserId,
+          ...(resendAuth ? { resendAuth } : {}),
         });
         ctx.log(`[generated-image] 已发送生成图片 ${key}: ${path.basename(imagePath)}`);
         ctx.appendActivity(`${key} [reserved2] 发送 AI 生成图片`);
@@ -265,6 +310,10 @@ export function createSocialV2MediaRoutes(ctx) {
         }
         if (genReserve.committed && shouldRollbackImageQuota(error, { qqSendStarted })) {
           ctx.botPermissions.releaseImageQuota?.({ groupId: String(id), sessionKey: canonicalKey, reservation: genReserve.reservation });
+        }
+        if (error?.status === 403) {
+          sendJson({ ok: false, error: error.message, ...(error.code ? { code: error.code } : {}) }, 403);
+          return true;
         }
         if (error instanceof ImageRateLimitError) {
           sendJson({ ok: false, error: error.message, retryAfterSeconds: error.retryAfterSeconds }, 429);

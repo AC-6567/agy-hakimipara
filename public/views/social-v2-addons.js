@@ -1275,7 +1275,7 @@ function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
   const sumEl = document.getElementById('qzLedgerSummary');
   if (sumEl) {
     const pausePart = ledger.pausedReason ? ` · ⚠️ 熔断：${ledger.pausedReason}` : '';
-    sumEl.textContent = `今日账本 (${ledger.dateStr || '-'})：说说 ${ledger.posts ?? 0}/${cfg.dailyPostLimit ?? 3} · 互动 ${ledger.interactions ?? 0}/${cfg.dailyInteractLimit ?? 20} · 日程定时已发：${ledger.autoPostedToday ? '是' : '否'}${pausePart}`;
+    sumEl.textContent = `今日账本 (${ledger.dateStr || '-'})：说说 ${ledger.posts ?? 0}/${cfg.dailyPostLimit ?? 3} · 互动 ${ledger.interactions ?? 0}/${cfg.dailyInteractLimit ?? 20} · 已刷动态 ${ledger.browsedCount ?? 0}（去重池 ${ledger.seenCount ?? 0}）· 日程定时已发：${ledger.autoPostedToday ? '是' : '否'}${pausePart}`;
   }
   if (fillForm) {
     if (typeof window !== 'undefined') window.__qzHydratingForm = true;
@@ -1291,11 +1291,22 @@ function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
       setChk('qzEnabled', cfg.enabled === true);
       setChk('qzAllowAutoSchedulePost', cfg.allowAutoSchedulePost === true);
       setChk('qzLinkStudioSelfie', cfg.linkStudioSelfie !== false);
+      setChk('qzAutoBrowseEnabled', cfg.autoBrowseEnabled === true);
+      setChk('qzRecordSightings', cfg.recordSightingsToSharedMemory !== false);
       setVal('qzCookieMode', cfg.cookieMode || 'onebot');
       setVal('qzDailyPostLimit', cfg.dailyPostLimit ?? 3);
       setVal('qzMinPostIntervalMin', cfg.minPostIntervalMin ?? 30);
       setVal('qzDailyInteractLimit', cfg.dailyInteractLimit ?? 20);
       setVal('qzAutoPostHour', cfg.autoPostHour ?? 20);
+      setVal('qzFriendFilterMode', cfg.friendFilterMode || 'all');
+      setVal('qzInteractStrategy', cfg.interactStrategy || 'like_and_comment');
+      setVal('qzCommentProbability', cfg.commentProbability ?? 0.35);
+      setVal('qzBrowseActiveHours', cfg.browseActiveHours || '09:00-23:00');
+      setVal('qzBrowseMinIntervalMin', cfg.browseMinIntervalMin ?? 30);
+      setVal('qzBrowseMaxIntervalMin', cfg.browseMaxIntervalMin ?? 90);
+      setVal('qzBrowseBatchSize', cfg.browseBatchSize ?? 5);
+      setVal('qzFriendWhitelist', Array.isArray(cfg.friendWhitelist) ? cfg.friendWhitelist.join(', ') : (cfg.friendWhitelist || ''));
+      setVal('qzFriendBlacklist', Array.isArray(cfg.friendBlacklist) ? cfg.friendBlacklist.join(', ') : (cfg.friendBlacklist || ''));
       setVal('qzManualCookie', cfg.manualCookie || '');
       setVal('qzWebhookUrl', cfg.webhookUrl || '');
       __qzFormHydrated = true;
@@ -1327,11 +1338,22 @@ async function saveQzoneConfigFromUi({ silentToast = false } = {}) {
       enabled: Boolean(document.getElementById('qzEnabled')?.checked),
       allowAutoSchedulePost: Boolean(document.getElementById('qzAllowAutoSchedulePost')?.checked),
       linkStudioSelfie: Boolean(document.getElementById('qzLinkStudioSelfie')?.checked),
+      autoBrowseEnabled: Boolean(document.getElementById('qzAutoBrowseEnabled')?.checked),
+      recordSightingsToSharedMemory: Boolean(document.getElementById('qzRecordSightings')?.checked),
       cookieMode: document.getElementById('qzCookieMode')?.value || 'onebot',
       dailyPostLimit: Number(document.getElementById('qzDailyPostLimit')?.value ?? 3),
       minPostIntervalMin: Number(document.getElementById('qzMinPostIntervalMin')?.value ?? 30),
       dailyInteractLimit: Number(document.getElementById('qzDailyInteractLimit')?.value ?? 20),
       autoPostHour: Number(document.getElementById('qzAutoPostHour')?.value ?? 20),
+      friendFilterMode: document.getElementById('qzFriendFilterMode')?.value || 'all',
+      interactStrategy: document.getElementById('qzInteractStrategy')?.value || 'like_and_comment',
+      commentProbability: Number(document.getElementById('qzCommentProbability')?.value ?? 0.35),
+      browseActiveHours: document.getElementById('qzBrowseActiveHours')?.value?.trim() || '09:00-23:00',
+      browseMinIntervalMin: Number(document.getElementById('qzBrowseMinIntervalMin')?.value ?? 30),
+      browseMaxIntervalMin: Number(document.getElementById('qzBrowseMaxIntervalMin')?.value ?? 90),
+      browseBatchSize: Number(document.getElementById('qzBrowseBatchSize')?.value ?? 5),
+      friendWhitelist: document.getElementById('qzFriendWhitelist')?.value?.trim() || '',
+      friendBlacklist: document.getElementById('qzFriendBlacklist')?.value?.trim() || '',
       webhookUrl: document.getElementById('qzWebhookUrl')?.value?.trim() || '',
     };
     if (!silentToast || __qzCookieDirty || manualVal === '******') {
@@ -1361,7 +1383,7 @@ document.getElementById('qzSaveConfigBtn')?.addEventListener('click', function (
   if (__qzAutoSaveTimer) { clearTimeout(__qzAutoSaveTimer); __qzAutoSaveTimer = null; }
   void saveQzoneConfigFromUi({ silentToast: false });
 });
-for (const id of ['qzEnabled', 'qzAllowAutoSchedulePost', 'qzLinkStudioSelfie', 'qzCookieMode', 'qzDailyPostLimit', 'qzMinPostIntervalMin', 'qzDailyInteractLimit', 'qzAutoPostHour', 'qzManualCookie', 'qzWebhookUrl']) {
+for (const id of ['qzEnabled', 'qzAllowAutoSchedulePost', 'qzLinkStudioSelfie', 'qzAutoBrowseEnabled', 'qzRecordSightings', 'qzCookieMode', 'qzDailyPostLimit', 'qzMinPostIntervalMin', 'qzDailyInteractLimit', 'qzAutoPostHour', 'qzFriendFilterMode', 'qzInteractStrategy', 'qzCommentProbability', 'qzBrowseActiveHours', 'qzBrowseMinIntervalMin', 'qzBrowseMaxIntervalMin', 'qzBrowseBatchSize', 'qzFriendWhitelist', 'qzFriendBlacklist', 'qzManualCookie', 'qzWebhookUrl']) {
   document.getElementById(id)?.addEventListener('change', (ev) => {
     if (ev) ev.__v2AutoSaveHandled = true;
     if (typeof window !== 'undefined' && (window.__qzHydratingForm || window.__v2HydratingForm)) return;
@@ -1385,6 +1407,36 @@ document.getElementById('qzTestCookieBtn')?.addEventListener('click', async func
     await loadQzoneStatus({ fillForm: false });
   } catch (err) {
     if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('qzListFriendFeedsBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  const msgEl = document.getElementById('qzStatusMsg');
+  try {
+    const r = await api('/api/qzone/action', 'POST', { action: 'list_friend_feeds', count: 5, applyFilter: true });
+    if (!r?.ok) throw new Error(r?.error || '读取好友动态失败');
+    const first = Array.isArray(r.feeds) && r.feeds[0] ? `最新：${r.feeds[0].nickname || r.feeds[0].uin}「${String(r.feeds[0].content || '').slice(0, 28)}」` : '暂无好友动态';
+    if (msgEl) { msgEl.textContent = `已读取 ${r.feeds?.length ?? 0} 条好友动态（${first}）`; msgEl.className = 'meta ok'; }
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = String(err?.message ?? err); msgEl.className = 'meta err'; }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('qzAutoBrowseNowBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  const msgEl = document.getElementById('qzStatusMsg');
+  try {
+    const r = await api('/api/qzone/action', 'POST', { action: 'auto_browse_now' });
+    if (!r?.ok) throw new Error(r?.error || '试刷好友动态失败');
+    if (msgEl) { msgEl.textContent = `已巡逻 ${r.inspected ?? 0} 条动态（点赞 ${r.liked ?? 0}，评论 ${r.commented ?? 0}）`; msgEl.className = 'meta ok'; }
+    await loadQzoneStatus({ fillForm: false });
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = String(err?.message ?? err); msgEl.className = 'meta err'; }
   } finally {
     this.disabled = false;
   }

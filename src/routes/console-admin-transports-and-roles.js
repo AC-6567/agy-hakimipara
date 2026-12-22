@@ -1132,7 +1132,7 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
       return true;
     }
 
-    if (req.method === 'POST' && url.pathname === '/api/agy/external-test') {
+    if (req.method === 'POST' && (url.pathname === '/api/agy/external-test' || url.pathname === '/api/agy/external-models')) {
       if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
         sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
         return true;
@@ -1148,7 +1148,7 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
       const provider = rawProv === 'gemini-api' ? 'gemini-api' : 'openai-compat';
       const fetchFn = ctx.proxyAwareFetch || ctx.fetchImpl || fetch;
       // 只读模型目录，不依赖旧模型可用，也不发起计费的对话请求。
-      if (body?.modelsOnly === true && provider === 'openai-compat') {
+      if (url.pathname === '/api/agy/external-models' || (body?.modelsOnly === true && provider === 'openai-compat')) {
         const result = await probeExternalChatModels(mergedExt, provider, { fetchImpl: fetchFn, timeoutMs: 6000 });
         sendJson({ ok: result.probed, models: result.probed ? result.models : [] }, 200);
         return true;

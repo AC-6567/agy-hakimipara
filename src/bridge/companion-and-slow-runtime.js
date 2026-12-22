@@ -13,7 +13,7 @@ import { createGroupStyleManager, normalizeGroupStyleConfig } from '../group-sty
 import { createDouyinCdpController } from '../douyin-cdp.js';
 import { DEFAULT_DOUYIN_CONFIG, createDouyinWatchManager, getBeijingDateParts, normalizeDouyinConfig } from '../douyin-watch.js';
 import {
-  DEFAULT_QZONE_CONFIG, createQzoneClient, filterPublicSafeMemoriesForQzone, normalizeQzoneConfig,
+  DEFAULT_QZONE_CONFIG, createQzoneClient, filterPublicSafeMemoriesForQzone, isQzoneFriendAllowed, isWithinQzoneActiveHours, normalizeQzoneConfig,
 } from '../qzone-client.js';
 import { checkPluginUpdate, getInstalledPluginDir, normalizeUpdaterConfig, resolveUpdaterTarget } from '../self-updater.js';
 import { discoverClientLanguageServer, callClientLsRpc } from '../client-ls-runner.js';
@@ -769,16 +769,155 @@ export function createCompanionAndSlowRuntime({
     return qzoneClient.publishEmotion({ content, imagePaths, isAutonomous: true, markAutoDate: true });
   }
 
+  async function runAutonomousQzoneBrowse({ force = false, nowMs = Date.now(), rng = Math.random } = {}) {
+    const qCfg = normalizeQzoneConfig(getCfg().qzone);
+    if (!qCfg.enabled) return { ok: false, skipped: true, error: 'QQ 空间物理总开关处于关闭状态' };
+    if (!force && (!qCfg.autoBrowseEnabled || getSocialV2().paused)) {
+      return { ok: false, skipped: true, error: '未开启自主刷空间互动或全局暂停中' };
+    }
+    const ledger = qzoneClient.getLedgerSummary(nowMs);
+    if (ledger.pausedReason) {
+      return { ok: false, skipped: true, paused: true, error: `QQ 空间外发已熔断暂停：${ledger.pausedReason}` };
+    }
+    if (!force && !isWithinQzoneActiveHours(qCfg.browseActiveHours, nowMs)) {
+      return { ok: false, skipped: true, error: `当前不在自主刷空间活跃时段 (${qCfg.browseActiveHours})` };
+    }
+    if (ledger.interactions >= qCfg.dailyInteractLimit) {
+      return { ok: false, skipped: true, error: `今日空间互动已达配额上限 (${ledger.interactions}/${qCfg.dailyInteractLimit})` };
+    }
+
+    const feedRes = await qzoneClient.listFriendFeeds({ count: qCfg.browseBatchSize, applyFilter: true }, nowMs);
+    if (!feedRes?.ok) return feedRes || { ok: false, error: '读取好友动态流失败' };
+
+    const candidates = (Array.isArray(feedRes.feeds) ? feedRes.feeds : []).filter(
+      (f) => f && f.tid && f.uin && isQzoneFriendAllowed(f.uin, qCfg, feedRes.selfUin) && !qzoneClient.hasSeenFeed(f.tid, f.uin, nowMs),
+    );
+    if (candidates.length === 0) {
+      return { ok: true, inspected: 0, liked: 0, commented: 0, actions: [], ledger: qzoneClient.getLedgerSummary(nowMs) };
+    }
+
+    const roleName = String(readRoleState()?.role || getSelfDisplayName() || '哈基米').trim() || '哈基米';
+    const roleCard = String(currentRoleHintV2() || '').slice(0, 700);
+    const semanticAux = getSemanticAux();
+    const sc = getCfg().semanticAux || {};
+    const auxReady = Boolean(semanticAux && !(sc.backend === 'openai-compatible' && !String(sc.openaiBaseUrl || '').trim()));
+
+    let inspected = 0;
+    let liked = 0;
+    let commented = 0;
+    const actions = [];
+
+    for (const feed of candidates) {
+      const curLedger = qzoneClient.getLedgerSummary(nowMs);
+      if (curLedger.pausedReason || curLedger.interactions >= qCfg.dailyInteractLimit) break;
+      qzoneClient.markFeedSeen(feed.tid, feed.uin, nowMs);
+      inspected += 1;
+
+      const allowCommentRoll = qCfg.interactStrategy === 'like_and_comment'
+        && (curLedger.interactions + 2 <= qCfg.dailyInteractLimit)
+        && rng() < qCfg.commentProbability;
+
+      let decision = force && !auxReady ? 'like' : 'skip';
+      let commentText = '';
+      let sightingText = '';
+
+      if (auxReady) {
+        const sys = [
+          `你是「${roleName}」，正在悠闲刷 QQ 空间好友动态（仅输出严格 JSON，绝不调用工具）。`,
+          roleCard ? `人设参考：\n${roleCard}` : '',
+          allowCommentRoll
+            ? '请判断对这条好友动态的反应：返回 JSON {"decision":"skip"|"like"|"comment","comment":"若comment则写1句4~45字自然口语评论，严禁含任何隐私/QQ号/系统词","sighting":"可选1句25字内脱敏见闻摘要"}'
+            : '当前为仅点赞/低打扰模式：返回 JSON {"decision":"skip"|"like","sighting":"可选1句25字内脱敏见闻摘要"}',
+        ].filter(Boolean).join('\n');
+        const usr = `好友「${feed.nickname || '好友'}」发布说说：${feed.content || '[纯图片动态]'}（配图 ${feed.imageCount || 0} 张）`;
+        const judged = await semanticAux.chatJson({ systemPrompt: sys, userPrompt: usr, timeoutMs: 20_000 }).catch(() => null);
+        const rawDec = String(judged?.decision || '').trim().toLowerCase();
+        if (rawDec === 'comment' && allowCommentRoll) {
+          decision = 'comment';
+          commentText = String(judged?.comment || '').trim().slice(0, 120);
+        } else if (rawDec === 'like' || rawDec === 'comment') {
+          decision = 'like';
+        }
+        sightingText = String(judged?.sighting || '').trim().slice(0, 80);
+      }
+
+      if (decision === 'like' || decision === 'comment') {
+        const likeOut = await qzoneClient.likeFeed({ tid: feed.tid, targetUin: feed.uin }, nowMs);
+        if (likeOut?.ok) {
+          liked += 1;
+          actions.push({ type: 'like', tid: feed.tid, uin: feed.uin, nickname: feed.nickname || '' });
+        } else if (likeOut?.paused) {
+          break;
+        }
+      }
+
+      if (decision === 'comment' && commentText) {
+        const check = qzoneClient.validateOutboundQzoneText(commentText, 140);
+        if (check.ok && qzoneClient.getLedgerSummary(nowMs).interactions < qCfg.dailyInteractLimit) {
+          const cmtOut = await qzoneClient.commentFeed({ tid: feed.tid, targetUin: feed.uin, content: check.text }, nowMs);
+          if (cmtOut?.ok) {
+            commented += 1;
+            actions.push({ type: 'comment', tid: feed.tid, uin: feed.uin, nickname: feed.nickname || '', content: check.text });
+          } else if (cmtOut?.paused) {
+            break;
+          }
+        }
+      }
+
+      if (qCfg.recordSightingsToSharedMemory !== false && typeof sharedMemory?.upsert === 'function') {
+        const rawNote = sightingText || (feed.content ? `刷空间看到${feed.nickname || '好友'}发动态：${feed.content.slice(0, 40)}` : '');
+        const safeArr = filterPublicSafeMemoriesForQzone([{ category: '空间见闻', source: 'qzone_plaza', content: rawNote }], { hasKnownTokenFragment });
+        if (safeArr.length > 0) {
+          try {
+            sharedMemory.upsert({
+              content: safeArr[0].content,
+              visibility: 'public',
+              category: 'daily',
+              source: 'qzone_plaza',
+              pinned: false,
+              canWriteOwner: false,
+            });
+          } catch {}
+        }
+      }
+    }
+
+    return { ok: true, inspected, liked, commented, actions, ledger: qzoneClient.getLedgerSummary(nowMs) };
+  }
+  qzoneClient.runAutonomousBrowse = runAutonomousQzoneBrowse;
+
   let qzoneAutoTimer = null;
+  let qzoneBrowseTimer = null;
+  function scheduleNextQzoneBrowseTick() {
+    if (qzoneBrowseTimer) { clearTimeout(qzoneBrowseTimer); qzoneBrowseTimer = null; }
+    const qCfg = normalizeQzoneConfig(getCfg().qzone);
+    if (!qCfg.enabled || !qCfg.autoBrowseEnabled) return;
+    const minMs = Math.max(5, qCfg.browseMinIntervalMin) * 60_000;
+    const maxMs = Math.max(minMs, qCfg.browseMaxIntervalMin * 60_000);
+    const delayMs = Math.round(minMs + Math.random() * (maxMs - minMs));
+    qzoneBrowseTimer = setTimeout(async () => {
+      qzoneBrowseTimer = null;
+      try { await runAutonomousQzoneBrowse({ force: false }); } catch {}
+      scheduleNextQzoneBrowseTick();
+    }, delayMs);
+    qzoneBrowseTimer.unref?.();
+  }
   function syncQzoneAutoScheduler() {
     if (qzoneAutoTimer) { clearInterval(qzoneAutoTimer); qzoneAutoTimer = null; }
+    if (qzoneBrowseTimer) { clearTimeout(qzoneBrowseTimer); qzoneBrowseTimer = null; }
     const qCfg = normalizeQzoneConfig(getCfg().qzone);
-    if (!qCfg.enabled || !qCfg.allowAutoSchedulePost) return;
-    qzoneAutoTimer = setInterval(() => { void runAutonomousQzonePost({ force: false }).catch(() => {}); }, 15 * 60_000);
-    qzoneAutoTimer.unref?.();
+    if (!qCfg.enabled) return;
+    if (qCfg.allowAutoSchedulePost) {
+      qzoneAutoTimer = setInterval(() => { void runAutonomousQzonePost({ force: false }).catch(() => {}); }, 15 * 60_000);
+      qzoneAutoTimer.unref?.();
+    }
+    if (qCfg.autoBrowseEnabled) {
+      scheduleNextQzoneBrowseTick();
+    }
   }
   function stopQzoneAutoScheduler() {
     if (qzoneAutoTimer) { clearInterval(qzoneAutoTimer); qzoneAutoTimer = null; }
+    if (qzoneBrowseTimer) { clearTimeout(qzoneBrowseTimer); qzoneBrowseTimer = null; }
   }
   syncQzoneAutoScheduler();
 
@@ -799,6 +938,7 @@ export function createCompanionAndSlowRuntime({
     douyinWatch,
     qzoneClient,
     runAutonomousQzonePost,
+    runAutonomousQzoneBrowse,
     syncQzoneAutoScheduler,
     stopQzoneAutoScheduler,
   };

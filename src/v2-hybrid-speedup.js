@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { sniffOptionalChatToolIntents } from './optional-chat-tool-intents.js';
+import { authorizeGeneratedImageTask } from './generated-preview.js';
 import { SENSITIVE_RE } from './sensitive.js';
 import { SANDBOX_PROMPT_MARKER } from '../hooks/client-guard.mjs';
 import { parsePlatformKey, isPrivateSessionKey } from './platform-key.js';
@@ -922,12 +923,16 @@ export function resolveTurnReadOnlyPolicy({
   if (sniff.needsQzone) allowedCategories.push('qzone');
   if (sniff.needsTrpg) allowedCategories.push('trpgDice');
 
+  const deliveryOnly = Boolean(!sniff.needsImageGen && sniff.needsImageDelivery);
+  const imageDeliveryUserIds = Array.isArray(sniff.imageDeliveryUserIds) ? [...sniff.imageDeliveryUserIds] : [];
   if (scopedReadOnlyMcp === true) {
     return {
       mode: 'strict_readonly',
       enforceTextReadOnly: true,
       enforceActionGate: Boolean(isGroup),
       allowedCategories,
+      deliveryOnly,
+      imageDeliveryUserIds,
     };
   }
 
@@ -943,6 +948,8 @@ export function resolveTurnReadOnlyPolicy({
       enforceTextReadOnly: !allowTextForAsyncMedia,
       enforceActionGate: true,
       allowedCategories: autoAllowedCategories,
+      deliveryOnly,
+      imageDeliveryUserIds,
     };
   }
 
@@ -1446,10 +1453,22 @@ export function sniffWakePromptIntents({
   const parts = [String(contextQuery || '')];
   const currentToolParts = [];
   const recentToolParts = [];
+  const imageGenUserIds = [];
+  const imageDeliveryUserIds = [];
   for (const m of (Array.isArray(unreadMessages) ? unreadMessages : []).slice(-12)) {
     if (!m) continue;
     parts.push(String(m.text || m.plain || ''));
-    if (!m.isSelf) currentToolParts.push(String(m.plain || m.text || ''));
+    if (!m.isSelf) {
+      const plainOrText = String(m.plain || m.text || '');
+      currentToolParts.push(plainOrText);
+      const uid = String(m.userId ?? m.senderId ?? '').trim();
+      if (uid && (IMAGE_GEN_INTENT_RE.test(plainOrText) || hasDynamicRoleDrawIntent(plainOrText, selfNames)) && !imageGenUserIds.includes(uid)) {
+        imageGenUserIds.push(uid);
+      }
+      if (uid && IMAGE_DELIVERY_INTENT_RE.test(plainOrText) && !imageDeliveryUserIds.includes(uid)) {
+        imageDeliveryUserIds.push(uid);
+      }
+    }
   }
   for (const m of (Array.isArray(recentMessages) ? recentMessages : []).slice(-4)) {
     if (!m || m.isSelf) continue;
@@ -1457,10 +1476,11 @@ export function sniffWakePromptIntents({
     recentToolParts.push(String(m.plain || m.text || ''));
   }
   const corpus = parts.join('\n');
+  const imageIntentCorpus = currentToolParts.length > 0 ? currentToolParts.join('\n') : corpus;
 
   const needsBili = /^bili/i.test(reason) || BILI_INTENT_RE.test(corpus);
-  const needsImageGen = isBootstrap || IMAGE_GEN_INTENT_RE.test(corpus) || hasDynamicRoleDrawIntent(corpus, selfNames);
-  const needsImageDelivery = isBootstrap || IMAGE_DELIVERY_INTENT_RE.test(corpus);
+  const needsImageGen = isBootstrap || IMAGE_GEN_INTENT_RE.test(imageIntentCorpus) || hasDynamicRoleDrawIntent(imageIntentCorpus, selfNames);
+  const needsImageDelivery = isBootstrap || IMAGE_DELIVERY_INTENT_RE.test(imageIntentCorpus);
   const needsCompose = COMPOSE_MUSIC_INTENT_RE.test(corpus);
   const { needsSongTools, needsReminder, needsOwnerControl } = sniffOptionalChatToolIntents(
     currentToolParts.join('\n') || (recentToolParts.length === 0 ? contextQuery : ''),
@@ -1485,6 +1505,8 @@ export function sniffWakePromptIntents({
       needsBili: true,
       needsImageGen: true,
       needsImageDelivery: true,
+      imageGenUserIds,
+      imageDeliveryUserIds,
       needsMusic,
       needsSongTools,
       needsCompose: true,
@@ -1520,6 +1542,8 @@ export function sniffWakePromptIntents({
     needsBili,
     needsImageGen,
     needsImageDelivery,
+    imageGenUserIds,
+    imageDeliveryUserIds,
     needsMusic,
     needsSongTools,
     needsCompose,
@@ -1540,6 +1564,26 @@ export function sniffWakePromptIntents({
     ),
     compactLazyHint,
   };
+}
+
+export function syncWakeImageTaskLease({
+  key = '',
+  intentSniff = null,
+  imagegenAllowed = true,
+  conversationId = '',
+  triggerUserId = '',
+  now = Date.now(),
+} = {}) {
+  if (!key || !imagegenAllowed || !intentSniff?.needsImageGen) return null;
+  const reqIds = Array.isArray(intentSniff.imageGenUserIds) && intentSniff.imageGenUserIds.length > 0
+    ? intentSniff.imageGenUserIds
+    : (triggerUserId ? [String(triggerUserId).trim()] : []);
+  return authorizeGeneratedImageTask({
+    key,
+    requesterUserIds: reqIds,
+    conversationId,
+    now,
+  });
 }
 
 /**

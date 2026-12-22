@@ -1,5 +1,16 @@
 # Changelog
 
+## v4.5.5 (2026-12-22)
+
+- **合并备用 API 模型下拉选择、多服务商自适应思考配置与 DeepSeek V4 适配（PR #193）**：合入 `@AC-6567` 贡献的模型目录刷新与下拉选择器、DeepSeek / OpenAI / 通义千问 / 智谱 GLM / 百度千帆 / 硅基流动 / OpenRouter / Ollama 自适应思考强度与预算映射，以及 DeepSeek V4（`deepseek-flash` / `deepseek-v4-pro`）`reasoning_content` 与看图联动适配；补充独立只读 `/api/agy/external-models` 目录端点、推理内容独立淘汰预算、跨账号密钥指纹隔离及前端脚本未就绪安全回退。
+- **修复 `qq_get_message_audio` 优先直连腾讯原始 URL 拿到未解码 SILK 导致无法听语音（#192）**：`fetchOneBotAvBuffer` 对音频消息优先调用 OneBot 网关 `get_record({ file, out_format: 'mp3' })` 获取已转码音频（兼容远程 Windows 网关路径提取安全文件名），并对本地/直连返回的原始 `#!SILK_V3` 缓冲做魔数识别与转码回退，同时保留无转码网关下的清晰诊断提示。
+- **修复 `sendVoiceV2` 直接传递宿主机本地路径导致远程/容器化 OneBot 网关发语音失败（#195）**：发送 `record` 语音段时统一将已通过体积校验的音频文件编码为 `base64://...` 载荷投递，与图片/表情包跨机发送保持一致，彻底兼容 NeroNet、NapCat、LLOneBot、Lagrange 等本机与跨机部署。
+- **补齐群聊成图补发与原请求者、当前会话、有效期及任务产物绑定的验收闭环（#165）**：`sniffWakePromptIntents` 在存在当轮未读消息时严格隔离历史回合生图意图残留，同步对齐 `mcp-onebot-safe` `group_readonly` 下 `imageSend` 工具注册策略；纯补发回合（`needsImageDelivery && !needsImageGen`）强制校验当前会话、原画图请求者、10 分钟有效期与已授权任务产物绑定，无匹配任务、跨群、其他成员插话或过期时返回明确 403 提示且不消耗配额。
+- **修复 Bridge 重启后 `loadConfig()` 遗漏读取 `file.qzone` 导致 QQ 空间配置回退为默认关闭（#197）**：在 `src/bridge/config-and-token-guard.js` 启动加载配置时完整恢复 `cfg.qzone`，并扩展全仓路由持久化键静态守卫同步扫描 `fileObj.*`，避免重启后空间开关与定时任务丢失。
+- **QQ 空间支持刷好友动态广场与拟人化低频自主点赞/评论互动（#198）**：`qzone-client.js` 与 `qq_qzone` 工具新增 `list_friend_feeds` 动作（解析好友动态流并支持白名单好友 `emotion_cgi_msglist_v6` 自动降级轮询），新增默认关闭的拟人化自主刷空间巡逻调度（支持 `all` / `whitelist` / `blacklist` 好友过滤、活跃时段、随机巡逻间隔、`like_only` / `like_and_comment` 策略与评论概率、`state/qzone-state.json` 跨日 `seenTids` 去重、风控自动熔断、出站防泄露守卫及公开共享记忆见闻记录）与控制台完整配置面板。
+- **插件市场 `mods-registry` 合入 `hakimi-autostart-launcher` v1.1.0（PR #196）**：合入 `@guyuedai` 贡献的掉线自愈看门狗、跨端掉线通知与 `/巡检自愈` 指令升级（默认关闭自启、看门狗与自动登录）。
+- **修复无 `ffmpeg` CI 环境的本地视频缓存测试探针（CI & Privacy Audit）**：`scripts/test-local-native-video-cache.mjs` 在调用 `resolveFfmpeg()` 后通过 `spawnSync(ff, ['-version'])` 校验可执行性，根除未预装 `ffmpeg` 的 Ubuntu / Windows Runner 抛出 `spawnSync ffmpeg ENOENT` 的问题。
+
 ## v4.5.4 (2026-12-22)
 
 - **本地聊天视频看片能力与 B 站全面对齐（#187）**：`qq_get_message_video` 与合并转发内短视频新增分级时长点播（群友点播 10 分钟内完整直看、超长自动拼接头尾各 5 分钟；主人点播 30 分钟内完整直看、超长自动拼接头尾各 15 分钟，支持从头尾版自动升级为完整版；完整模式原片 ≤28MB 零转码直存）、1 天本地视频文件缓存 + 3 天 `saveNote` / `watchNote` 按内容哈希跨消息去重缓存（命中零拉流免重看省 token），以及群聊明确指向意图门控（群友互发本地视频未指向机器人时严禁主动拉流评片）。

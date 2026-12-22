@@ -279,6 +279,7 @@ const REQUIRED_VERIFY_FILES = [
   ['sidecars', 'pet', 'main.mjs'],
   ['public', 'console.html'],
   ['public', 'views', 'core.js'],
+  ['public', 'views', 'external-reasoning.js'],
   ['public', 'views', 'router.js'],
   ['public', 'views', 'memory.js'],
   ['public', 'views', 'liquid-glass.js'],

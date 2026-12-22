@@ -194,7 +194,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '4.5.4' });
+const server = new McpServer({ name: 'onebot-safe', version: '4.5.5' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -449,7 +449,7 @@ const GROUP_ACTION_TOOL_CATEGORY = new Map([
   ['qq_send_voice', 'voice'],
   ['qq_list_voices', 'voice'],
   ['qq_send_self_image', 'imageGen'],
-  ['qq_send_generated_image', 'imageGen'],
+  ['qq_send_generated_image', 'imageSend'],
   ['qq_send_web_image', 'imageGen'],
   ['qq_codex_generate_image', 'imageGen'],
   ['qq_share_music', 'music'],
@@ -815,7 +815,8 @@ export function resolveMcpToolRegistrationPolicy(name, {
         ? new Set()
         : new Set(rawCats.split(',').map((item) => item.trim()).filter(Boolean));
       const toolCat = GROUP_ACTION_TOOL_CATEGORY.get(name);
-      if (!allowedSet.has(toolCat)) {
+      const isCatAllowed = allowedSet.has(toolCat) || (toolCat === 'imageSend' && allowedSet.has('imageGen'));
+      if (!isCatAllowed) {
         return { allowed: false, reason: `scopedCategory:${toolCat}`, profile: effectiveProfile };
       }
     }

@@ -19,7 +19,7 @@ function getEffectiveEngineMode(status) {
 }
 
 function externalEffortLabel(ext) {
-  return globalThis.HakimiReasoning.resolve(ext).label;
+  return globalThis.HakimiReasoning?.resolve(ext)?.label || '';
 }
 
 function getQuotaFallbackMeta(status) {
@@ -30,7 +30,7 @@ function getQuotaFallbackMeta(status) {
   const backend = String(agy.quotaFallbackBackend || agy.backend || '').trim();
   const reason = String(agy.quotaFallbackReason || '').trim();
   const ext = agy.externalApi || {};
-  const providerLabel = backend === 'gemini-api' ? 'Gemini API' : (globalThis.HakimiReasoning.provider(ext.openaiBaseUrl) || 'OpenAI API');
+  const providerLabel = backend === 'gemini-api' ? 'Gemini API' : (globalThis.HakimiReasoning?.provider(ext.openaiBaseUrl) || 'OpenAI API');
   const effort = backend === 'openai-compat' ? externalEffortLabel(ext) : '';
   const model = backend === 'gemini-api'
     ? String(ext.geminiModel || agy.defaultModel || '').trim()

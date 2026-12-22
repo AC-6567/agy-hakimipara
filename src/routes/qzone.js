@@ -200,6 +200,16 @@ export function createQzoneRoutes(ctx) {
         sendJson(out, out?.ok ? 200 : 400, { safeError: true });
         return true;
       }
+      if (action === 'auto_browse_now') {
+        const browseFn = ctx.runAutonomousQzoneBrowse || qzoneClient.runAutonomousBrowse;
+        if (typeof browseFn !== 'function') {
+          sendJson({ ok: false, error: '自主刷空间互动执行器未就绪' }, 400, { safeError: true });
+          return true;
+        }
+        const out = await browseFn({ force: true });
+        sendJson(out, out?.ok ? 200 : (out?.statusCode || 400), { safeError: true });
+        return true;
+      }
       const out = await qzoneClient.executeAction({
         ...body,
         action,

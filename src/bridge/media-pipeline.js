@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { safeFetchBuffer, looksLikeImageBuffer } from '../safe-fetch.js';
 import { normalizeImageForModel } from '../media-normalize.js';
+import { detectAudioFormat } from '../native-media.js';
 import { resolveFfmpeg, syncLiveFfmpegPathFromDisk } from '../voice-core.js';
 
 /**
@@ -361,7 +362,19 @@ export function createMediaPipeline(ctx) {
       return null;
     };
 
-    const tryFileOrBase64FromObj = async (obj) => {
+    const isAudio = media?.kind === 'audio';
+    const isUndecodedSilk = (buf) => isAudio && Buffer.isBuffer(buf) && detectAudioFormat(buf) === '.silk';
+    let silkFallback = null;
+    const acceptAvCandidate = (res) => {
+      if (!res?.buffer?.length) return null;
+      if (isUndecodedSilk(res.buffer)) {
+        if (!silkFallback) silkFallback = res;
+        return null;
+      }
+      return res;
+    };
+
+    const tryFileOrBase64FromRpcObj = async (obj) => {
       if (!obj || typeof obj !== 'object') return null;
       const b64 = base64FromMaybe(obj.base64) || base64FromMaybe(obj.data);
       if (b64 && b64.length * 3 / 4 <= rawCap) {
@@ -369,47 +382,73 @@ export function createMediaPipeline(ctx) {
       }
       const localDirect = tryReadLocal(obj.file) || tryReadLocal(obj.path);
       if (localDirect) return localDirect;
-      if (obj.url) pushUrl(obj.url);
-      for (const u of urls) {
+      const objUrl = String(obj.url ?? '').trim();
+      if (/^https?:\/\//i.test(objUrl)) {
         try {
-          const fetched = await safeFetchBuffer(u, rawCap, { allowPorts: MEDIA_FETCH_ALLOW_PORTS, requireImage: false });
+          const fetched = await safeFetchBuffer(objUrl, rawCap, { allowPorts: MEDIA_FETCH_ALLOW_PORTS, requireImage: false });
           if (fetched?.buffer?.length) return { buffer: fetched.buffer };
         } catch {}
       }
       return null;
     };
 
-    const directLocal = tryReadLocal(media?.file) || tryReadLocal(media?.url);
-    if (directLocal) return directLocal;
+    const inlineB64 = base64FromMaybe(media?.base64);
+    if (inlineB64 && inlineB64.length * 3 / 4 <= rawCap) {
+      const acceptedInline = acceptAvCandidate({ buffer: Buffer.from(inlineB64, 'base64') });
+      if (acceptedInline) return acceptedInline;
+    }
+
+    const directLocal = tryReadLocal(media?.resolvedFile) || tryReadLocal(media?.file) || tryReadLocal(media?.url);
+    const acceptedLocal = acceptAvCandidate(directLocal);
+    if (acceptedLocal) return acceptedLocal;
+
+    const toSafeRpcRefs = (...vals) => {
+      const out = [];
+      for (const v of vals) {
+        const raw = String(v ?? '').trim();
+        if (!raw) continue;
+        if (isSafeOneBotAvRpcRef(raw) && !out.includes(raw)) out.push(raw);
+        if (!/^(file|https?|base64|data):/i.test(raw)) {
+          const base = path.win32.basename(raw.replace(/\\/g, '/'));
+          if (base && base !== raw && isSafeOneBotAvRpcRef(base) && !out.includes(base)) out.push(base);
+        }
+      }
+      return out;
+    };
+
+    const rawFileId = String(media?.fileId ?? '').trim();
+    const safeFileId = isSafeOneBotAvRpcRef(rawFileId) ? rawFileId : '';
+    const rpcCandidates = toSafeRpcRefs(media?.file, media?.fileId);
+
+    // Issue #192：语音消息优先调用 OneBot get_record(out_format='mp3') 获取网关已转码音频，
+    // 避免优先直连腾讯 multimedia.nt.qq.com.cn 原始下载链接拿到未解码 #!SILK_V3 流提前返回。
+    if (isAudio && bot && rpcCandidates.length) {
+      for (const candidate of rpcCandidates) {
+        try {
+          const rec = await bot.call('get_record', { file: candidate, out_format: 'mp3' }, { timeoutMs: 12000 });
+          const accepted = acceptAvCandidate(await tryFileOrBase64FromRpcObj(rec));
+          if (accepted) return accepted;
+        } catch {}
+      }
+    }
 
     for (const u of urls) {
       try {
         const fetched = await safeFetchBuffer(u, rawCap, { allowPorts: MEDIA_FETCH_ALLOW_PORTS, requireImage: false });
-        if (fetched?.buffer?.length) return { buffer: fetched.buffer };
+        const accepted = acceptAvCandidate(fetched?.buffer?.length ? { buffer: fetched.buffer } : null);
+        if (accepted) return accepted;
       } catch {}
     }
 
-    const rawFile = String(media?.file ?? '').trim();
-    const rawFileId = String(media?.fileId ?? '').trim();
-    const safeFile = isSafeOneBotAvRpcRef(rawFile) ? rawFile : '';
-    const safeFileId = isSafeOneBotAvRpcRef(rawFileId) ? rawFileId : '';
-    const rpcCandidates = [...new Set([safeFile, safeFileId].filter(Boolean))];
     if (bot && rpcCandidates.length) {
-      if (media?.kind === 'audio') {
-        try {
-          const rec = await bot.call('get_record', { file: rpcCandidates[0], out_format: 'mp3' }, { timeoutMs: 12000 });
-          const res = await tryFileOrBase64FromObj(rec);
-          if (res) return res;
-        } catch {}
-      }
       for (const candidate of rpcCandidates) {
         try {
           const gf = await bot.call('get_file', {
             file: candidate,
             ...(safeFileId ? { file_id: safeFileId } : {}),
           }, { timeoutMs: 15000 });
-          const res = await tryFileOrBase64FromObj(gf);
-          if (res) return res;
+          const accepted = acceptAvCandidate(await tryFileOrBase64FromRpcObj(gf));
+          if (accepted) return accepted;
         } catch {}
       }
     }
@@ -420,18 +459,30 @@ export function createMediaPipeline(ctx) {
         const rawMsg = await bot.getMessage(numMid);
         const extracted = extractMediaFromSegments(rawMsg?.message ?? []).filter((m) => m.kind === media?.kind);
         for (const item of extracted) {
-          const loc = tryReadLocal(item.file) || tryReadLocal(item.url);
+          const loc = acceptAvCandidate(tryReadLocal(item.file) || tryReadLocal(item.url));
           if (loc) return loc;
+          if (isAudio) {
+            for (const itemRef of toSafeRpcRefs(item.file, item.fileId)) {
+              if (rpcCandidates.includes(itemRef)) continue;
+              try {
+                const rec = await bot.call('get_record', { file: itemRef, out_format: 'mp3' }, { timeoutMs: 12000 });
+                const accepted = acceptAvCandidate(await tryFileOrBase64FromRpcObj(rec));
+                if (accepted) return accepted;
+              } catch {}
+            }
+          }
           if (item.url && /^https?:\/\//i.test(item.url)) {
             try {
               const fetched = await safeFetchBuffer(item.url, rawCap, { allowPorts: MEDIA_FETCH_ALLOW_PORTS, requireImage: false });
-              if (fetched?.buffer?.length) return { buffer: fetched.buffer };
+              const accepted = acceptAvCandidate(fetched?.buffer?.length ? { buffer: fetched.buffer } : null);
+              if (accepted) return accepted;
             } catch {}
           }
         }
       } catch {}
     }
 
+    if (silkFallback) return silkFallback;
     return { error: 'OneBot 网关未提供可读取的音视频下载链接或本地文件' };
   }
 

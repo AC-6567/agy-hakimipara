@@ -1,4 +1,4 @@
-import { generatedPreview } from '../generated-preview.js';
+import { generatedPreview, verifyGeneratedImageResend } from '../generated-preview.js';
 import { sessionSendConfig } from '../send-limits.js';
 import { checkImageRateLimit } from '../image-send-limits.js';
 import { pathToFileURL } from 'node:url';
@@ -775,6 +775,24 @@ export function createMediaAndVoiceActions(deps) {
     const realPath = fs.realpathSync(resolved);
     if (!isAllowedPath(realPath)) {
       throw new Error('拒绝发送：图片真实路径超出允许目录');
+    }
+    if (options.resendAuth?.enabled) {
+      const resendCheck = verifyGeneratedImageResend({
+        file: realPath,
+        key: normKey,
+        requesterUserIds: options.resendAuth.requesterUserIds || [],
+        isOwner: options.resendAuth.isOwner === true,
+        brainRoots,
+        conversationId: ownerConvId,
+        now: options.resendAuth.now ?? Date.now(),
+      });
+      if (!resendCheck.allowed) {
+        const resendErr = new Error(resendCheck.error);
+        resendErr.status = resendCheck.status || 403;
+        resendErr.code = resendCheck.code || 'resend_denied';
+        resendErr._notSentOverWs = true;
+        throw resendErr;
+      }
     }
     const stat = fs.statSync(realPath);
     if (!stat.isFile()) throw new Error('目标不是普通图片文件');

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import dns from 'node:dns';
 import '../public/views/external-reasoning.js';
 /**
@@ -489,7 +490,7 @@ export class ExternalConversationStore {
     this._map.delete(id);
     this._map.set(id, entry);
     return entry.messages.map(({ role, text, reasoning, reasoningFor }) => ({
-      role, text, ...(reasoning && reasoningModel === reasoningFor ? { reasoning } : {}),
+      role, text, ...(reasoning && reasoningModel && reasoningModel === reasoningFor ? { reasoning } : {}),
     }));
   }
 
@@ -498,10 +499,11 @@ export class ExternalConversationStore {
     if (!id) return;
     let entry = this._map.get(id);
     if (!entry) {
-      entry = { provider, model, messages: [], totalChars: 0, updatedAt: Date.now() };
+      entry = { provider, model, messages: [], totalChars: 0, totalReasoningChars: 0, updatedAt: Date.now() };
     } else {
       this._map.delete(id);
     }
+    if (!Number.isFinite(entry.totalReasoningChars)) entry.totalReasoningChars = 0;
     const cleanUser = String(userText || '').trim();
     const cleanAssistant = String(assistantText || '').trim();
     if (cleanUser) {
@@ -509,17 +511,27 @@ export class ExternalConversationStore {
       entry.totalChars += cleanUser.length;
     }
     if (cleanAssistant) {
-      // 只在有界内存中保留工具协议所需内容，普通历史读取不包含它。
-      const keep = reasoningFor && reasoning && reasoning.length <= MAX_EXTERNAL_CONV_CHARS;
+      // 推理内容使用独立预算并在超限时优先剥离，避免长思考提前淘汰用户可见历史正文。
+      const keep = Boolean(reasoningFor && reasoning && reasoning.length <= MAX_EXTERNAL_CONV_CHARS);
       entry.messages.push({ role: 'assistant', text: cleanAssistant, ...(keep ? { reasoning, reasoningFor } : {}) });
-      entry.totalChars += cleanAssistant.length + (keep ? reasoning.length : 0);
+      entry.totalChars += cleanAssistant.length;
+      if (keep) entry.totalReasoningChars += reasoning.length;
+    }
+    for (const msg of entry.messages) {
+      if (entry.totalReasoningChars <= MAX_EXTERNAL_CONV_CHARS) break;
+      if (msg?.reasoning) {
+        entry.totalReasoningChars = Math.max(0, entry.totalReasoningChars - msg.reasoning.length);
+        delete msg.reasoning;
+        delete msg.reasoningFor;
+      }
     }
     while (
       entry.messages.length > MAX_EXTERNAL_MESSAGES_PER_CONV
       || (entry.messages.length > 2 && entry.totalChars > MAX_EXTERNAL_CONV_CHARS)
     ) {
       const removed = entry.messages.shift();
-      entry.totalChars = Math.max(0, entry.totalChars - (removed?.text?.length || 0) - (removed?.reasoning?.length || 0));
+      entry.totalChars = Math.max(0, entry.totalChars - (removed?.text?.length || 0));
+      entry.totalReasoningChars = Math.max(0, entry.totalReasoningChars - (removed?.reasoning?.length || 0));
     }
     entry.provider = provider;
     entry.model = model;
@@ -921,7 +933,7 @@ async function runOpenAiCompatRequest({
 }) {
   const endpoint = buildOpenAiChatUrl(extCfg.openaiBaseUrl);
   const reasoning = resolveExternalReasoning(extCfg, model);
-  const keepReasoning = reasoning.name === 'DeepSeek' && reasoning.protocol === 'deepseek' && reasoning.effort !== 'off';
+  const keepReasoning = reasoning.name === 'DeepSeek' && (reasoning.protocol === 'deepseek' || reasoning.protocol === 'disabled') && reasoning.effort !== 'off';
   const nativeOpenAI = reasoning.name === 'OpenAI' && reasoning.protocol === 'openai';
   const apiKey = String(extCfg.openaiApiKey || '').trim();
   const headers = {
@@ -1780,7 +1792,12 @@ export async function executeExternalChatTurn({
   const hasFunctionTools = activeTools.length > 0 && typeof activeExecutor === 'function';
 
   const reasoning = effProvider === 'openai-compat' && resolveExternalReasoning(normCfg, resolvedModel);
-  const reasoningModel = reasoning?.name === 'DeepSeek' && reasoning.protocol === 'deepseek' && reasoning.effort !== 'off' ? resolvedModel : '';
+  const acctFp = normCfg.openaiApiKey
+    ? crypto.createHash('sha256').update(`${normCfg.openaiBaseUrl}|${normCfg.openaiApiKey}`).digest('hex').slice(0, 12)
+    : '';
+  const reasoningModel = reasoning?.name === 'DeepSeek' && (reasoning.protocol === 'deepseek' || reasoning.protocol === 'disabled') && reasoning.effort !== 'off'
+    ? (acctFp ? `${resolvedModel}@${acctFp}` : resolvedModel)
+    : '';
   const historyMessages = conversationStore ? conversationStore.getMessages(activeConvId, { reasoningModel }) : [];
   const useStaticSystemPrefix = isV2EnvelopeTurn;
   const systemInstruction = buildExternalSystemInstruction({
