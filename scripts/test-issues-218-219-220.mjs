@@ -21,6 +21,11 @@ import {
   detectSuspectedMeme,
   isMemeSuspectExcludedMessage,
 } from '../src/meme-suspect.js';
+import {
+  createQzoneClient,
+  normalizeQzoneConfig,
+  parseQzoneFriendFeedsPayload,
+} from '../src/qzone-client.js';
 
 const DUMMY_ORIGIN = ['ht' + 'tp:', '', 'local' + 'host'].join('/');
 
@@ -666,4 +671,169 @@ test('Issue #220: 内置桌游拦截消息及群聊同批他人无标点短句�
   });
   assert.equal(resPrivateDrop.suspected, true);
   assert.equal(resPrivateDrop.category, 'short_drop');
+});
+
+test('Issue #221: Qzone feeds3_html_more 非标准单引号 JS 对象与 \\x3C/\\x22 转义解析、6600 广告过滤、纯图无 f-info 防脏回退、头像排除与已赞识别', async () => {
+  const escHtml = (s) => s.replace(/</g, '\\x3C').replace(/>/g, '\\x3E').replace(/"/g, '\\x22');
+
+  const htmlFeed1 = escHtml(
+    '<li class="f-single f-s-s"><i class="none" name="feed_data" data-tid="65a1b2c3d4e5f60718293a01" data-fkey="65a1b2c3d4e5f60718293a01" data-uin="20002"></i>'
+    + '<div class="user-pto"><img class="user-avatar" src="' + DUMMY_ORIGIN + '/av1.jpg"></div>'
+    + '<div class="qz_summary"><div class="f-info">深夜食堂撸串真香！<img class="qzone-emoticon" src="' + DUMMY_ORIGIN + '/em.gif"></div>'
+    + '<div class="img-box"><img src="' + DUMMY_ORIGIN + '/pic1.jpg"><img src="' + DUMMY_ORIGIN + '/pic2.jpg"></div></div>'
+    + '<a class="item qz_like_btn_v3 " data-islike="0" data-likecnt="7">赞(7)</a></li>',
+  );
+  const htmlFeed2 = escHtml(
+    '<li class="f-single"><i class="none" name="feed_data" data-tid="65a1b2c3d4e5f60718293a02" data-uin="20003"></i>'
+    + '<img class="avatar" src="' + DUMMY_ORIGIN + '/av2.jpg">'
+    + '<img class="ui-icon" src="' + DUMMY_ORIGIN + '/vip.gif">'
+    + '<div class="qz_summary"><div class="f-info">今天终于把代码重构完了</div></div>'
+    + '<a class="item qz_like_btn_v3 " data-islike="1" data-likecnt="3">取消赞</a></li>',
+  );
+  const htmlFeed3PurePic = escHtml(
+    '<li class="f-single"><i class="none" name="feed_data" data-tid="65a1b2c3d4e5f60718293a03" data-uin="20004"></i>'
+    + '<div class="f-nick">阿狸</div><div class="qz_summary"><div class="img-box">'
+    + '<img class="ui-icon" src="' + DUMMY_ORIGIN + '/b.gif">'
+    + '<img data-src="' + DUMMY_ORIGIN + '/cat_only.jpg">'
+    + '</div><div class="f-op-wrap">赞 评论 转发 浏览128次 路人甲：好看！</div></div>'
+    + '<a class="item qz_like_btn_v3 " data-islike="0">赞</a></li>',
+  );
+  const htmlAd6600 = escHtml(
+    '<li class="f-single"><div class="f-info">限时特惠大促广告</div></li>',
+  );
+
+  const rawFeeds3Payload = `{
+  "code":0,
+  "subcode":0,
+  "message":"",
+  "default":0,
+  "data": {
+    main:{attach:'0_1766400000',searchtype:'',hasMoreFeeds:true},
+    data:[
+      {
+        ver:'1',
+        appid:'311',
+        typeid:'0',
+        key:'65a1b2c3d4e5f60718293a01',
+        abstime:'1766400100',
+        feedstime:'昨天 21:17',
+        opuin:'20002',
+        uin:'20002',
+        nickname:'阿杰\\x26夜宵王',
+        html:'${htmlFeed1}'
+      },
+      {
+        ver:'1',
+        appid:'6600',
+        typeid:'0',
+        key:'65a1b2c3d4e5f60718293aad',
+        abstime:'1766400150',
+        opuin:'888888',
+        uin:'888888',
+        nickname:'商业推广',
+        html:'${htmlAd6600}'
+      },
+      {
+        ver:'1',
+        appid:'311',
+        typeid:'0',
+        key:'65a1b2c3d4e5f60718293a02',
+        abstime:'1766400200',
+        feedstime:'10分钟前',
+        opuin:'20003',
+        uin:'20003',
+        nickname:'小林',
+        html:'${htmlFeed2}'
+      },
+      {
+        ver:'1',
+        appid:'311',
+        typeid:'0',
+        key:'65a1b2c3d4e5f60718293a03',
+        abstime:'1766400300',
+        feedstime:'刚刚',
+        opuin:'20004',
+        uin:'20004',
+        nickname:'阿狸',
+        html:'${htmlFeed3PurePic}'
+      },
+      undefined
+    ]
+  }
+}`;
+
+  const feeds = parseQzoneFriendFeedsPayload(rawFeeds3Payload, '10001');
+  assert.equal(feeds.length, 3, '应精确解析出 3 条好友说说并过滤 appid=6600 广告');
+
+  assert.equal(feeds[0].tid, '65a1b2c3d4e5f60718293a01');
+  assert.equal(feeds[0].uin, '20002');
+  assert.equal(feeds[0].nickname, '阿杰&夜宵王');
+  assert.equal(feeds[0].content, '深夜食堂撸串真香！');
+  assert.equal(feeds[0].createTimeText, '昨天 21:17');
+  assert.equal(feeds[0].imageCount, 2, '头像与表情图标不得计入配图数');
+  assert.equal(feeds[0].alreadyLiked, false);
+
+  assert.equal(feeds[1].tid, '65a1b2c3d4e5f60718293a02');
+  assert.equal(feeds[1].content, '今天终于把代码重构完了');
+  assert.equal(feeds[1].imageCount, 0, '纯文字说说头像与静态图标不得误算为配图');
+  assert.equal(feeds[1].alreadyLiked, true, 'data-islike=1 应识别为已赞');
+
+  assert.equal(feeds[2].tid, '65a1b2c3d4e5f60718293a03');
+  assert.equal(feeds[2].content, '', '纯图片说说无 f-info 时不得把按钮/评论 HTML 脏回退塞进 content');
+  assert.equal(feeds[2].imageCount, 1, '应识别 data-src 真实相册图片并忽略占位图');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-issue221-'));
+  try {
+    const logs = [];
+    let lastLikeBody = '';
+    let nextPlazaResp = rawFeeds3Payload;
+    const qCfg = normalizeQzoneConfig({
+      enabled: true,
+      cookieMode: 'manual',
+      manualCookie: 'uin=o10001; p_uin=o10001; p_skey=pskey_issue221_test;',
+    });
+    const client = createQzoneClient({
+      rootDir: tmpDir,
+      stateDir: tmpDir,
+      getConfig: () => qCfg,
+      fetchImpl: async (url, init = {}) => {
+        const u = String(url);
+        if (u.includes('feeds3_html_more')) {
+          return new Response(nextPlazaResp, { status: 200 });
+        }
+        if (u.includes('internal_dolike_app')) {
+          lastLikeBody = String(init.body || '');
+          return new Response('_Callback({"code":0,"message":"ok"});', { status: 200 });
+        }
+        return new Response('{"code":0}', { status: 200 });
+      },
+      log: (msg) => logs.push(String(msg)),
+    });
+
+    const listOk = await client.listFriendFeeds({ count: 10, applyFilter: true }, 1_766_400_500_000);
+    assert.equal(listOk.ok, true);
+    assert.equal(listOk.count, 3);
+
+    const likeRes = await client.likeFeed({
+      tid: listOk.feeds[0].tid,
+      targetUin: listOk.feeds[0].uin,
+    }, 1_766_400_500_000);
+    assert.equal(likeRes.ok, true);
+    const likeParams = new URLSearchParams(lastLikeBody);
+    assert.equal(likeParams.get('fid'), '65a1b2c3d4e5f60718293a01');
+    assert.match(String(likeParams.get('unikey')), /\/20002\/mood\/65a1b2c3d4e5f60718293a01$/);
+
+    nextPlazaResp = `{"code":0,"data":{main:{hasMoreFeeds:false},data:[${' '.repeat(2200)}]}}`;
+    const emptyRes = await client.listFriendFeeds({ count: 5 }, 1_766_400_600_000);
+    assert.equal(emptyRes.ok, true);
+    assert.equal(emptyRes.count, 0);
+    assert.equal(logs.some((l) => l.includes('解析出 0 条动态')), true);
+
+    nextPlazaResp = `{code:-3000,subcode:-4001,message:'请先登录空间',data:{main:{},data:[]}}`;
+    const expRes = await client.listFriendFeeds({ count: 5 }, 1_766_400_700_000);
+    assert.equal(expRes.ok, false);
+    assert.equal(expRes.reason, 'cookie_expired');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

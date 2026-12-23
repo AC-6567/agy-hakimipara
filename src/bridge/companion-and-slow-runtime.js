@@ -841,8 +841,13 @@ export function createCompanionAndSlowRuntime({
         sightingText = String(judged?.sighting || '').trim().slice(0, 80);
       }
 
-      if (decision === 'like' || decision === 'comment') {
-        const likeOut = await qzoneClient.likeFeed({ tid: feed.tid, targetUin: feed.uin }, nowMs);
+      if ((decision === 'like' || decision === 'comment') && !feed.alreadyLiked) {
+        const likeOut = await qzoneClient.likeFeed({
+          tid: feed.tid,
+          targetUin: feed.uin,
+          unikey: feed.unikey,
+          curkey: feed.curkey,
+        }, nowMs);
         if (likeOut?.ok) {
           liked += 1;
           actions.push({ type: 'like', tid: feed.tid, uin: feed.uin, nickname: feed.nickname || '' });

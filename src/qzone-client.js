@@ -133,6 +133,164 @@ function stripHtmlTagsToPlain(html = '') {
   );
 }
 
+function readJsQuotedLiteral(src, openQuoteIdx) {
+  const quote = src[openQuoteIdx];
+  let out = '';
+  let i = openQuoteIdx + 1;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === '\\') {
+      const next = src[i + 1];
+      if (next === 'x' && /^[0-9a-fA-F]{2}$/.test(src.slice(i + 2, i + 4))) {
+        out += String.fromCharCode(parseInt(src.slice(i + 2, i + 4), 16));
+        i += 4;
+      } else if (next === 'u' && src[i + 2] === '{') {
+        const closeBrace = src.indexOf('}', i + 3);
+        const hex = closeBrace > i + 3 ? src.slice(i + 3, closeBrace) : '';
+        if (/^[0-9a-fA-F]{1,6}$/.test(hex)) {
+          out += String.fromCodePoint(parseInt(hex, 16));
+          i = closeBrace + 1;
+        } else {
+          out += 'u';
+          i += 2;
+        }
+      } else if (next === 'u' && /^[0-9a-fA-F]{4}$/.test(src.slice(i + 2, i + 6))) {
+        out += String.fromCharCode(parseInt(src.slice(i + 2, i + 6), 16));
+        i += 6;
+      } else if (next === 'n') { out += '\n'; i += 2; }
+      else if (next === 'r') { out += '\r'; i += 2; }
+      else if (next === 't') { out += '\t'; i += 2; }
+      else if (next === 'b') { out += '\b'; i += 2; }
+      else if (next === 'f') { out += '\f'; i += 2; }
+      else if (next === '0') { out += '\0'; i += 2; }
+      else { out += next ?? ''; i += 2; }
+    } else if (ch === quote) {
+      return { value: out, end: i + 1 };
+    } else {
+      out += ch;
+      i += 1;
+    }
+  }
+  return { value: out, end: i };
+}
+
+function skipBalancedJsComposite(src, openIdx) {
+  const openCh = src[openIdx];
+  const closeCh = openCh === '{' ? '}' : ']';
+  let depth = 0;
+  let i = openIdx;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === '\'' || ch === '"') {
+      i = readJsQuotedLiteral(src, i).end;
+      continue;
+    }
+    if (ch === '{' || ch === '[') depth += 1;
+    else if (ch === '}' || ch === ']') {
+      depth -= 1;
+      if (depth <= 0 && ch === closeCh) return i + 1;
+    }
+    i += 1;
+  }
+  return i;
+}
+
+function parseFeeds3JsObject(src, openBraceIdx) {
+  const item = {};
+  let i = openBraceIdx + 1;
+  const skipWsAndCommas = () => {
+    while (i < src.length && /[\s,]/.test(src[i])) i += 1;
+  };
+  while (i < src.length) {
+    skipWsAndCommas();
+    if (i >= src.length || src[i] === '}') { i += 1; break; }
+    let key = '';
+    if (src[i] === '\'' || src[i] === '"') {
+      const kLit = readJsQuotedLiteral(src, i);
+      key = kLit.value;
+      i = kLit.end;
+    } else {
+      const m = /^[A-Za-z_$][A-Za-z0-9_$]*/.exec(src.slice(i));
+      if (!m) { i += 1; continue; }
+      key = m[0];
+      i += m[0].length;
+    }
+    while (i < src.length && /\s/.test(src[i])) i += 1;
+    if (src[i] !== ':') continue;
+    i += 1;
+    while (i < src.length && /\s/.test(src[i])) i += 1;
+    if (i >= src.length) break;
+    const vCh = src[i];
+    if (vCh === '\'' || vCh === '"') {
+      const vLit = readJsQuotedLiteral(src, i);
+      item[key] = vLit.value;
+      i = vLit.end;
+    } else if (vCh === '{' || vCh === '[') {
+      i = skipBalancedJsComposite(src, i);
+    } else {
+      const start = i;
+      while (i < src.length && src[i] !== ',' && src[i] !== '}') i += 1;
+      const rawPrim = src.slice(start, i).trim();
+      if (rawPrim === 'true') item[key] = true;
+      else if (rawPrim === 'false') item[key] = false;
+      else if (rawPrim === 'null' || rawPrim === 'undefined') item[key] = '';
+      else item[key] = rawPrim;
+    }
+  }
+  return { item, end: i };
+}
+
+export function extractFeeds3JsItems(rawText = '') {
+  const src = String(rawText || '');
+  if (!src) return [];
+  const arrRe = /(?:^|[{,\s])["']?(?:data|feeds|msglist)["']?\s*:\s*\[/g;
+  let match;
+  while ((match = arrRe.exec(src)) !== null) {
+    const openBracket = match.index + match[0].length - 1;
+    const items = [];
+    let i = openBracket + 1;
+    while (i < src.length) {
+      while (i < src.length && /[\s,]/.test(src[i])) i += 1;
+      if (i >= src.length || src[i] === ']') break;
+      if (src[i] === '{') {
+        const parsedObj = parseFeeds3JsObject(src, i);
+        if (parsedObj.item && Object.keys(parsedObj.item).length > 0) items.push(parsedObj.item);
+        i = Math.max(i + 1, parsedObj.end);
+      } else if (src[i] === '\'' || src[i] === '"') {
+        i = readJsQuotedLiteral(src, i).end;
+      } else if (src[i] === '[') {
+        i = skipBalancedJsComposite(src, i);
+      } else {
+        while (i < src.length && src[i] !== ',' && src[i] !== ']') i += 1;
+      }
+    }
+    if (items.length > 0) return items;
+  }
+  return [];
+}
+
+function isRealQzoneFeedImageUrl(urlStr = '') {
+  const lower = String(urlStr || '').trim().toLowerCase();
+  if (!/^https?:\/\//.test(lower)) return false;
+  if (/qlogo\d*\.(?:store\.qq\.com|cn)|pgdt\.gtimg\.cn|gdtimg\.com/i.test(lower)) return false;
+  if (/qzonestyle\.gtimg\.cn\/(?:qzone|ac|aoi|v6|qz-act)\//i.test(lower)) return false;
+  return true;
+}
+
+function countFeedImagesInHtml(htmlChunk = '') {
+  if (!htmlChunk) return 0;
+  const urls = new Set();
+  for (const m of htmlChunk.matchAll(/<img\b[^>]*>/gi)) {
+    const tag = m[0];
+    if (/\bclass=["'][^"']*\b(?:avatar|user-avatar|qzone-emoticon|ui-icon)\b/i.test(tag)) continue;
+    const candidate = (/\b(?:data-src|orgsrc|delay-src)=["'](https?:\/\/[^"']+)["']/i.exec(tag)?.[1])
+      || (/\bsrc=["'](https?:\/\/[^"']+)["']/i.exec(tag)?.[1])
+      || '';
+    if (candidate && isRealQzoneFeedImageUrl(candidate)) urls.add(candidate);
+  }
+  return urls.size;
+}
+
 export function parseQzoneFriendFeedsPayload(rawOrParsed, selfUin = '') {
   const parsed = typeof rawOrParsed === 'string' ? parseQzoneJsonp(rawOrParsed) : rawOrParsed;
   const cleanSelf = String(selfUin || '').replace(/\D/g, '');
@@ -142,13 +300,15 @@ export function parseQzoneFriendFeedsPayload(rawOrParsed, selfUin = '') {
   const pushItem = (raw) => {
     if (!raw || typeof raw !== 'object') return;
     const htmlChunk = typeof raw.html === 'string' ? raw.html : '';
+    const appid = String(raw.appid ?? (/\bdata-appid=["']?(\d+)/i.exec(htmlChunk)?.[1] ?? '')).trim();
+    if (appid && appid !== '311') return;
     const uin = String(
       raw.uin || raw.opuin || raw.friend_uin
       || (/(?:data-uin|opuin)=["']?(\d{5,13})/i.exec(htmlChunk)?.[1] ?? ''),
     ).replace(/\D/g, '');
     const rawTid = String(
       raw.tid || raw.key || raw.cellid || raw.curlikekey
-      || (/(?:data-tid|data-key)=["']?([A-Za-z0-9_-]{4,80})/i.exec(htmlChunk)?.[1] ?? ''),
+      || (/(?:data-tid|data-fkey|data-key)=["']?([A-Za-z0-9_-]{4,80})/i.exec(htmlChunk)?.[1] ?? ''),
     ).trim();
     const tid = rawTid.includes('/mood/') ? rawTid.split('/mood/').pop().split(/[/?&#]/)[0] : rawTid;
     if (!/^[1-9]\d{4,12}$/.test(uin) || !/^[A-Za-z0-9_-]{4,80}$/.test(tid)) return;
@@ -157,20 +317,27 @@ export function parseQzoneFriendFeedsPayload(rawOrParsed, selfUin = '') {
     if (seen.has(dedupKey)) return;
     const nickname = cleanShortText(
       raw.nickname || raw.nick || raw.name
-      || (/(?:data-nick|class=["']f-nick[^"']*["'][^>]*>)([^<"]+)/i.exec(htmlChunk)?.[1] ?? ''),
+      || (/(?:data-nick=["']([^"']+)["']|class=["'][^"']*\bf-nick\b[^"']*["'][^>]*>([\s\S]*?)<\/)/i.exec(htmlChunk)?.slice(1).find(Boolean)?.replace(/<[^>]+>/g, ' ') ?? ''),
       40,
     );
     let content = cleanShortText(raw.content || raw.summary || raw.con || '', 360);
     if (!content && htmlChunk) {
-      const infoMatch = /class=["'][^"']*(?:f-info|txt-box-title|qz_summary)[^"']*["'][^>]*>([\s\S]*?)<\/div>/i.exec(htmlChunk);
-      content = stripHtmlTagsToPlain(infoMatch ? infoMatch[1] : htmlChunk);
+      const infoMatch = /<div\b[^>]*class=["'][^"']*\bf-info\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i.exec(htmlChunk)
+        || /<div\b[^>]*class=["'][^"']*\btxt-box-title\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i.exec(htmlChunk);
+      content = infoMatch ? stripHtmlTagsToPlain(infoMatch[1]) : '';
     }
     const pics = Array.isArray(raw.pics) ? raw.pics : (Array.isArray(raw.pic) ? raw.pic : []);
-    const htmlImgs = htmlChunk ? (htmlChunk.match(/<img\b[^>]*src=["']https?:\/\/[^"']+/gi) || []).length : 0;
+    const htmlImgs = htmlChunk ? countFeedImagesInHtml(htmlChunk) : 0;
     const imageCount = pics.length > 0 ? pics.length : htmlImgs;
     const createdTime = Number(raw.createdTime ?? raw.created_time ?? raw.abstime ?? 0) || 0;
-    const createTimeText = cleanShortText(raw.createTimeText || raw.createTime || '', 32);
+    const createTimeText = cleanShortText(raw.createTimeText || raw.createTime || raw.feedstime || '', 32);
     if (!content && imageCount === 0) return;
+    const likeTag = /<a\b[^>]*class=["'][^"']*\bqz_like_btn_v3\b[^"']*["'][^>]*>/i.exec(htmlChunk)?.[0] || '';
+    const isLikeAttr = /\bdata-islike=["']?([01])\b/i.exec(likeTag)?.[1] ?? '';
+    const alreadyLiked = raw.alreadyLiked === true || Number(raw.isliked) === 1 || isLikeAttr === '1';
+    const validQzoneKeyUrl = (u) => (/^https?:\/\/user\.qzone\.qq\.com\//i.test(String(u || '').trim()) ? String(u).trim() : '');
+    const unikey = validQzoneKeyUrl(raw.unikey || (/\bdata-unikey=["']([^"']+)["']/i.exec(likeTag)?.[1] ?? ''));
+    const curkey = validQzoneKeyUrl(raw.curkey || raw.curlikekey || (/\bdata-curkey=["']([^"']+)["']/i.exec(likeTag)?.[1] ?? ''));
     seen.add(dedupKey);
     out.push({
       tid,
@@ -180,10 +347,13 @@ export function parseQzoneFriendFeedsPayload(rawOrParsed, selfUin = '') {
       createdTime,
       createTimeText,
       imageCount,
+      alreadyLiked,
+      ...(unikey ? { unikey } : {}),
+      ...(curkey ? { curkey } : {}),
     });
   };
 
-  const candidates = Array.isArray(parsed?.data?.data)
+  let candidates = Array.isArray(parsed?.data?.data)
     ? parsed.data.data
     : (Array.isArray(parsed?.data?.feeds)
       ? parsed.data.feeds
@@ -192,14 +362,20 @@ export function parseQzoneFriendFeedsPayload(rawOrParsed, selfUin = '') {
         : (Array.isArray(parsed?.feeds)
           ? parsed.feeds
           : (Array.isArray(parsed?.msglist) ? parsed.msglist : []))));
+  if (candidates.length === 0 && typeof rawOrParsed === 'string' && /(?:data|feeds|msglist)["']?\s*:\s*\[/.test(rawOrParsed)) {
+    candidates = extractFeeds3JsItems(rawOrParsed);
+  }
   for (const item of candidates) pushItem(item);
 
   const rawHtml = typeof rawOrParsed === 'string'
     ? rawOrParsed
     : (typeof parsed?.data?.html === 'string' ? parsed.data.html : (typeof parsed?.html === 'string' ? parsed.html : ''));
   if (out.length === 0 && rawHtml) {
-    const blockRe = /<(?:li|div)\b[^>]*?(?:data-uin|name=["']feed_data["'])[^>]*>[\s\S]*?(?=<(?:li|div)\b[^>]*?(?:data-uin|name=["']feed_data["'])|$)/gi;
-    for (const m of rawHtml.matchAll(blockRe)) {
+    const decodedRawHtml = /\\x3c/i.test(rawHtml)
+      ? rawHtml.replace(/\\x([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+      : rawHtml;
+    const blockRe = /<(?:li|div|i)\b[^>]*?(?:data-uin|name=["']feed_data["'])[^>]*>[\s\S]*?(?=<(?:li|div|i)\b[^>]*?(?:data-uin|name=["']feed_data["'])|$)/gi;
+    for (const m of decodedRawHtml.matchAll(blockRe)) {
       pushItem({ html: m[0] });
     }
   }
@@ -910,10 +1086,12 @@ export function createQzoneClient({
         const resp = await fetchImpl(plazaUrl, { method: 'GET', headers: buildQzoneHeaders(creds), signal: AbortSignal.timeout(15_000) });
         const rawText = await resp.text();
         const parsed = parseQzoneJsonp(rawText);
-        const code = Number(parsed?.code ?? parsed?.subcode ?? 0);
+        const fallbackCodeMatch = !parsed ? /["']?(?:code|subcode)["']?\s*:\s*(-?\d+)/.exec(rawText) : null;
+        const code = Number(parsed?.code ?? parsed?.subcode ?? (fallbackCodeMatch ? fallbackCodeMatch[1] : 0));
+        const rawMsg = String(parsed?.message ?? (/["']?message["']?\s*:\s*["']([^"'\\]*(?:\\.[^"'\\]*)*)["']/.exec(rawText)?.[1] || ''));
         if (code === -3000) invalidateCookieCache();
-        if (code === -10001 || /验证|频繁|安全/.test(String(parsed?.message || ''))) {
-          ledger.pausedReason = cleanShortText(parsed?.message || '读取好友动态触发风控或验证码，已自动熔断暂停', 200);
+        if (code === -10001 || /验证|频繁|安全/.test(rawMsg)) {
+          ledger.pausedReason = cleanShortText(rawMsg || '读取好友动态触发风控或验证码，已自动熔断暂停', 200);
           saveState();
           return {
             ok: false,
@@ -924,14 +1102,17 @@ export function createQzoneClient({
             ledger: getLedgerSummary(nowMs),
           };
         }
-        if (resp.ok) {
+        if (resp.ok && code === 0) {
           feeds = parseQzoneFriendFeedsPayload(parsed || rawText, creds.uin);
+          if (feeds.length === 0 && rawText.length > 2000) {
+            log(`[qzone] feeds3_html_more 返回 ${rawText.length}B 但解析出 0 条动态，请检查接口结构变化`);
+          }
         } else if (!explicitUins.length && !cfg.friendWhitelist.length) {
           return {
             ok: false,
             statusCode: 400,
             reason: code === -3000 ? 'cookie_expired' : 'qzone_api_error',
-            error: cleanShortText(parsed?.message || `读取好友动态流失败 (HTTP ${resp.status})`, 160),
+            error: cleanShortText(rawMsg || `读取好友动态流失败 (HTTP ${resp.status}, code=${code})`, 160),
           };
         }
       } catch (err) {
@@ -1131,7 +1312,7 @@ export function createQzoneClient({
     return { ok: Boolean(resp.ok && code === 0), code, parsed };
   }
 
-  async function likeFeed({ tid = '', targetUin = '' } = {}, nowMs = Date.now()) {
+  async function likeFeed({ tid = '', targetUin = '', unikey = '', curkey = '' } = {}, nowMs = Date.now()) {
     const cfg = normalizeQzoneConfig(getConfig());
     const ledger = ensureLedgerToday(nowMs);
     if (!cfg.enabled) return { ok: false, statusCode: 403, reason: 'disabled', error: '物理关闭拦截：QQ 空间总开关已关闭' };
@@ -1146,9 +1327,13 @@ export function createQzoneClient({
       const wh = await callWebhookGateway(creds.webhookUrl, { action: 'like', tid: cleanTid, targetUin: hostUin });
       if (!wh.ok) return { ok: false, statusCode: 502, reason: 'webhook_failed', error: wh.error };
     } else {
-      const moodRef = `https://user.qzone.qq.com/${hostUin}/mood/${cleanTid}`;
+      const defaultMoodRef = `${['ht', 'tp:', '/', '/user.qzone.qq.com'].join('')}/${hostUin}/mood/${cleanTid}`;
+      const validKeyUrl = (u) => (/^https?:\/\/user\.qzone\.qq\.com\//i.test(String(u || '').trim()) ? String(u).trim() : '');
+      const effUnikey = validKeyUrl(unikey) || validKeyUrl(curkey) || defaultMoodRef;
+      const effCurkey = validKeyUrl(curkey) || effUnikey;
+      const qzRef = buildQzoneHeaders(creds).Referer.replace(/\/main$/, '');
       const r = await postQzoneForm('w.qzone.qq.com/cgi-bin/likes/internal_dolike_app', creds, {
-        qzreferrer: `https://user.qzone.qq.com/${creds.uin}`, opuin: creds.uin, unikey: moodRef, curkey: moodRef,
+        qzreferrer: qzRef, opuin: creds.uin, unikey: effUnikey, curkey: effCurkey,
         from: '1', appid: '311', typeid: '0', abstime: String(Math.floor(nowMs / 1000)), fid: cleanTid, active: '0', fupdate: '1',
       });
       if (!r.ok) {
