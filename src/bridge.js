@@ -1071,7 +1071,7 @@ async function main() {
 
   const {
     WAKE_TRIGGER_KEYS, rememberSeenForwardIds, forwardMediaKey, rememberForwardMedia,
-    normalizeSpeakerIdsV2, pickWakeTriggersV2, resolveSessionWakeOverrideV2,
+    normalizeSpeakerIdsV2, pickWakeTriggersV2, resolveSessionWakeOverrideV2, resolveSessionWakeCustomV2,
     defaultWakeConfigV2, refreshDefaultWakeConfigV2, applySessionWakeOverrideNowV2,
     hasExplicitEndV2, isSleepingConfigV2, computeWakeSafetyV2, findSocialV2StateReadOnly: findV2StateReadOnly, getSocialV2State,
     extractContextQueryV2, formatMemoryV2, roleHintForMode, resolveRoleAnchorText, currentRoleHint,
@@ -1136,7 +1136,9 @@ async function main() {
         clearTimeout(st.sleepTimer);
         st.sleepTimer = null;
       }
+      const prevMaxWakePerHour = Number(st.wakeConfig?.maxWakePerHour) > 0 ? Math.min(200, Math.round(Number(st.wakeConfig.maxWakePerHour))) : 0;
       st.wakeConfig = defaultWakeConfigV2(key);
+      if (!st.wakeConfig.maxWakePerHour && prevMaxWakePerHour > 0) st.wakeConfig.maxWakePerHour = prevMaxWakePerHour;
       if (!opts.skipSave) saveSocialV2State(key ? { key } : undefined);
       if (key) setupSleepTimerV2(key);
       log('[reserved2] 唤醒配置无任何触发条件，已重置为默认配置，避免永眠');
@@ -1476,7 +1478,7 @@ async function main() {
         normalizeBiliConfig, parseRoamShareTargets, normalizeCompanionConfig, normalizeGroupStyleConfig, getGroupRecentMessagesForStyle, getBiliShareCandidates, isSessionAllowedInCurrentMode, normalizeDouyinConfig, scheduleBiliWatch, triggerBiliRoamShare, resolveBiliStickerFilePath, rememberProtectedCredential, hasKnownTokenFragment, redactSensitiveText, redactKnownTokensOnly, onebotHealthSnapshot, wechatHealthSnapshot, isAgyEngineReady, getLocalVersionInfo, getInstalledPluginDir, checkPluginUpdate, performOnlineUpdate, discoverClientLanguageServer, callClientLsRpc,
         saveState, saveSocialV2State, syncStickerLibrary, scanLocalStickerEntries, saveStickerStoreSafe, readStickerImageBuffer, getSelfAvatarThumbForSession, releaseLock, spawnDetached, appendActivity, readActivityTail, log, acknowledgeMessagesV2, agyEffortOptions, allowSlangSubmit, allowed, appendFeedbackEntry, appendMemoryV2, applyContactsSnapshot, applyRoleInjectLimit, applyStickerNoteV2, assertGroupMember, backupPresetFile, invalidateRolePresetCache, resolveWechatLauncherConfig, normalizeWechatConfig, isWechatKey, getBotForKey, resolveSessionPlatform, parsePlatformKey, makePlatformKey, contactCompositeKey, isGroupSessionKey, isPrivateSessionKey,
         buildV2TargetTokenHeader, isCliProcessIdentityBound, cancelAllSocialTimers, cancelPendingEntry, cancelProactiveCheckV2, cancelReplyCheckV2, cancelSocialTimers, captureSendGuard, catAgentsMdPath, checkDsh, cleanupSocialForModeChange, clearAllPendingWakeLeases, disarmPendingWakeLease, resetSendChain, clearAllSocialV2Timers, clearSocialV2Timers, collectStickerV2, computeGapsV2, computeWakeSafetyV2, confirmedSlangListV2, currentRoleHint, currentRoleHintV2, deliverPrompt, dispatchBiliWakePrompt, drainAllPromptQueues, drainPromptQueue, ensureMissingGroupNames, ensureSession, ensureWakeableV2,
-        enterActive, escapeCqText, fetchMediaData, fetchModelCatalog, fetchOneBotAvBuffer, findCjkSpaceWarning, findMessageMedia, findSplitBoundaryWarning, flushSummaries, forgetAgentToken, forgetDeliveryCursor, formatMemoryV2, formatParticipationV2, resolveSessionPromptHintsV2, resolveSessionWakeOverrideV2, applySessionWakeOverrideNowV2, defaultWakeConfigV2, forwardMediaKey, getSocialV2State, getStickerImageData, hardenStateDirAcl, initialPromptMaxChars, invalidateSlangLearnerSession, isSelfSentMessageId, isSleepingConfigV2, knownPresetName, leaveActive, listPresetBackups, maybeQueueSlangResearch, modeAllowed, normalizeModeInput,
+        enterActive, escapeCqText, fetchMediaData, fetchModelCatalog, fetchOneBotAvBuffer, findCjkSpaceWarning, findMessageMedia, findSplitBoundaryWarning, flushSummaries, forgetAgentToken, forgetDeliveryCursor, formatMemoryV2, formatParticipationV2, resolveSessionPromptHintsV2, resolveSessionWakeOverrideV2, resolveSessionWakeCustomV2, applySessionWakeOverrideNowV2, defaultWakeConfigV2, forwardMediaKey, getSocialV2State, getStickerImageData, hardenStateDirAcl, initialPromptMaxChars, invalidateSlangLearnerSession, isSelfSentMessageId, isSleepingConfigV2, knownPresetName, leaveActive, listPresetBackups, maybeQueueSlangResearch, modeAllowed, normalizeModeInput,
         normalizeOwnerQQ, normalizeAdminQQs, normalizeAccessMode, normalizeReasoningEffort, normalizeSpeakerIdsV2, noteModelMessagesV2, pickWakeTriggersV2, preSleepWaitBlockedV2, presetPromptWarnings, presetStatus, publicSlangEntry, queueSlangTask, readFeedbackEntries, readPresetPromptText, readRoleContent, readRoleState, readThroughSeqV2, readToolLog, reconcileSessionPolicies, recordSentMessagesV2, refreshAllDefaultWakeConfigsV2, rememberForwardMedia, replyTimingV2, requestedReadThroughSeqV2, resolveReplyInfo, resolveReplyTargetV2, resolveSelfAvatarPath, resolveVoicePathForOperator, resolveVoicePathForV2, roleFilePath, roleForWake, roleSummaries, roleWarnings,
         runSlangExtraction, runSlangResearch, safeResolveAgyBinary, sanitizeRoleName, saveSlangStore, scheduleProactiveCheckV2, scheduleReplyCheckV2, seedContactsCacheFromDisk, selfIdentityTextV2, sendGeneratedImageV2, sendMessagesV2, sendSelfImageV2, sendStickerV2, sendVoiceForV2, speakVoiceV2, normalizeTtsConfig, maskTtsConfig, synthesizeSpeech, triggerReminderNow, shareMusicCardV2, sendVoiceV2, sendWakePromptV2, syncProactiveTimersV2, getOwnerProactiveStatusV2, scheduleOwnerProactiveV2, runOwnerProactiveCheckNowV2, enterOwnerSleepModeV2, cancelOwnerSleepModeV2, wakeResetOwnerProactiveV2,
         createOwnerEventAlarmV2, cancelOwnerEventAlarmV2, adjustOwnerSlotByBotV2, clearOwnerProactiveLogsV2, onOwnerRawSleepTagV2, normalizeOwnerProactiveSchedule, stripHiddenProactiveTags, sendWebImageV2, resolveSessionRole, setSessionRoleOverride, setInitialPrompt, setStickerRemarkV2, setupSleepTimerV2, shouldBlockSilentReply, sleep, stickerEnabled, commitStickerEntries, getVisibleStickerEntries, stopRetiredSessionWork, suggestQuietMsV2, toModelMedia, unquoteJsonString, unwrap, v2ToolEnabled, validateRoleContent, validateRoleName, verifyVoiceMessageSent, voiceBudgetCheck, voiceBudgetCommit, voiceCfg, voiceLibrary, withTimeout, writeRoleContent, writeRoleState,
@@ -1645,7 +1647,9 @@ async function main() {
     resetThinkingGuardWakeConfig: (key) => {
       const guardSt = getSocialV2State(key);
       acknowledgeMessagesV2(guardSt, readThroughSeqV2(guardSt));
+      const prevMaxWakePerHour = Number(guardSt.wakeConfig?.maxWakePerHour) > 0 ? Math.min(200, Math.round(Number(guardSt.wakeConfig.maxWakePerHour))) : 0;
       guardSt.wakeConfig = defaultWakeConfigV2(key);
+      if (!guardSt.wakeConfig.maxWakePerHour && prevMaxWakePerHour > 0) guardSt.wakeConfig.maxWakePerHour = prevMaxWakePerHour;
       saveSocialV2State({ key });
     },
     isInternalSummaryOutput: (cleanedPrivate) => {

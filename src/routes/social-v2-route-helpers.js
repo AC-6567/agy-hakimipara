@@ -5,6 +5,7 @@
  * 并统一提供 parseRouteMessagesList 防止 send-burst / send-message 解析分叉或未定义报错。
  */
 import { createHash } from 'node:crypto';
+import path from 'node:path';
 import { normalizeAffectionConfig } from '../affection-system.js';
 import { normalizeMaxConcurrentTurns } from '../agy-client.js';
 import { normalizeTrpgConfig } from '../trpg-dice.js';
@@ -268,14 +269,93 @@ export function createSocialV2RouteHelpers(ctx) {
     for (const [k, v] of Object.entries(raw)) {
       const ck = canonicalSessionKey(k);
       if (!ck) continue;
+      const entry = {};
       const preset = typeof v === 'string'
         ? v.trim()
         : (v && typeof v === 'object' ? String(v.preset || '').trim() : '');
       if (VALID_SESSION_WAKE_PRESETS.has(preset)) {
-        out[ck] = { preset };
+        entry.preset = preset;
+      }
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        if (v.maxWakePerHour !== undefined && v.maxWakePerHour !== null && v.maxWakePerHour !== '') {
+          const h = Number(v.maxWakePerHour);
+          if (Number.isFinite(h) && h > 0) {
+            entry.maxWakePerHour = Math.min(200, Math.max(1, Math.round(h)));
+          }
+        }
+        if (v.probability !== undefined && v.probability !== null && v.probability !== '') {
+          const p = Number(v.probability);
+          if (Number.isFinite(p) && p >= 0) {
+            entry.probability = Math.min(1, Math.max(0, p));
+          }
+        }
+      }
+      if (Object.keys(entry).length > 0) {
+        out[ck] = entry;
       }
     }
     return out;
+  }
+
+  function stripCustomTuningFromSessionWakeOverrides(raw) {
+    const normalized = normalizeSessionWakeOverridesMap(raw);
+    const out = {};
+    for (const [ck, entry] of Object.entries(normalized)) {
+      if (entry && typeof entry === 'object' && VALID_SESSION_WAKE_PRESETS.has(entry.preset)) {
+        out[ck] = { preset: entry.preset };
+      }
+    }
+    return out;
+  }
+
+  function persistSessionWakeCustomTuning(key, patch = {}) {
+    const canonical = canonicalSessionKey(key);
+    if (!canonical || isPrivateSessionKey(canonical)) return null;
+    const hasMaxHour = Object.prototype.hasOwnProperty.call(patch, 'maxWakePerHour');
+    const hasProb = Object.prototype.hasOwnProperty.call(patch, 'probability');
+    if (!hasMaxHour && !hasProb) return null;
+
+    const canWriteFile = Boolean(ctx.ROOT && typeof ctx.readConfigObject === 'function' && typeof ctx.atomicWriteJson === 'function');
+    const configFile = canWriteFile ? path.join(ctx.ROOT, 'config.json') : '';
+    const file = canWriteFile ? (ctx.readConfigObject(configFile) || {}) : null;
+    const fileV2 = file && isPlainObj(file.socialV2) ? file.socialV2 : {};
+    const currentWake = isPlainObj(fileV2.wake)
+      ? fileV2.wake
+      : (isPlainObj(ctx.cfg?.socialV2?.wake) ? ctx.cfg.socialV2.wake : {});
+    const baseOverrides = normalizeSessionWakeOverridesMap(
+      currentWake.sessionWakeOverrides ?? ctx.cfg?.socialV2?.wake?.sessionWakeOverrides,
+    );
+    const entry = isPlainObj(baseOverrides[canonical]) ? { ...baseOverrides[canonical] } : {};
+    if (hasMaxHour) {
+      const rawH = patch.maxWakePerHour;
+      const n = Number(rawH);
+      if (rawH !== null && rawH !== '' && Number.isFinite(n) && n > 0) {
+        entry.maxWakePerHour = Math.min(200, Math.max(1, Math.round(n)));
+      } else {
+        delete entry.maxWakePerHour;
+      }
+    }
+    if (hasProb) {
+      const rawP = patch.probability;
+      const p = Number(rawP);
+      if (rawP === null || rawP === '') {
+        delete entry.probability;
+      } else if (entry.preset !== 'at_only' && Number.isFinite(p) && p >= 0) {
+        entry.probability = Math.min(1, Math.max(0, p));
+      }
+    }
+    if (Object.keys(entry).length > 0) baseOverrides[canonical] = entry;
+    else delete baseOverrides[canonical];
+
+    if (canWriteFile) {
+      file.socialV2 = { ...fileV2, wake: { ...currentWake, sessionWakeOverrides: baseOverrides } };
+      ctx.atomicWriteJson(configFile, file);
+    }
+    if (ctx.cfg && typeof ctx.cfg === 'object') {
+      if (!ctx.cfg.socialV2 || typeof ctx.cfg.socialV2 !== 'object') ctx.cfg.socialV2 = {};
+      ctx.cfg.socialV2.wake = { ...(ctx.cfg.socialV2.wake ?? {}), sessionWakeOverrides: baseOverrides };
+    }
+    return baseOverrides;
   }
 
   function parseTriStateHintValue(raw) {
@@ -759,6 +839,8 @@ export function createSocialV2RouteHelpers(ctx) {
     canonicalSessionKey,
     normalizeSessionHintOverridesMap,
     normalizeSessionWakeOverridesMap,
+    stripCustomTuningFromSessionWakeOverrides,
+    persistSessionWakeCustomTuning,
     parseTriStateHintValue,
     resolveEffectiveSessionHints,
     isPlainObj,

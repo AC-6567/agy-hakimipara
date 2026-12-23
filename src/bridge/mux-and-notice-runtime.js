@@ -1325,7 +1325,7 @@ export function createMuxAndNoticeRuntime({
                     const limit = Number(cfg.socialV2?.wake?.noActionLimit) || 3;
                     if (st.wakeConfig.noActionCount >= limit) {
                       log(`[reserved2] ${key} 连续 ${st.wakeConfig.noActionCount} 次唤醒无行动，重置唤醒配置`);
-                      st.wakeConfig = defaultWakeConfigV2(key);
+                      const prevMaxWakePerHour = Number(st.wakeConfig?.maxWakePerHour) > 0 ? Math.min(200, Math.round(Number(st.wakeConfig.maxWakePerHour))) : 0; st.wakeConfig = defaultWakeConfigV2(key); if (!st.wakeConfig.maxWakePerHour && prevMaxWakePerHour > 0) st.wakeConfig.maxWakePerHour = prevMaxWakePerHour;
                       st.bootstrapSent = true;
                       st.wakeConfig.noActionCount = 0;
                     }

@@ -155,6 +155,25 @@ export function createWakeAndRoleHelpers({
     return { preset, ...SESSION_WAKE_PRESETS[preset] };
   }
 
+  function resolveSessionWakeCustomV2(key) {
+    const rawEntry = findRawSessionWakeEntryV2(key);
+    if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) return null;
+    const out = {};
+    if (rawEntry.maxWakePerHour !== undefined && rawEntry.maxWakePerHour !== null && rawEntry.maxWakePerHour !== '') {
+      const h = Number(rawEntry.maxWakePerHour);
+      if (Number.isFinite(h) && h > 0) {
+        out.maxWakePerHour = Math.min(200, Math.max(1, Math.round(h)));
+      }
+    }
+    if (rawEntry.probability !== undefined && rawEntry.probability !== null && rawEntry.probability !== '') {
+      const p = Number(rawEntry.probability);
+      if (Number.isFinite(p) && p >= 0) {
+        out.probability = Math.min(1, Math.max(0, p));
+      }
+    }
+    return Object.keys(out).length > 0 ? out : null;
+  }
+
   function applySessionWakePresetToConfig(baseWake, ovSpec, globalWake = {}) {
     if (!ovSpec) return baseWake;
     const globalKw = Array.isArray(globalWake.recommendedKeywords) ? globalWake.recommendedKeywords.map(String) : [];
@@ -205,7 +224,21 @@ export function createWakeAndRoleHelpers({
       confirmedBy: 'default',
     };
     const ov = key ? resolveSessionWakeOverrideV2(key) : null;
-    return ov ? applySessionWakePresetToConfig(base, ov, w) : base;
+    const custom = key ? resolveSessionWakeCustomV2(key) : null;
+    const resolved = ov ? applySessionWakePresetToConfig(base, ov, w) : base;
+    if (custom) {
+      if (custom.maxWakePerHour > 0) {
+        resolved.maxWakePerHour = custom.maxWakePerHour;
+      }
+      if (custom.probability !== undefined && ov?.preset !== 'at_only') {
+        resolved.triggers = {
+          ...(resolved.triggers || {}),
+          probability: custom.probability,
+        };
+        if (!ov) resolved.confirmedBy = 'set_wake_config_admin';
+      }
+    }
+    return resolved;
   }
 
   const RUNTIME_AUTO_CONFIRMED_BY = new Set([
@@ -236,11 +269,13 @@ export function createWakeAndRoleHelpers({
       ? Math.min(200, Math.round(Number(old.maxWakePerHour)))
       : 0;
     const ov = key ? resolveSessionWakeOverrideV2(key) : null;
+    const custom = key ? resolveSessionWakeCustomV2(key) : null;
+    const effectiveMaxWakePerHour = custom?.maxWakePerHour || keptMaxWakePerHour;
     if (ov) {
       const defOv = defaultWakeConfigV2(key);
       st.wakeConfig = {
         ...defOv,
-        ...(keptMaxWakePerHour > 0 ? { maxWakePerHour: keptMaxWakePerHour } : {}),
+        ...(effectiveMaxWakePerHour > 0 ? { maxWakePerHour: effectiveMaxWakePerHour } : {}),
         lastWakeAt: old.lastWakeAt || 0,
         wakeCount: old.wakeCount || 0,
         noActionCount: old.noActionCount || 0,
@@ -254,15 +289,15 @@ export function createWakeAndRoleHelpers({
       old.directBatchWindowMs = Math.max(300, Math.min(8000, Number(w.directBatchWindowMs) || 1500));
       return false;
     }
-    const def = defaultWakeConfigV2();
+    const def = defaultWakeConfigV2(key);
     st.wakeConfig = {
       ...def,
-      ...(keptMaxWakePerHour > 0 ? { maxWakePerHour: keptMaxWakePerHour } : {}),
+      ...(effectiveMaxWakePerHour > 0 ? { maxWakePerHour: effectiveMaxWakePerHour } : {}),
       lastWakeAt: old.lastWakeAt || 0,
       wakeCount: old.wakeCount || 0,
       noActionCount: old.noActionCount || 0,
       confirmedAt: old.confirmedAt || 0,
-      confirmedBy: 'default',
+      confirmedBy: custom?.probability !== undefined ? 'set_wake_config_admin' : 'default',
     };
     return true;
   }
@@ -282,10 +317,11 @@ export function createWakeAndRoleHelpers({
     const st = getSocialV2().conversations.get(canonical);
     if (!st) return false;
     const ov = resolveSessionWakeOverrideV2(canonical);
+    const custom = resolveSessionWakeCustomV2(canonical);
     const old = st.wakeConfig || {};
-    const keptMaxWakePerHour = ov && Number(old.maxWakePerHour) > 0
+    const keptMaxWakePerHour = custom?.maxWakePerHour || (Number(old.maxWakePerHour) > 0
       ? Math.min(200, Math.round(Number(old.maxWakePerHour)))
-      : 0;
+      : 0);
     st.wakeConfig = {
       ...defaultWakeConfigV2(canonical),
       ...(keptMaxWakePerHour > 0 ? { maxWakePerHour: keptMaxWakePerHour } : {}),
@@ -745,6 +781,7 @@ export function createWakeAndRoleHelpers({
     pickWakeTriggersV2,
     findRawSessionWakeEntryV2,
     resolveSessionWakeOverrideV2,
+    resolveSessionWakeCustomV2,
     applySessionWakePresetToConfig,
     defaultWakeConfigV2,
     refreshDefaultWakeConfigV2,
