@@ -2868,6 +2868,27 @@ export function createSqliteMemoryEngine({
             }
           } catch {}
         }
+        if (rule.includePeerRecent && remainingGlobal > 24 && (peerBudget - peerUsed) > 24) {
+          try {
+            const peerCompat = expandQqCompatibleScopes(peerScope);
+            const holders = peerCompat.map(() => '?').join(', ');
+            const recRows = db.prepareCached(`
+              SELECT user_id, nickname, text FROM raw_events
+              WHERE scope IN (${holders}) AND is_self = 0 AND created_at >= ?
+              ORDER BY id DESC LIMIT 2
+            `).all(...peerCompat, (Number(nowMs) || Date.now()) - 2 * 3600_000);
+            for (const ev of recRows.reverse()) {
+              const txt = String(ev.text || '').replace(/\s+/g, ' ').trim().slice(0, 72);
+              if (!txt) continue;
+              const who = sanitizeDisplayName(ev.nickname || ev.user_id || '群友', 18) || '群友';
+              const recLine = `- ${peerPrefix}近期原话[${who}]：${txt}`;
+              if (peerUsed + recLine.length > peerBudget) break;
+              lines.push(recLine);
+              peerUsed += recLine.length + 1;
+              remainingGlobal -= recLine.length + 1;
+            }
+          } catch {}
+        }
       }
     }
     // v20 猫猫自述一致性记忆（SelfFacts）：当被问到自身偏好/身世或当前话题刚好命中猫猫曾立过的人设细节时自动带出

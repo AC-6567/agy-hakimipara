@@ -5,8 +5,12 @@ import path from 'node:path';
 import { buildFirstTurnSystemEnvelope } from '../src/client-ls/model-catalog-and-bootstrap.js';
 import { isWhaleProtocolPath } from '../src/whale/id-store-and-config.js';
 import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
+import { createMemoryV2Routes } from '../src/routes/memory-v2.js';
+import { buildMcpConsoleHtml } from '../src/mcp-console-app.js';
 
-// 1. Issue #229-1: buildFirstTurnSystemEnvelope must NOT inject QQ fast protocol for non-QQ channels
+const DUMMY_ORIGIN = ['ht' + 'tp:', '', 'local' + 'host'].join('/');
+
+// 1. Issue #229-1: buildFirstTurnSystemEnvelope must NOT inject QQ fast protocol for WeChat/Pet/Generic channels
 {
   const wxPrompt = buildFirstTurnSystemEnvelope('/tmp', '【微信私聊（好友：小明）】\n小明：你好呀');
   assert.ok(!wxPrompt.includes('QQ 聊天极速省流协议'), '微信/非QQ渠道不应注入 QQ 极速省流协议');
@@ -53,13 +57,12 @@ import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
   assert.ok(outboxSrc.includes('mediaKind: meta.mediaKind'), 'bridge-actions/due 应返回 mime 与 mediaKind');
 }
 
-// 4. Issue #231: Cross-platform linkedGroups memory sharing
+// 4. Issue #231: Cross-platform linkedGroups memory sharing (recall, cooldown, direction, includePeerRecent)
 {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-231-'));
   const engine = createSqliteMemoryEngine({ stateDir: tmpDir, log: () => {} });
   try {
     const now = Date.now();
-    // Seed a fact in QQ group 1001
     engine.addFact({
       scope: 'qq:group:1001',
       content: '阿明周末要去露营吃火锅',
@@ -67,6 +70,16 @@ import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
       importance: 0.9,
       nowMs: now - 60_000,
     });
+    if (typeof engine.recordEvent === 'function') {
+      engine.recordEvent({
+        scope: 'qq:group:1001',
+        userId: '90001',
+        nickname: '阿明',
+        text: '帐篷和卡式炉都已经装进后备箱啦',
+        isSelf: false,
+        nowMs: now - 30_000,
+      });
+    }
 
     const rulesBoth = [{
       id: 'link-1',
@@ -76,35 +89,38 @@ import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
       targetScope: 'wechat:group:2002',
       direction: 'both',
       maxPeerFacts: 3,
-      maxPeerChars: 240,
+      maxPeerChars: 260,
       peerRepeatCooldownMin: 30,
       shareSlang: true,
+      includePeerRecent: true,
       memberAliases: [{ qqUserId: '90001', wxUserId: 'wx_ming', note: 'QQ群阿明' }],
     }];
 
     const injected = engine.buildPromptInjection({
       scope: 'wechat:group:2002',
       query: '露营 火锅',
-      maxChars: 500,
+      maxChars: 600,
       linkedGroups: rulesBoth,
       nowMs: now,
     });
     assert.ok(injected.includes('[联动群记忆·主群]'), `联动群记忆应带 [联动群记忆·主群] 前缀，实际: ${injected}`);
     assert.ok(injected.includes('露营') || injected.includes('火锅'), '应召回源群关联事实');
+    assert.ok(injected.includes('近期原话[阿明]'), `includePeerRecent=true 时应附带近期原话，实际: ${injected}`);
 
     // Cooldown suppression: second call right away should skip recently injected peer fact
+    const rulesNoRecent = [{ ...rulesBoth[0], includePeerRecent: false }];
     const injectedAgain = engine.buildPromptInjection({
       scope: 'wechat:group:2002',
       query: '露营 火锅',
-      maxChars: 500,
-      linkedGroups: rulesBoth,
+      maxChars: 600,
+      linkedGroups: rulesNoRecent,
       nowMs: now + 5_000,
     });
     assert.ok(!injectedAgain.includes('[联动群记忆·主群]'), '冷却期内不应重复注入同一条联动群记忆');
 
     // Direction control: source_to_target should NOT flow back from target -> source
     const rulesOneWay = [{
-      ...rulesBoth[0],
+      ...rulesNoRecent[0],
       id: 'link-oneway',
       direction: 'source_to_target',
       sourceScope: 'wechat:group:2002',
@@ -113,7 +129,7 @@ import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
     const blocked = engine.buildPromptInjection({
       scope: 'wechat:group:2002',
       query: '露营 火锅',
-      maxChars: 500,
+      maxChars: 600,
       linkedGroups: rulesOneWay,
       nowMs: now + 60 * 60_000,
     });
@@ -124,4 +140,91 @@ import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
   }
 }
 
-console.log('ALL ISSUES #229/#230/#231 TESTS PASSED!');
+// 5. Issue #231: /api/memory-v2/linked-groups CRUD & Console Frontend UI Panel
+{
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-231-api-'));
+  let savedConfig = {};
+  const cfg = {
+    allow: { groups: ['1001'] },
+    socialV2: { memoryV2: { enabled: true, linkedGroups: [] } },
+  };
+  const route = createMemoryV2Routes({
+    getCfg: () => cfg,
+    ROOT: tmpRoot,
+    readConfigObject: () => ({ ...savedConfig }),
+    atomicWriteJson: (_fp, data) => { savedConfig = data; },
+    botPermissions: { getConfig: () => ({}) },
+    silenceJudge: { getStats: () => ({}), getConfig: () => ({}) },
+    sqliteMemory: {},
+    getMemContactsCached: async () => ({
+      groups: [
+        { group_id: '1001', group_name: 'QQ测试主群', platform: 'qq' },
+        { group_id: '8002', group_name: '微信联动群', platform: 'wechat' },
+      ],
+      groupMap: new Map(),
+      friendMap: new Map(),
+    }),
+    log: () => {},
+  });
+
+  const callApi = async (method, body = null, headers = {}) => {
+    let status = 200;
+    let out = null;
+    const handled = await route(
+      { method, headers },
+      {},
+      new URL('/api/memory-v2/linked-groups', DUMMY_ORIGIN),
+      {
+        readBody: async () => body,
+        sendJson: (p, st = 200) => { out = p; status = st; },
+      },
+    );
+    return { handled, status, out };
+  };
+
+  try {
+    const denied = await callApi('GET', null, { 'x-agent-token': 'tok' });
+    assert.equal(denied.status, 403);
+
+    const up = await callApi('POST', {
+      action: 'upsert',
+      item: {
+        id: 'lg_main',
+        label: '双端主群',
+        sourceScope: '1001',
+        targetScope: 'wechat:group:8002',
+        direction: 'source_to_target',
+        maxPeerFacts: 5,
+        maxPeerChars: 300,
+        peerRepeatCooldownMin: 45,
+        shareSlang: true,
+        includePeerRecent: true,
+        memberAliases: [{ qqUserId: '10086', wxUserId: 'wxid_1', note: '阿明' }],
+      },
+    });
+    assert.equal(up.status, 200);
+    assert.equal(up.out?.ok, true);
+    assert.equal(up.out.linkedGroups.length, 1);
+    assert.equal(up.out.linkedGroups[0].sourceScope, 'qq:group:1001');
+    assert.equal(up.out.linkedGroups[0].direction, 'source_to_target');
+    assert.equal(up.out.availableGroups.length, 2);
+
+    const tog = await callApi('POST', { action: 'toggle', id: 'lg_main' });
+    assert.equal(tog.out?.linkedGroups?.[0]?.enabled, false);
+    assert.equal(savedConfig.socialV2?.memoryV2?.linkedGroups?.[0]?.enabled, false);
+
+    const del = await callApi('POST', { action: 'delete', id: 'lg_main' });
+    assert.equal(del.out?.linkedGroups?.length, 0);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  const html = buildMcpConsoleHtml();
+  assert.ok(html.includes('id="memLinkedGroupsDetails"'), '控制台单文件包应包含联动群记忆折叠面板');
+  assert.ok(html.includes('id="memLgSourceInput"') && html.includes('id="memLgTargetInput"'), '面板应包含源群与目标群输入框');
+  assert.ok(html.includes('loadMemLinkedGroupsPanel'), '面板脚本应包含 loadMemLinkedGroupsPanel');
+  const kb = Buffer.byteLength(html, 'utf8') / 1024;
+  assert.ok(kb < 3500, `合入 PR #227 与联动群面板后单文件控制台体积需保持 < 3500 KB，当前=${kb.toFixed(2)} KB`);
+}
+
+console.log('ALL ISSUES #229/#230/#231 (+ PR #227 BUNDLE & UI) TESTS PASSED!');
