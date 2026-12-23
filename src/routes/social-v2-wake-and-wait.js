@@ -1431,8 +1431,35 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
         const wakesLastMinute = wakeTimes.filter((t) => nowTs - t < 60000).length;
         const wakesLastHour = wakeTimes.filter((t) => nowTs - t < 3600000).length;
         const wakeOverride = typeof ctx.resolveSessionWakeOverrideV2 === 'function' ? ctx.resolveSessionWakeOverrideV2(key) : null;
+        let wxMeta = null;
+        if (String(key).startsWith('wechat:')) {
+          const rec = ctx.whaleWechatAdapter?.idStore?.getBySessionKey?.(key)
+            || ctx.whaleWechatAdapter?.idStore?.findBySessionKey?.(key)
+            || null;
+          if (rec) {
+            wxMeta = {
+              displayName: String(rec.name || rec.nickname || rec.remark || '').trim(),
+              rawId: String(rec.wxid || rec.rawId || '').trim(),
+            };
+          } else {
+            const c = typeof ctx.getMemContactsCached === 'function' ? ctx.getMemContactsCached() : null;
+            const mKey = /^wechat:(group|private):(\S+)$/i.exec(String(key));
+            if (c && mKey) {
+              const pool = mKey[1].toLowerCase() === 'group' ? (c.groups || []) : (c.friends || []);
+              const hit = pool.find((it) => it?.platform === 'wechat' && String(it.group_id ?? it.user_id ?? it.id ?? '') === mKey[2]);
+              if (hit) {
+                wxMeta = {
+                  displayName: String(hit.group_name || hit.nickname || hit.card || hit.name || '').trim(),
+                  rawId: String(hit.rawId || hit.wxid || '').trim(),
+                };
+              }
+            }
+          }
+        }
         list.push({
           key,
+          ...(wxMeta?.displayName ? { displayName: wxMeta.displayName } : {}),
+          ...(wxMeta?.rawId ? { rawId: wxMeta.rawId } : {}),
           isAllowed: checkSessionPermitted(key),
           wakeConfig: st.wakeConfig,
           sessionWakePreset: wakeOverride?.preset || '',

@@ -128,6 +128,36 @@ export function isSendToolName(name) {
   return SEND_TOOL_RE.test(String(name ?? ''));
 }
 
+export function isSuppressedSendToolArgs(rawArgs) {
+  if (!rawArgs) return false;
+  let obj = rawArgs;
+  if (typeof rawArgs === 'string') {
+    const trimmed = rawArgs.trim();
+    if (!trimmed.startsWith('{')) return false;
+    try { obj = JSON.parse(trimmed); } catch { return false; }
+  }
+  if (!obj || typeof obj !== 'object') return false;
+  if (obj.arguments && typeof obj.arguments === 'object') obj = obj.arguments;
+  else if (typeof obj.arguments === 'string' && obj.arguments.trim().startsWith('{')) {
+    try { obj = JSON.parse(obj.arguments); } catch {}
+  } else if (obj.input && typeof obj.input === 'object') {
+    obj = obj.input;
+  }
+  return obj?.sendToChat === false || obj?.previewOnly === true;
+}
+
+export function isSuppressedSendToolResult(resultText) {
+  if (typeof resultText !== 'string') return false;
+  const trimmed = resultText.trim();
+  if (!trimmed.startsWith('{')) return false;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return parsed?.sentToChat === false || parsed?.sent === false || parsed?.previewOnly === true;
+  } catch {
+    return false;
+  }
+}
+
 export const SPACE_SPLIT_HINT = '想分多条消息时用空格分隔；不想分条就不要加空格，用标点连接。注意：中英文/数字之间的空格也会被当作分条信号。';
 export const DIRECTION_HINT = '注意：消息里的 [引用 某人：...] 表示这句话是在回应被引用的人；引用的是你的消息才是在找你，引用别人时别默认是在找你。';
 

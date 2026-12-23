@@ -82,6 +82,7 @@ export function createWhaleWeChatAdapter({
   semanticAux = null,
   reminderStore = null,
   trpgStore = null,
+  extensionManager = null,
   wechatHealth = null,
   wechatEntityIds = null,
   sessionTransportMap = null,
@@ -380,12 +381,21 @@ export function createWhaleWeChatAdapter({
   }
 
   function isCandidateAllowedByWhitelist(kind, candidates, cfg) {
+    const mode = (kind === 'group' ? cfg?.groupAccessMode : cfg?.privateAccessMode) ?? cfg?.accessMode;
+    const isBlacklist = mode === 'blacklist';
+    let checked = 0;
     for (const raw of candidates) {
       const cand = String(raw || '').trim();
       if (!cand) continue;
-      if (allowed(kind, cand, cfg, 'wechat')) return true;
+      checked += 1;
+      const ok = Boolean(allowed(kind, cand, cfg, 'wechat'));
+      if (isBlacklist) {
+        if (!ok) return false;
+      } else if (ok) {
+        return true;
+      }
     }
-    return false;
+    return isBlacklist ? checked > 0 : false;
   }
 
   function tryHandleOwnerAdminCommand(text, { sessionKey, isOwnerSpeaker }) {
@@ -719,6 +729,79 @@ export function createWhaleWeChatAdapter({
       return { status: 200, payload: cmdRes };
     }
 
+    // Issue #230: 接入扩展管理器 0-Token 斜杠命令与 onMessage 钩子
+    let extSkipAi = false;
+    let extRecordToHistory = true;
+    if (extensionManager) {
+      const extCtx = {
+        platform: 'wechat',
+        sessionKey,
+        isGroup,
+        groupId: isGroup ? String(groupNumId) : '',
+        userId: String(senderNumId),
+        senderName,
+        isOwner: isOwnerSpeaker,
+        text: effectiveText,
+        rawText: String(rawText ?? effectiveText),
+        msgId: msgId || '',
+      };
+      if (typeof extensionManager.runCommand === 'function' && String(effectiveText || '').trim().startsWith('/')) {
+        try {
+          const extCmd = await extensionManager.runCommand(effectiveText, extCtx);
+          if (extCmd?.handled) {
+            if (msgId) rememberMsgId(msgId);
+            const extReply = String(extCmd.reply ?? '').trim();
+            const extBubbles = Array.isArray(extCmd.bubbles) && extCmd.bubbles.length
+              ? extCmd.bubbles.map((b) => String(b || '').trim()).filter(Boolean)
+              : (extReply ? [extReply] : []);
+            return {
+              status: 200,
+              payload: {
+                ok: true,
+                action: extBubbles.length ? 'reply' : 'ignore',
+                commandType: 'extension',
+                reply: extReply || extBubbles.join('\n'),
+                bubbles: extBubbles,
+              },
+            };
+          }
+        } catch (err) {
+          log(`[whale-wechat] 扩展命令执行异常: ${err?.message ?? err}`);
+        }
+      }
+      if (typeof extensionManager.runHook === 'function') {
+        try {
+          const hookRes = await extensionManager.runHook('onMessage', extCtx);
+          if (hookRes && typeof hookRes === 'object') {
+            if (hookRes.recordToHistory === false) extRecordToHistory = false;
+            if (hookRes.handled || hookRes.skipAI || hookRes.skipAi) extSkipAi = true;
+            const hookReply = String(hookRes.reply ?? '').trim();
+            if (extSkipAi) {
+              if (msgId) rememberMsgId(msgId);
+              if (extRecordToHistory) {
+                recordConversationHistory({
+                  sessionKey, isGroup, groupNumId, senderNumId, senderName,
+                  text: effectiveText, isOwner: isOwnerSpeaker, isDirectToBot: false,
+                });
+              }
+              return {
+                status: 200,
+                payload: {
+                  ok: true,
+                  action: hookReply ? 'reply' : 'ignore',
+                  reply: hookReply,
+                  bubbles: hookReply ? [hookReply] : [],
+                  reason: 'extension_on_message',
+                },
+              };
+            }
+          }
+        } catch (err) {
+          log(`[whale-wechat] 扩展 onMessage 钩子异常: ${err?.message ?? err}`);
+        }
+      }
+    }
+
     const rs = readRoleState() || {};
     if (socialV2?.paused || rs.mode === 'silent') {
       return { status: 200, payload: { ok: true, action: 'ignore', reply: '', bubbles: [], reason: 'paused_or_silent' } };
@@ -751,7 +834,7 @@ export function createWhaleWeChatAdapter({
     if (trpgStore?.logs?.getActiveLog?.(sessionKey) && !/^[.。]\s*log\b/i.test(effectiveText)) {
       try {
         trpgStore.logs.appendLine(sessionKey, {
-          senderName: isOwnerPrivate ? '主人' : senderName,
+          senderName,
           userId: String(senderNumId),
           text: effectiveText,
           isSelf: false,
@@ -776,7 +859,7 @@ export function createWhaleWeChatAdapter({
           isGroup,
           groupNumId,
           senderNumId,
-          senderName: isOwnerPrivate ? '主人' : senderName,
+          senderName,
           text: effectiveText,
           isOwner: isOwnerSpeaker,
           isDirectToBot: true,
@@ -882,7 +965,7 @@ export function createWhaleWeChatAdapter({
             isGroup,
             groupNumId,
             senderNumId,
-            senderName: isOwnerPrivate ? '主人' : senderName,
+            senderName,
             text: effectiveText,
             isOwner: isOwnerSpeaker,
             isDirectToBot: true,
@@ -974,7 +1057,7 @@ export function createWhaleWeChatAdapter({
           isGroup,
           groupNumId,
           senderNumId,
-          senderName: isOwnerPrivate ? '主人' : senderName,
+          senderName,
           text: effectiveText,
           isOwner: isOwnerSpeaker,
           isDirectToBot: false,
@@ -1046,7 +1129,7 @@ export function createWhaleWeChatAdapter({
       isGroup,
       groupNumId,
       senderNumId,
-      senderName: isOwnerPrivate ? '主人' : senderName,
+      senderName,
       text: effectiveText,
       isOwner: isOwnerSpeaker,
       isDirectToBot: isAddressed,
@@ -1597,7 +1680,7 @@ export function createWhaleWeChatAdapter({
     }
   }
 
-  async function handleHttpRequest(req, _res, urlObj, { readBody, sendJson, isLoopback = false }) {
+  async function handleHttpRequest(req, res, urlObj, { readBody, sendJson, isLoopback = false }) {
     const pathname = String(urlObj?.pathname || '').replace(/\/+$/, '') || '/';
     if (!isWhaleProtocolPath(pathname)) return false;
 
@@ -1916,7 +1999,7 @@ export function createWhaleWeChatAdapter({
       return true;
     }
 
-    return handleOutboxHttpRoutes(req, urlObj, pathname, wCfg, { readBody, sendJson, isLoopback });
+    return handleOutboxHttpRoutes(req, urlObj, pathname, wCfg, { res, readBody, sendJson, isLoopback });
   }
 
   function requestContactsRefresh() {

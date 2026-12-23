@@ -1,4 +1,5 @@
 import { applyFastAffection } from '../affection-mood.js';
+import { isSuppressedSendToolArgs, isSuppressedSendToolResult } from './bootstrap-fs-and-lock.js';
 import { recordGenerated, rememberGeneratedCallTask, takeGeneratedCallTask } from '../generated-preview.js';
 import { sessionSendConfig } from '../send-limits.js';
 import { buildAssistantStickerRecord, evaluateContinuationRateLimit, hasRecentCrossChannelEcho, raceAutoVoiceWithTimeout, resolveAutoVoiceTimeoutMs } from './outbound-reply-pipeline.js';
@@ -318,14 +319,15 @@ export function createMuxAndNoticeRuntime({
             }
             if (frame.event.type === 'tool/call') {
               const toolName = String(frame.event.data?.name ?? '');
-              if (toolName && !isSendToolName(toolName)) nonSendToolCounts.set(frame.sessionId, (nonSendToolCounts.get(frame.sessionId) || 0) + 1);
               const callId = frame.event.data?.callId;
               const rawArgs = frame.event.data?.arguments ?? frame.event.data?.input ?? frame.event.data;
+              const effectiveSendCall = isSendToolName(toolName) && !isSuppressedSendToolArgs(rawArgs);
+              if (toolName && !effectiveSendCall) nonSendToolCounts.set(frame.sessionId, (nonSendToolCounts.get(frame.sessionId) || 0) + 1);
               if (key) observeFactCheckToolCall(pendingFactCheckByKey?.get(key), toolName, callId, rawArgs);
               const args = sanitizeToolArgs(rawArgs);
               appendToolLog({ type: 'call', time: new Date().toISOString(), key, sessionId: frame.sessionId, tool: toolName, args });
               if (callId != null) {
-                if (isSendToolName(toolName)) {
+                if (effectiveSendCall) {
                   let pendingSet = pendingSendToolCalls.get(frame.sessionId);
                   if (!pendingSet) pendingSendToolCalls.set(frame.sessionId, (pendingSet = new Set()));
                   pendingSet.add(callId);
@@ -367,7 +369,9 @@ export function createMuxAndNoticeRuntime({
                   pendingSet.delete(callId);
                   if (pendingSet.size === 0) pendingSendToolCalls.delete(frame.sessionId);
                   if (!resultError) {
-                    sendToolSucceededSessions.add(frame.sessionId);
+                    if (!isSuppressedSendToolResult(resultBlock?.text)) {
+                      sendToolSucceededSessions.add(frame.sessionId);
+                    }
                   } else {
                     const liveClock = wakeTimings.get(frame.sessionId)?.clock;
                     if (liveClock) liveClock.sendFailed = true;

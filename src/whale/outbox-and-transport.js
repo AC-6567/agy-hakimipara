@@ -686,7 +686,72 @@ export function createWhaleOutboxAndTransport({
       || matchIter(bridgeActionQueue.values(), (it) => [it.chatUsername, it.chat]);
   }
 
-  async function handleOutboxHttpRoutes(req, urlObj, pathname, wCfg, { readBody, sendJson, isLoopback = false }) {
+  function inferWhaleMediaMeta(fileName = '', fallbackMime = '') {
+    const ext = path.extname(String(fileName || '')).toLowerCase();
+    const map = {
+      '.png': ['image/png', 'image'],
+      '.jpg': ['image/jpeg', 'image'],
+      '.jpeg': ['image/jpeg', 'image'],
+      '.gif': ['image/gif', 'image'],
+      '.webp': ['image/webp', 'image'],
+      '.bmp': ['image/bmp', 'image'],
+      '.mp4': ['video/mp4', 'video'],
+      '.mov': ['video/quicktime', 'video'],
+      '.webm': ['video/webm', 'video'],
+      '.mp3': ['audio/mpeg', 'audio'],
+      '.wav': ['audio/wav', 'audio'],
+      '.ogg': ['audio/ogg', 'audio'],
+      '.pdf': ['application/pdf', 'file'],
+      '.txt': ['text/plain; charset=utf-8', 'file'],
+      '.json': ['application/json; charset=utf-8', 'file'],
+      '.zip': ['application/zip', 'file'],
+    };
+    if (map[ext]) return { mime: map[ext][0], mediaKind: map[ext][1] };
+    const cleanMime = String(fallbackMime || '').trim().toLowerCase();
+    if (cleanMime.startsWith('image/')) return { mime: cleanMime, mediaKind: 'image' };
+    if (cleanMime.startsWith('video/')) return { mime: cleanMime, mediaKind: 'video' };
+    if (cleanMime.startsWith('audio/')) return { mime: cleanMime, mediaKind: 'audio' };
+    return { mime: cleanMime || 'application/octet-stream', mediaKind: 'file' };
+  }
+
+  function serveSafeStagedFile(res, stagedPath, { maxBytes = 50 * 1024 * 1024, fileName = '', mime = '', sendJson }) {
+    if (!res || typeof res.writeHead !== 'function') {
+      sendJson({ ok: false, error: 'response_stream_unavailable' }, 500);
+      return true;
+    }
+    const cleanPath = String(stagedPath || '').trim();
+    if (!cleanPath) {
+      sendJson({ ok: false, error: 'file_not_found' }, 404);
+      return true;
+    }
+    let lst;
+    try {
+      lst = fs.lstatSync(cleanPath);
+    } catch {
+      sendJson({ ok: false, error: 'file_not_found' }, 404);
+      return true;
+    }
+    if (lst.isSymbolicLink() || !lst.isFile()) {
+      sendJson({ ok: false, error: 'invalid_staged_file' }, 403);
+      return true;
+    }
+    if (lst.size > maxBytes) {
+      sendJson({ ok: false, error: 'file_too_large' }, 413);
+      return true;
+    }
+    const meta = inferWhaleMediaMeta(fileName || path.basename(cleanPath), mime);
+    const buf = fs.readFileSync(cleanPath);
+    res.writeHead(200, {
+      'Content-Type': meta.mime,
+      'Content-Length': String(buf.length),
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.end(buf);
+    return true;
+  }
+
+  async function handleOutboxHttpRoutes(req, urlObj, pathname, wCfg, { res = null, readBody, sendJson, isLoopback = false }) {
     const isReadOnlyPoll = req.method === 'GET' && (
       pathname === '/api/care/due'
       || pathname === '/api/care'
@@ -702,6 +767,22 @@ export function createWhaleOutboxAndTransport({
     if (!auxAuth.ok) {
       sendJson({ ok: false, error: auxAuth.error }, auxAuth.status || 401);
       return true;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/stickers/file') {
+      pruneExpiredOutboxItems();
+      const id = String(urlObj?.searchParams?.get('id') ?? '').trim();
+      const job = id ? stickerJobs.get(id) : null;
+      if (!job || !job.stagedFilePath) {
+        sendJson({ ok: false, error: 'sticker_job_not_found' }, 404);
+        return true;
+      }
+      return serveSafeStagedFile(res, job.stagedFilePath, {
+        maxBytes: typeof MAX_STICKER_STAGE_BYTES === 'number' ? MAX_STICKER_STAGE_BYTES : 20 * 1024 * 1024,
+        fileName: job.fileName || path.basename(job.stagedFilePath),
+        mime: job.mime || '',
+        sendJson,
+      });
     }
 
     if (req.method === 'GET' && pathname === '/api/stickers/pending') {
@@ -913,10 +994,11 @@ export function createWhaleOutboxAndTransport({
       for (const act of bridgeActionQueue.values()) {
         if (act.claimedAt > 0 && now - act.claimedAt < 45_000) continue;
         act.claimedAt = now;
+        const meta = act.path ? inferWhaleMediaMeta(act.fileName || act.path, act.mime || '') : null;
         items.push({
           id: act.id,
           kind: act.kind,
-          ...(act.path ? { path: act.path, fileName: act.fileName } : {}),
+          ...(act.path ? { path: act.path, fileName: act.fileName, mime: meta.mime, mediaKind: meta.mediaKind } : {}),
           ...(act.patId ? { patId: act.patId } : {}),
           chat: act.chat,
           chatUsername: act.chatUsername,
@@ -925,6 +1007,22 @@ export function createWhaleOutboxAndTransport({
       }
       sendJson({ ok: true, items }, 200);
       return true;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/wechat/whale/bridge-actions/file') {
+      pruneExpiredOutboxItems();
+      const id = String(urlObj?.searchParams?.get('id') ?? '').trim();
+      const act = id ? bridgeActionQueue.get(id) : null;
+      if (!act || !act.stagedFilePath) {
+        sendJson({ ok: false, error: 'bridge_action_not_found' }, 404);
+        return true;
+      }
+      return serveSafeStagedFile(res, act.stagedFilePath, {
+        maxBytes: 50 * 1024 * 1024,
+        fileName: act.fileName || path.basename(act.stagedFilePath),
+        mime: act.mime || '',
+        sendJson,
+      });
     }
 
     if (req.method === 'POST' && pathname === '/api/wechat/whale/bridge-actions/ack') {

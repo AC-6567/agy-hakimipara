@@ -117,7 +117,7 @@ try {
     sampleMp4 = fs.readFileSync(genPath);
   }
 
-  let fakeNow = Date.UTC(2026, 11, 22, 12, 0, 0);
+  let fakeNow = Date.now();
 
   // A) 首次原生观看（4 分钟视频，群友身份 -> full，<=28MB 零转码直存，1 天视频缓存 + 3 天笔记缓存）
   const first = await prepareLocalVideoWithCache({
@@ -167,6 +167,7 @@ try {
   let lastFetchMaxBytes = 0;
   const routes = createWaitAndInspectRoutes({
     STATE_DIR: stateDir,
+    now: () => fakeNow,
     currentMode: 'reserved2',
     cfg: { socialV2: { tools: { getImages: true } } },
     canonicalV2Key: (k) => k,

@@ -6,6 +6,7 @@
  * - 断线快照 records 折叠为已完成回合并串行补发 chat / closed-agent 消息
  */
 import path from 'node:path';
+import { isSuppressedSendToolArgs, isSuppressedSendToolResult } from './bootstrap-fs-and-lock.js';
 
 export function createDeliveryCursorManager({
   stateDir,
@@ -150,13 +151,18 @@ export function createDeliveryCursorManager({
         }
       } else if (event.type === 'tool/call') {
         const callId = event.data?.callId;
-        if (callId != null) callNames.set(String(callId), String(event.data?.name ?? ''));
+        const rawArgs = event.data?.arguments ?? event.data?.input ?? event.data;
+        if (callId != null) {
+          callNames.set(String(callId), isSuppressedSendToolArgs(rawArgs) ? '' : String(event.data?.name ?? ''));
+        }
       } else if (event.type === 'tool/result') {
         const callId = event.data?.message?.source?.callId;
         const toolName = callId != null ? callNames.get(String(callId)) ?? '' : '';
         const resultBlock = event.data?.message?.content?.[0];
         const isError = event.data?.message?.isError === true || resultBlock?.isError === true;
-        if (!isError && isSendToolName(toolName)) current.sendToolSucceeded = true;
+        if (!isError && isSendToolName(toolName) && !isSuppressedSendToolResult(resultBlock?.text)) {
+          current.sendToolSucceeded = true;
+        }
         if (callId != null) callNames.delete(String(callId));
       } else if (event.type === 'turn/end') {
         if (String(event.data?.turn ?? '') !== current.turn) continue;

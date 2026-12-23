@@ -2225,7 +2225,10 @@ async function renderV2WakeMonitor({ useCache = false } = {}) {
     const maxHour = Number(lim.maxWakePerHour) || 0;
     const recProb = Number(lim.recommendedProbability ?? 0.05);
     const isGroupWakeKey = (k) => /^(?:(?:qq|wechat):)?group:/.test(String(k || ''));
-    const getName = (k) => (typeof getLiveSessionDisplayName === 'function' ? String(getLiveSessionDisplayName(k) || '') : '');
+    const getName = (k, c = null) => {
+      if (c && c.displayName) return String(c.displayName);
+      return typeof getLiveSessionDisplayName === 'function' ? String(getLiveSessionDisplayName(k) || '') : '';
+    };
     const scopeVal = document.getElementById('v2WakeScopeSelect')?.value || 'allowed_groups';
     const sortVal = document.getElementById('v2WakeSortSelect')?.value || 'wakes_desc';
     const pageSize = Math.max(5, Math.min(100, Number(document.getElementById('v2WakePageSize')?.value) || 10));
@@ -2235,7 +2238,7 @@ async function renderV2WakeMonitor({ useCache = false } = {}) {
       const permitted = c.isAllowed !== false;
       if (scopeVal === 'allowed_groups' && (!isGrp || !permitted)) return false;
       if (scopeVal === 'allowed_all' && !permitted) return false;
-      return !searchQ || `${getName(c.key)} ${c.key}`.toLowerCase().includes(searchQ);
+      return !searchQ || `${getName(c.key, c)} ${c.rawId || ''} ${c.key}`.toLowerCase().includes(searchQ);
     });
     if (sumEl) {
       const gM = (r.groupAccessMode ?? r.accessMode) === 'blacklist' ? 'blacklist' : 'whitelist';
