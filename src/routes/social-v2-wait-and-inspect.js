@@ -569,8 +569,7 @@ export function createWaitAndInspectRoutes(ctx) {
           if (!Array.isArray(msgs) || !ctx.messageMediaStore) return;
           const storeKeys = [...new Set([key, target.key, ctx.canonicalV2Key?.(key)].filter(Boolean))];
           for (const m of msgs) {
-            if (!m || typeof m !== 'object' || !Array.isArray(m.media)) continue;
-            if (!m.media.some((it) => it && (it.kind === 'video' || it.kind === 'audio'))) continue;
+            if (!m || typeof m !== 'object' || !Array.isArray(m.media) || m.media.length === 0) continue;
             const syntheticRef = m.messageId ? String(m.messageId) : `fwd_${fwdId}_${m.index}`;
             m.mediaMessageId = syntheticRef;
             for (const sk of storeKeys) {
@@ -610,7 +609,7 @@ export function createWaitAndInspectRoutes(ctx) {
         for (const fid of nestedIds) {
           try {
             const ndata = await fwdBot.raw('get_forward_msg', { id: fid });
-            const nfmt = formatForwardResponse(ndata, { maxMessages: 3, maxCharsPerMessage: 120 });
+            const nfmt = formatForwardResponse(ndata, { maxMessages: 30, maxCharsPerMessage: 120 });
             for (const nm of nfmt.messages || []) {
               for (const nfid of nm.nestedForwardIds || []) remember(nfid);
             }
@@ -653,15 +652,34 @@ export function createWaitAndInspectRoutes(ctx) {
           sendJson({ ok: false, error: '媒体不在当前会话已读取的转发节点中' }, 403);
           return true;
         }
-        media.push({ ...record.media });
+        const dispIdx = Number(requested?._displayIndex);
+        media.push({
+          ...record.media,
+          ...(Number.isInteger(dispIdx) && dispIdx > 0 ? { _displayIndex: dispIdx } : {}),
+        });
+      }
+      const rawFwdSlice = body.sliceIndex;
+      let fwdSliceIndex = null;
+      if (rawFwdSlice !== undefined && rawFwdSlice !== null && String(rawFwdSlice).trim() !== '') {
+        const parsedFwdSlice = Number(rawFwdSlice);
+        if (!Number.isInteger(parsedFwdSlice) || parsedFwdSlice < 1 || parsedFwdSlice > 40) {
+          sendJson({ ok: false, error: 'sliceIndex 必须是 1~40 的正整数' }, 400);
+          return true;
+        }
+        fwdSliceIndex = parsedFwdSlice;
       }
       if (!media.length) { sendJson({ ok: true, key, media: [], images: [], videos: [] }); return true; }
       try {
         const visualMedia = media.filter((m) => m.kind !== 'video' && m.kind !== 'audio');
         const videoMedia = media.filter((m) => m.kind === 'video').slice(0, 2);
-        const fwdInlineBudget = visualMedia.length > 1 ? MULTI_IMAGE_INLINE_MCP_BYTES : DEFAULT_INLINE_MCP_TOTAL_BYTES;
+        const fwdInlineBudget = visualMedia.length > 1 ? MULTI_IMAGE_INLINE_MCP_BYTES : 126 * 1024;
         const images = visualMedia.length
-          ? await ctx.fetchMediaData(visualMedia, { sessionKey: canonKey || key, maxTotalModelBytes: fwdInlineBudget })
+          ? await ctx.fetchMediaData(visualMedia, {
+              sessionKey: canonKey || key,
+              maxTotalModelBytes: fwdInlineBudget,
+              ...(fwdSliceIndex !== null ? { sliceIndex: fwdSliceIndex } : {}),
+              autoSliceLongImage: body.autoSliceLongImage !== false,
+            })
           : [];
         const videos = [];
         if (videoMedia.length) {
@@ -1203,6 +1221,17 @@ export function createWaitAndInspectRoutes(ctx) {
         }
         selectedIndex = parsedIdx === 0 ? 1 : parsedIdx;
       }
+      const rawSliceParam = url.searchParams.get('sliceIndex') ?? url.searchParams.get('slice');
+      let selectedSliceIndex = null;
+      if (rawSliceParam !== null && String(rawSliceParam).trim() !== '') {
+        const parsedSlice = Number(rawSliceParam);
+        if (!Number.isInteger(parsedSlice) || parsedSlice < 1 || parsedSlice > 40) {
+          sendJson({ ok: false, error: 'sliceIndex 必须是 1~40 的正整数（1 表示第 1 段）' }, 400);
+          return true;
+        }
+        selectedSliceIndex = parsedSlice;
+        if (selectedIndex === null) selectedIndex = 1;
+      }
       let unreadSummary = null;
       const v2State = ctx.socialV2?.conversations?.get(key);
       if (v2State && Array.isArray(v2State.unread) && v2State.unread.length > 0) {
@@ -1247,7 +1276,10 @@ export function createWaitAndInspectRoutes(ctx) {
         const images = await ctx.fetchMediaData(targetMedia, {
           sessionKey: target.key,
           maxTotalModelBytes: inlineByteBudget,
+          ...(selectedSliceIndex !== null ? { sliceIndex: selectedSliceIndex } : {}),
+          autoSliceLongImage: true,
         });
+        const hasLongImage = images.some((it) => it?.isLongImage === true);
         const usedRawBytes = images.reduce(
           (sum, it) => sum + (typeof it?.data === 'string' ? Math.ceil((it.data.length * 3) / 4) : 0),
           0,
@@ -1256,7 +1288,7 @@ export function createWaitAndInspectRoutes(ctx) {
           ? v2State.recentMessages.filter((m) => m && !m.isSelf).slice(-3).map((m) => String(m.plain || m.text || '')).join('\n')
           : '';
         let selfReferenceImage = null;
-        if (!isMultiInlineBatch && typeof ctx.getSelfAvatarThumbForSession === 'function' && usedRawBytes < 96 * 1024) {
+        if (!isMultiInlineBatch && !hasLongImage && selectedSliceIndex === null && typeof ctx.getSelfAvatarThumbForSession === 'function' && usedRawBytes < 96 * 1024) {
           try {
             const candidateThumb = await ctx.getSelfAvatarThumbForSession(target.key, images, recentMsgText);
             const thumbRawBytes = typeof candidateThumb?.data === 'string'
@@ -1273,6 +1305,8 @@ export function createWaitAndInspectRoutes(ctx) {
           messageId,
           totalImages: visualMedia.length,
           ...(selectedIndex !== null ? { selectedIndex } : {}),
+          ...(selectedSliceIndex !== null ? { selectedSliceIndex } : {}),
+          ...(hasLongImage ? { hasLongImage: true } : {}),
           replyDigest: createHash('sha256').update(`${key}:${messageId}:${images.length}`).digest('hex').slice(0, 8),
           media: mediaClean,
           images,

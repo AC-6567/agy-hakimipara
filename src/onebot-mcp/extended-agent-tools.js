@@ -216,21 +216,23 @@ if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.setStickerR
 if (cfg.socialV2?.tools?.getForwardMsg !== false) {
   server.tool(
     'qq_get_forward_msg',
-    '查看当前会话中出现的合并转发消息/聊天记录内容（只读）。当消息文本里出现 `[转发消息 id=...]`，或 `qq_get_unread_messages` / `qq_get_recent_messages` / `qq_get_message_detail` 返回的某条消息带 `forwardIds` / `hasForward: true` 时调用。只能查看当前会话确实收到过的转发消息 id，不能任意读取。返回内容会包含每条消息的 text、media（图片/表情/视频/语音元数据）与 nestedForwardIds：如果合并转发里有图片，会直接把最多 5 张图片以图像内容返回给视觉模型；如果合并转发里有视频，会自动拉取压缩到受控缓存目录并返回 `filePath`（拿到后请立即调用内置 `read_file(Path=filePath)` 原生观看连续画面与声音，或按节点 `mediaMessageId` 调 `qq_get_message_video`）；如果有嵌套合并转发，会附带嵌套 id 与预览。',
+    '查看当前会话中出现的合并转发消息/分享聊天记录内容（只读）。当消息文本里出现 `[转发消息 id=...]`，或消息带 `forwardIds` / `hasForward: true` 时调用。只能查看当前会话确实收到过的转发消息 id。返回内容包含每条消息的 text、media（含节点 `mediaMessageId`）与 nestedForwardIds：**合并转发内的图片按每批 5 张内联返回**（若总图片超过 5 张，返回头会明确提示剩余张数，传 `imageOffset=5, 10, 15…` 即可翻页读完所有图片，翻页自动省略重复聊天文本省 token；若某张细节需放大可传 `imageIndex=1..总图数`；若某张是超长截图 `isLongImage=true`，可传 `imageIndex=N, sliceIndex=2..M` 按段高清阅读）；视频自动落盘受控缓存目录返回 `filePath` 供 `read_file` 原生观看。',
     {
       key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-      id: z.union([z.string(), z.number()]).describe('合并转发消息 id（来自消息里的 [转发消息 id=...] 或 forwardIds 数组；也兼容 forwardId/messageId 别名）')
+      id: z.union([z.string(), z.number()]).describe('合并转发消息 id（来自消息里的 [转发消息 id=...] 或 forwardIds 数组；也兼容 forwardId/messageId 别名）'),
+      imageOffset: z.number().int().min(0).max(500).optional().describe('可选：当合并转发内图片超过 5 张时，传 5、10、15… 分页读取后续批次图片（默认 0 返回第 1~5 张）'),
+      imageIndex: z.number().int().min(1).max(500).optional().describe('可选：单独高清放大查看合并转发内第 N 张图片（1..总图数），或配合 sliceIndex 分段看超长图'),
+      sliceIndex: z.number().int().min(1).max(40).optional().describe('可选：当合并转发内某张图为超长截图（isLongImage=true）时，配合 imageIndex 传 1..sliceCount 按段高清阅读'),
     },
-    async ({ key, token, id }) => {
+    async ({ key, token, id, imageOffset, imageIndex, sliceIndex }) => {
       try {
         const q = new URLSearchParams({ key, id: String(id) });
         const data = await agentApi(`/api/socialV2/forward-message?${q.toString()}`, {
           headers: { 'x-agent-token': token },
           timeoutMs: 120000
         });
-        const content = [{ type: 'text', text: serializeModelData(data) }];
-        // 收集所有层级的图片/表情与短视频元数据（含嵌套预览），图片最多 5 张、视频最多 2 段。
+        // 收集所有层级的图片/表情与短视频元数据（含嵌套预览），保留全局 1-based 图片序号支持翻页与单张放大。
         const images = [];
         const videos = [];
         const seen = new Set();
@@ -249,7 +251,7 @@ if (cfg.socialV2?.tools?.getForwardMsg !== false) {
               if (media.kind === 'video') {
                 videos.push(media);
               } else {
-                images.push(media);
+                images.push({ ...media, _displayIndex: images.length + 1 });
               }
             }
           }
@@ -258,15 +260,78 @@ if (cfg.socialV2?.tools?.getForwardMsg !== false) {
         if (Array.isArray(data?.nestedPreviews)) {
           for (const np of data.nestedPreviews) collectMedia(np?.messages);
         }
-        const MAX_IMAGES = 5;
+        const PAGE_SIZE = 5;
         const MAX_VIDEOS = 2;
-        const pickedImages = images.slice(0, MAX_IMAGES);
-        const pickedVideos = videos.slice(0, MAX_VIDEOS);
+        const hasZoomIndex = imageIndex !== undefined && imageIndex !== null;
+        const hasSliceIndex = sliceIndex !== undefined && sliceIndex !== null;
+        const startOffset = Number.isInteger(imageOffset) && imageOffset > 0 ? imageOffset : 0;
+        const isFollowUpImagePage = hasZoomIndex || hasSliceIndex || startOffset > 0;
+        if (hasZoomIndex && (imageIndex < 1 || imageIndex > Math.max(1, images.length))) {
+          return {
+            content: [{
+              type: 'text',
+              text: images.length === 0
+                ? `合并转发 ${id} 内没有可读取的图片`
+                : `imageIndex=${imageIndex} 超出合并转发 ${id} 的图片总数（共 ${images.length} 张，有效范围 1~${images.length}）`,
+            }],
+            isError: images.length > 0,
+          };
+        }
+        if (!hasZoomIndex && startOffset > 0 && startOffset >= images.length) {
+          return {
+            content: [{
+              type: 'text',
+              text: `imageOffset=${startOffset} 已超出合并转发 ${id} 的图片总数（共 ${images.length} 张，已全部读完）`,
+            }],
+          };
+        }
+        const effectiveZoomIdx = hasZoomIndex ? imageIndex : (hasSliceIndex && images.length >= 1 ? 1 : null);
+        const pickedImages = effectiveZoomIdx !== null
+          ? (images[effectiveZoomIdx - 1] ? [images[effectiveZoomIdx - 1]] : [])
+          : images.slice(startOffset, startOffset + PAGE_SIZE);
+        const pickedVideos = isFollowUpImagePage ? [] : videos.slice(0, MAX_VIDEOS);
+        const pageStartNo = effectiveZoomIdx !== null
+          ? effectiveZoomIdx
+          : (pickedImages.length ? pickedImages[0]._displayIndex : 0);
+        const pageEndNo = effectiveZoomIdx !== null
+          ? effectiveZoomIdx
+          : (pickedImages.length ? pickedImages[pickedImages.length - 1]._displayIndex : 0);
+        const hasMoreImages = effectiveZoomIdx === null && pageEndNo > 0 && pageEndNo < images.length;
+        const nextImageOffset = hasMoreImages ? pageEndNo : null;
+        const content = [{
+          type: 'text',
+          text: isFollowUpImagePage
+            ? serializeModelData({
+                ok: true,
+                key,
+                id: String(id),
+                totalMessages: data?.total ?? (Array.isArray(data?.messages) ? data.messages.length : 0),
+                totalImages: images.length,
+                returnedImageRange: pickedImages.length ? [pageStartNo, pageEndNo] : [],
+                hasMoreImages,
+                nextImageOffset,
+                ...(hasSliceIndex ? { requestedSliceIndex: sliceIndex } : {}),
+                note: '翻页/单张精读模式已省略重复转发文本以节省上下文 token',
+              })
+            : serializeModelData({
+                ...data,
+                totalImages: images.length,
+                returnedImageRange: pickedImages.length ? [pageStartNo, pageEndNo] : [],
+                hasMoreImages,
+                nextImageOffset,
+              }),
+        }];
         const imageTexts = [];
         const videoTexts = [];
+        const longForwardHints = [];
         const fetchForwardMediaBatch = (batch) => agentApi('/api/socialV2/forward-media', {
           method: 'POST',
-          body: JSON.stringify({ key, media: batch }),
+          body: JSON.stringify({
+            key,
+            media: batch,
+            ...(hasSliceIndex ? { sliceIndex } : {}),
+            autoSliceLongImage: true,
+          }),
           headers: { 'x-agent-token': token },
           timeoutMs: 180000,
         });
@@ -291,6 +356,12 @@ if (cfg.socialV2?.tools?.getForwardMsg !== false) {
               if (img?.data && img?.mimeType) {
                 content.push({ type: 'image', mimeType: img.mimeType, data: img.data });
                 imageTexts.push(`[转发内图片${img.index != null ? ' ' + img.index : ''}${img.text ? ' ' + img.text : ''}]`);
+                if (img.isLongImage === true) {
+                  const sz = img.originalSize ? `${img.originalSize.width}×${img.originalSize.height}` : '超长比例';
+                  if (img.hasMoreSlices && img.nextSliceIndex) {
+                    longForwardHints.push(`【转发内超长图分段提示（图片 ${img.index}：当前第 ${img.sliceIndex}/${img.sliceCount} 段，原图 ${sz}）】后续第 ${img.nextSliceIndex}~${img.sliceCount} 段尚未展示，继续往下读该长图请调用 qq_get_forward_msg(key=${JSON.stringify(key)}, id=${JSON.stringify(String(id))}, imageIndex=${img.index}, sliceIndex=${img.nextSliceIndex})！`);
+                  }
+                }
               } else {
                 imageTexts.push(`[转发内图片${img.index != null ? ' ' + img.index : ''}（${img.text || '获取失败'}）]`);
               }
@@ -327,7 +398,17 @@ if (cfg.socialV2?.tools?.getForwardMsg !== false) {
           headerBlocks.push(`合并转发 ${id} 的视频内容（${videoTexts.length} 项）：\n${videoTexts.join('\n')}`);
         }
         if (imageTexts.length) {
-          headerBlocks.push(`合并转发 ${id} 的图片内容（${imageTexts.length} 项）：\n${imageTexts.join('\n')}`);
+          const rangeLabel = images.length > imageTexts.length && pageStartNo > 0
+            ? `第 ${pageStartNo}~${pageEndNo} 张 / 共 ${images.length} 张`
+            : `${imageTexts.length} 项`;
+          let imgBlock = `合并转发 ${id} 的图片内容（${rangeLabel}）：\n${imageTexts.join('\n')}`;
+          if (hasMoreImages && nextImageOffset !== null) {
+            imgBlock += `\n\n【转发内还有未读图片（已返回第 ${pageStartNo}~${pageEndNo} / 共 ${images.length} 张）】受单次内联体积上限保护每批最多返回 ${PAGE_SIZE} 张；**后面还有第 ${pageEndNo + 1}~${images.length} 张图片尚未查看**！请继续调用 qq_get_forward_msg(key=${JSON.stringify(key)}, id=${JSON.stringify(String(id))}, imageOffset=${nextImageOffset}) 翻看剩余图片（若某张细节看不清可传 imageIndex=1..${images.length} 单独放大，超长截图可加 sliceIndex=1..M 分段阅读）。`;
+          }
+          if (longForwardHints.length) {
+            imgBlock += `\n\n${longForwardHints.join('\n')}`;
+          }
+          headerBlocks.push(imgBlock);
         }
         if (headerBlocks.length) {
           content.unshift({ type: 'text', text: headerBlocks.join('\n\n') });

@@ -305,7 +305,10 @@ export function createMuxAndNoticeRuntime({
               nonSendToolCounts.delete(frame.sessionId);
               const timing = frame.event.data?.wakeTiming;
               const receipt = currentMode === 'reserved2' ? beginTextReceipt(socialV2.conversations.get(key)) : null;
-              const voicePlan = currentMode === 'reserved2' && key ? rollTurnAutoVoicePlan(key) : { reserved: false, preRoll: undefined };
+              const stForVoice = currentMode === 'reserved2' && key ? getSocialV2State?.(key) : null;
+              const pendingVoice = stForVoice?._pendingAutoVoicePlan;
+              if (stForVoice) stForVoice._pendingAutoVoicePlan = null;
+              const voicePlan = currentMode === 'reserved2' && key ? ((pendingVoice && (Date.now() - (Number(pendingVoice.at) || 0)) < 120_000) ? pendingVoice : rollTurnAutoVoicePlan(key)) : { reserved: false, preRoll: undefined };
               wakeTimings.set(frame.sessionId, { timing, receipt, guidedWake: frame.event.data?.guidedWake === true, priority: frame.event.data?.priority, clock: frame.event.data?.[TURN_CLOCK], turn: frame.event.data?.turn, backend: String(frame.event.data?.backend || ''), autoVoiceReserved: voicePlan.reserved, autoVoicePreRoll: voicePlan.preRoll, imageTask: key ? (getSocialV2State?.(key)?._activeImageTask ?? null) : null, imageLease: key ? (activeTurnReadOnlyLeases?.get?.(canonicalV2Key(key) || key) ?? null) : null });
               const startedAt = Number(frame.event.time);
               v2TurnStartAt.set(frame.sessionId, timing && startedAt >= timing.enqueuedAt ? startedAt : Date.now());
@@ -1033,7 +1036,8 @@ export function createMuxAndNoticeRuntime({
                                     let avGuard = null;
                                     try {
                                       const autoVoiceTimeoutMs = resolveAutoVoiceTimeoutMs(cfg.socialV2?.smartChime, cfg.socialV2?.voice?.tts);
-                                      const vRes = await raceAutoVoiceWithTimeout((signal, guard) => { avGuard = guard; return speakVoiceV2(key, bubbles[0], { signal, autoVoiceGuard: guard, isAutoVoice: true }); }, autoVoiceTimeoutMs);
+                                      const autoVoiceTone = String(fastEnv.voiceTone || '').trim();
+                                      const vRes = await raceAutoVoiceWithTimeout((signal, guard) => { avGuard = guard; return speakVoiceV2(key, bubbles[0], { signal, autoVoiceGuard: guard, isAutoVoice: true, ...(autoVoiceTone ? { instructions: autoVoiceTone } : {}) }); }, autoVoiceTimeoutMs);
                                       if (vRes?.ok) {
                                         autoVoiceHandled = true;
                                         fastReplyFirstSentAt = Date.now();

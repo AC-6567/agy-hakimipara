@@ -886,7 +886,8 @@ export function createSocialV2CoreRoutes(ctx) {
               const autoVoiceTimeoutMs = resolveAutoVoiceTimeoutMs(ctx.cfg.socialV2?.smartChime, ctx.cfg.socialV2?.voice?.tts);
               const vRes = await raceAutoVoiceWithTimeout((signal, guard) => {
                 avGuard = guard;
-                return ctx.speakVoiceV2(key, messages[0], { signal, autoVoiceGuard: guard, isAutoVoice: true });
+                const reqTone = typeof body?.voiceTone === 'string' && body.voiceTone.trim() ? body.voiceTone.trim() : (typeof body?.instructions === 'string' ? body.instructions.trim() : '');
+                return ctx.speakVoiceV2(key, messages[0], { signal, autoVoiceGuard: guard, isAutoVoice: true, ...(reqTone ? { instructions: reqTone } : {}) });
               }, autoVoiceTimeoutMs);
               if (vRes?.ok) {
                 autoVoiceResult = vRes;

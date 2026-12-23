@@ -619,6 +619,14 @@ export function resolveRoleTtsConfig(baseConfig = {}, roleName = '') {
   };
 }
 
+export const EXPRESSIVE_TTS_ENGINES = Object.freeze(['dashscope', 'breeze', 'fish']);
+
+export function supportsDynamicTtsInstructions(baseConfig = {}, roleName = '') {
+  const resolved = resolveRoleTtsConfig(baseConfig, roleName);
+  if (resolved.blockedByStrictRole) return false;
+  return EXPRESSIVE_TTS_ENGINES.includes(String(resolved.config?.engine || '').trim().toLowerCase());
+}
+
 export function maskTtsConfig(cfg = {}) {
   const norm = normalizeTtsConfig(cfg);
   const { doubaoApiKey, geminiApiKey, googlecloudApiKey, breezeApiKey, fishApiKey, dashscopeApiKey, openaiApiKey, ...rest } = norm;

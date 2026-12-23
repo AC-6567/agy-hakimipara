@@ -362,10 +362,17 @@ export function createBilibiliRoutes(ctx) {
       };
 
       const ownerOrConsoleKinds = new Set(['console', 'desktop-owner', 'qq-owner', 'bili-owner-dm']);
+      const formatBiliTokenError = () => {
+        const providedTok = req.headers['x-agent-token'] !== undefined ? String(req.headers['x-agent-token'] || '').trim() : '';
+        if (!providedTok) {
+          return '缺少必填参数 token（请在参数中传入当前唤醒提示里的会话令牌 token，无需传 key；agent token 无效或未授权）';
+        }
+        return 'agent token 无效或未授权（传入的 token 已失效或与当前会话不匹配，无需传 key）';
+      };
       const rejectIfBiliDisabledOrInvalid = () => {
         const caller = resolveBiliCaller();
         if (!caller?.valid) {
-          sendJson({ ok: false, error: 'agent token 无效或未授权' }, 403);
+          sendJson({ ok: false, code: req.headers['x-agent-token'] ? 'invalid_agent_token' : 'missing_agent_token', error: formatBiliTokenError() }, 403);
           return null;
         }
         const roamCaller = caller.kind === 'bili-roam' || caller.kind === 'bili-roam-comment';
@@ -378,7 +385,7 @@ export function createBilibiliRoutes(ctx) {
       const rejectIfReadOnlyBiliToolDisabledOrInvalid = (toolFlag) => {
         const caller = resolveBiliCaller();
         if (!caller?.valid) {
-          sendJson({ ok: false, error: 'agent token 无效或未授权' }, 403);
+          sendJson({ ok: false, code: req.headers['x-agent-token'] ? 'invalid_agent_token' : 'missing_agent_token', error: formatBiliTokenError() }, 403);
           return null;
         }
         if (caller.kind !== 'console' && toolFlag && cfg.socialV2?.tools?.[toolFlag] === false) {

@@ -699,7 +699,7 @@ export function registerBiliAndDouyinMcpTools({
     limit: z.number().int().min(1).max(30).optional(),
     cacheImages: z.boolean().optional().describe('缓存最多三张配图供 read_file 查看'),
   };
-  const readDynamic = route => async ({ token, ...params }) => {
+  const readDynamic = route => async ({ token, key: _ignoredKey, ...params }) => {
     const q = new URLSearchParams();
     for (const [name, value] of Object.entries(params)) {
       if (value !== undefined) q.set(name, value === true ? '1' : String(value));
@@ -709,21 +709,22 @@ export function registerBiliAndDouyinMcpTools({
         timeoutMs: 30000, headers: callerAuthHeaders(token),
       });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
-    } catch {
-      return { content: [{ type: 'text', text: '无法读取 B 站动态或评论' }], isError: true };
+    } catch (error) {
+      const detail = String(error?.message ?? error ?? '').trim();
+      return { content: [{ type: 'text', text: detail ? `无法读取 B 站动态或评论：${detail}` : '无法读取 B 站动态或评论' }], isError: true };
     }
   };
-  server.tool('bili_get_user_dynamics', '按 UID 只读查看近期动态，返回评论区定位信息。', {
+  server.tool('bili_get_user_dynamics', '按 UID 只读查看近期动态，返回评论区定位信息（必传 token，无需传 key）。', {
     ...dynamicFields, mid: z.string(),
   }, readDynamic('dynamics'));
-  server.tool('bili_read_dynamic_comments', '用动态列表返回的 commentType 和 commentOid 查询热评和楼中楼。', {
+  server.tool('bili_read_dynamic_comments', '用动态列表返回的 commentType 和 commentOid 查询热评和楼中楼（必传 token，无需传 key）。', {
     ...dynamicFields, commentType: z.number().int(), commentOid: z.string(),
     query: z.string().max(100).optional(), picturesOnly: z.boolean().optional(),
   }, readDynamic('dynamic-comments'));
 
   server.tool(
     'bili_read_video',
-    '解析 QQ 聊天/私信里的 B 站视频链接或哔哩哔哩小程序卡片（BV/av/bilibili.com/b23.tv/bili2233.cn，只读）。注意：群聊中仅当收到群友明确指向性意图（@你、点名或明确请你帮忙看/总结/评价）或主人点播时才调用观看，群友随手互甩链接时切勿主动调用。默认 visual="native" 优先 720P 落盘 mp4 供 read_file 原生观看（群友点播 10 分钟内完整直看、超长自动拼接头尾各 5 分钟；主人点播 30 分钟内完整直看、超长自动拼接头尾各 15 分钟）。本地 mp4 缓存 1 天自动清理，看片笔记与已看去重记录缓存 3 天：首次看完后请传 saveNote="..." 保存 3 天看片笔记，3 天内再次聊到会直接返回 watchNote 笔记，不再重复观看消耗 token（仅当明确要求重看细节时传 forceRewatch=true）。',
+    '解析 QQ 聊天/私信里的 B 站视频链接或哔哩哔哩小程序卡片（BV/av/bilibili.com/b23.tv/bili2233.cn，只读；聊天唤醒回合必传 token，无需传 key）。注意：群聊中仅当收到群友明确指向性意图（@你、点名或明确请你帮忙看/总结/评价）或主人点播时才调用观看，群友随手互甩链接时切勿主动调用。默认 visual="native" 优先 720P 落盘 mp4 供 read_file 原生观看（群友点播 10 分钟内完整直看、超长自动拼接头尾各 5 分钟；主人点播 30 分钟内完整直看、超长自动拼接头尾各 15 分钟）。本地 mp4 缓存 1 天自动清理，看片笔记与已看去重记录缓存 3 天：首次看完后请传 saveNote="..." 保存 3 天看片笔记，3 天内再次聊到会直接返回 watchNote 笔记，不再重复观看消耗 token（仅当明确要求重看细节时传 forceRewatch=true）。',
     {
       target: z.string().optional().describe('视频 BV 号（如 BV1xx411c7mD）、av 号或完整的 bilibili.com / b23.tv / bili2233.cn 视频链接（也可使用别名 bvid 或 url）'),
       bvid: z.string().optional().describe('target 的别名：视频 BV 号（如 BV1xx411c7mD）'),
@@ -846,7 +847,7 @@ export function registerBiliAndDouyinMcpTools({
 
   server.tool(
     'bili_search_videos',
-    '按关键词在 B 站搜索相关视频列表（返回标题、BV号、UP主、播放量、时长与简介，只读）。',
+    '按关键词在 B 站搜索相关视频列表（返回标题、BV号、UP主、播放量、时长与简介，只读；聊天唤醒回合必传 token，无需传 key）。',
     {
       keyword: z.string().optional().describe('搜索关键词（也可传 query）'),
       query: z.string().optional().describe('keyword 的别名：搜索关键词'),

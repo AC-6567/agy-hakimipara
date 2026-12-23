@@ -447,10 +447,40 @@ export function discoverLocalFfmpegBinary({
     if (bundled) return { path: bundled, via: 'whale-bundled' };
   }
 
+  const unixHome = homeDir || env.HOME || '';
   if (platform === 'darwin') {
-    for (const brewCand of ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg']) {
+    const macCands = [
+      { p: '/opt/homebrew/bin/ffmpeg', via: 'homebrew' },
+      { p: '/usr/local/bin/ffmpeg', via: 'homebrew' },
+      { p: '/opt/local/bin/ffmpeg', via: 'macports' },
+      unixHome ? { p: path.join(unixHome, '.local', 'bin', 'ffmpeg'), via: 'user-local' } : null,
+      unixHome ? { p: path.join(unixHome, '.nix-profile', 'bin', 'ffmpeg'), via: 'nix' } : null,
+      { p: '/run/current-system/sw/bin/ffmpeg', via: 'nix' },
+      unixHome ? { p: path.join(unixHome, 'miniconda3', 'bin', 'ffmpeg'), via: 'conda' } : null,
+      unixHome ? { p: path.join(unixHome, 'anaconda3', 'bin', 'ffmpeg'), via: 'conda' } : null,
+      unixHome ? { p: path.join(unixHome, 'miniforge3', 'bin', 'ffmpeg'), via: 'conda' } : null,
+    ].filter(Boolean);
+    for (const item of macCands) {
       try {
-        if (fs.statSync(brewCand).isFile()) return { path: brewCand, via: 'homebrew' };
+        if (fs.statSync(item.p).isFile()) return { path: item.p, via: item.via };
+      } catch {}
+    }
+    return null;
+  }
+
+  if (platform === 'linux') {
+    const linuxCands = [
+      { p: '/usr/bin/ffmpeg', via: 'system' },
+      { p: '/usr/local/bin/ffmpeg', via: 'system' },
+      { p: '/snap/bin/ffmpeg', via: 'snap' },
+      { p: '/home/linuxbrew/.linuxbrew/bin/ffmpeg', via: 'linuxbrew' },
+      unixHome ? { p: path.join(unixHome, '.local', 'bin', 'ffmpeg'), via: 'user-local' } : null,
+      unixHome ? { p: path.join(unixHome, 'miniconda3', 'bin', 'ffmpeg'), via: 'conda' } : null,
+      unixHome ? { p: path.join(unixHome, 'anaconda3', 'bin', 'ffmpeg'), via: 'conda' } : null,
+    ].filter(Boolean);
+    for (const item of linuxCands) {
+      try {
+        if (fs.statSync(item.p).isFile()) return { path: item.p, via: item.via };
       } catch {}
     }
     return null;
@@ -468,8 +498,14 @@ export function discoverLocalFfmpegBinary({
     home ? { p: path.join(home, 'scoop', 'shims', 'ffmpeg.exe'), via: 'scoop' } : null,
     home ? { p: path.join(home, 'scoop', 'apps', 'ffmpeg', 'current', 'bin', 'ffmpeg.exe'), via: 'scoop' } : null,
     { p: 'C:\\ProgramData\\chocolatey\\bin\\ffmpeg.exe', via: 'chocolatey' },
-    ...['C:', 'D:'].map((drv) => ({ p: path.win32.join(`${drv}\\`, 'ffmpeg', 'bin', 'ffmpeg.exe'), via: 'system' })),
+    ...['C:', 'D:', 'E:'].map((drv) => ({ p: path.win32.join(`${drv}\\`, 'ffmpeg', 'bin', 'ffmpeg.exe'), via: 'system' })),
     { p: path.join(programFiles, 'ffmpeg', 'bin', 'ffmpeg.exe'), via: 'system' },
+    { p: path.join(programFilesX86, 'ffmpeg', 'bin', 'ffmpeg.exe'), via: 'system' },
+    home ? { p: path.join(home, 'Documents', 'ShareX', 'Tools', 'ffmpeg.exe'), via: 'sharex' } : null,
+    { p: path.join(programFiles, 'ShareX', 'ffmpeg.exe'), via: 'sharex' },
+    home ? { p: path.join(home, 'miniconda3', 'Library', 'bin', 'ffmpeg.exe'), via: 'conda' } : null,
+    home ? { p: path.join(home, 'anaconda3', 'Library', 'bin', 'ffmpeg.exe'), via: 'conda' } : null,
+    localAppData ? { p: path.join(localAppData, 'miniconda3', 'Library', 'bin', 'ffmpeg.exe'), via: 'conda' } : null,
   ].filter(Boolean);
 
   for (const item of directWinBins) {

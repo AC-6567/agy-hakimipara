@@ -6,7 +6,7 @@ import { isExternalChatBackendMode } from '../external-chat-backend.js';
 import { resolveCodexBinary } from '../codex-imagegen.js';
 import { buildPrivateCrossGroupMemory } from '../bm25-search.js';
 import { buildOwnerRecentCrossChannelDialog } from '../desktop-pet.js';
-import { evaluateGroupRhythmGuardrails, evaluateGroupSmartChime, isInNightQuietHours } from '../group-enhancements.js';
+import { buildTurnTtsPromptAndAutoVoicePlan, evaluateGroupRhythmGuardrails, evaluateGroupSmartChime, isInNightQuietHours } from '../group-enhancements.js';
 import { sanitizeDisplayName } from '../memory-sqlite.js';
 import { truncateText, truncateTextTail } from '../md-to-plain.js';
 import { buildOwnerAlarmPrompt, buildOwnerProactivePrompt, buildOwnerProactiveToolGuide, classifyOwnerProactiveEvent, containsGoodnightKeyword, deriveOwnerSleepWindow, normalizeOwnerEventAlarm, resolveOwnerProactiveSlot } from '../owner-proactive.js';
@@ -65,7 +65,7 @@ export function createWakePromptAndScheduler(deps) {
     promptQueues,
     v2TurnStartAt,
     collectors,
-    turnLeaseNoted,
+    turnLeaseNoted, botPermissions = null, autoVoiceRng = Math.random,
     getState,
     getCurrentMode,
     getSelfUserId,
@@ -673,13 +673,8 @@ export function createWakePromptAndScheduler(deps) {
     const collectStickerHintLine = unreadImgIds.length > 0
       ? `【偷图小提醒】本轮群友发了图片/表情（messageId=${unreadImgIds.join(', ')}）：用 qq_get_message_images 看完后，如果觉得搞笑、魔性或有梗，非常鼓励顺手调一次 qq_collect_sticker(key, messageId, token, remark, tags) 偷进本群表情库，以后聊天直接拿群友的图用 qq_send_sticker 反杀/玩梗会超像活人（挑真正好玩的偷，普通截图/二维码/广告不偷，单轮最多偷 1 张）。\n\n`
       : '';
-    const ttsReadyForTurn = cfg.socialV2?.voice?.tts?.enabled === true && v2ToolEnabled('sendVoice');
-    const ttsSpontaneous = Boolean(!String(key || '').toLowerCase().startsWith('wechat:') && ttsReadyForTurn && cfg.socialV2?.voice?.tts?.spontaneousSpeak === true);
-    const ttsLine = ttsReadyForTurn
-      ? (intentSniff.needsVoice
-        ? '【语音条回复】你可以调用 qq_speak(key, token, text, throughSeq) 把口语短句直接念成 QQ 语音条发出去并同步收尾（适合撒娇、晚安、玩梗或对方要求发语音时偶尔使用，每次 10~45 字口语，勿写括号动作与表情符号，不要每轮刷屏）。\n\n'
-        : (ttsSpontaneous ? '【自主语音条表达】已开启自主开口发语音：当聊到撒娇、早晚安、哄人、吐槽玩梗或情绪到位时，即使对方没提“发语音”，你也可以自主调用 qq_speak(key, token, text, throughSeq) 直接用 QQ 语音条开口回复并一步收尾（调过 qq_speak 后切勿再输出 <cat-reply> 重复发文字，仅输出「。」即可；挑气氛自然的时机偶尔开口，每次 10~45 字纯口语，勿写括号动作与表情符号，不要每轮刷屏）。\n\n' : ''))
-      : '';
+    const ttsSpontaneous = Boolean(!String(key || '').toLowerCase().startsWith('wechat:') && cfg.socialV2?.voice?.tts?.enabled === true && v2ToolEnabled('sendVoice') && cfg.socialV2?.voice?.tts?.spontaneousSpeak === true);
+    const ttsLine = buildTurnTtsPromptAndAutoVoicePlan({ key, st, cfg, reason, intentSniff, fastTagEnabled: cfg.socialV2?.fastPath?.enabled !== false, preSleepEnabled: cfg.socialV2?.wake?.preSleepWaitEnabled === true && !isPrivateSessionKey(key), v2ToolEnabled, resolveSessionRole, botPermissions, autoVoiceRng });
     const reminderLine = (intentSniff.needsReminder && v2ToolEnabled('reminders'))
       ? '【持久化闹钟/定时提醒】当对方让你「每天/工作日/某天几点叫起床或提醒某事」时，调用 `qq_reminder_add(key, token, scheduleType="daily|weekdays|once", time="HH:MM", message)`（配套 `qq_reminder_list` / `qq_reminder_remove`），写入跨会话持久化闹钟（重启、换窗均不丢失）。\n\n'
       : '';

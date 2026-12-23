@@ -280,8 +280,8 @@ const TOOL_ARGUMENT_ALIASES = {
     replyToMessageId: ['replyTo'],
   },
   qq_get_message_detail: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
-  qq_get_forward_msg: { key: ['target'], id: ['forwardId', 'messageId', 'msgId'] },
-  qq_get_message_images: { key: ['target'], messageId: ['id', 'msgId', 'seq'], imageIndex: ['index'] },
+  qq_get_forward_msg: { key: ['target'], id: ['forwardId', 'messageId', 'msgId'], imageOffset: ['offset'], imageIndex: ['index'], sliceIndex: ['slice'] },
+  qq_get_message_images: { key: ['target'], messageId: ['id', 'msgId', 'seq'], imageIndex: ['index'], sliceIndex: ['slice'] },
   wechat_pat: { key: ['target'], targetUserId: ['targetName', 'userId', 'uid', 'to'], throughSeq: ['readThroughSeq', 'seq'] },
   wechat_send_file: { key: ['target'], filePath: ['path', 'file'], throughSeq: ['readThroughSeq', 'seq'] },
   qq_get_message_video: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
@@ -517,17 +517,17 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   qq_get_history_context: '按 QQ 快照 messageId 或历史 eventId 查看前后对话，或按 beforeId 向前翻页。',
   qq_get_message_detail: '按 messageId 或 seq 查看单条消息的发送者、引用与正文摘要。',
   qq_get_group_members: '查询当前群成员列表（userId、昵称、群名片）。',
-  qq_get_message_images: '查看消息中的图片或表情（多图自动总体积预算压缩防落盘；可选传 imageIndex=1..N 单张放大高清细看）。',
+  qq_get_message_images: '查看消息中的图片或表情（多图自动预算压缩防落盘，传 imageIndex=1..N 单张放大；遇聊天记录/网页超长图自动返回第1段高清切片，传 sliceIndex=2..M 分页读后续段落）。',
   wechat_pat: '在微信 4.x 会话发送拍一拍（群聊可传 targetUserId 填昵称，传 throughSeq 一步收尾）。',
   wechat_send_file: '向微信 4.x 会话发送 cat-workspace/ 或生图目录下的本地文件/图片（支持 caption 与 throughSeq）。',
   qq_get_message_video: '【仅明确指向意图才调】提取消息本地视频并落盘供 read_file 原生看（群友10分钟内完整/超长头尾各5分钟，主人30分钟内完整/超长头尾各15分钟；视频缓存1天，传 saveNote 保存3天看片笔记防重复看）。',
   qq_get_message_audio: '提取消息语音转写及受控音频 filePath（供 read_file 原生收听）。',
-  qq_get_forward_msg: '读取合并转发聊天记录及其中包含的图片与短视频（视频返回受控 mp4 filePath 供 read_file 原生观看）。',
+  qq_get_forward_msg: '读取合并转发聊天记录及内含图片/短视频（图片每批返回5张，超5张传 imageOffset=5,10… 翻页读完；传 imageIndex=N 单张放大，超长图加 sliceIndex=1..M 分段读）。',
   qq_list_stickers: '搜索或按分组查看可用表情包列表（返回 id 与备注）。',
   qq_get_sticker_image: '查看指定收藏表情的原图画面。',
   qq_send_sticker: '单独发送一张表情包（stickerId 来自可用表情列表）。',
   qq_collect_sticker: '将群友消息图片(messageId)或网图(imageUrl)收藏入表情库。',
-  qq_speak: '将自然口语短句合成为 QQ 语音条发出（支持 BreezeBlue / Fish Audio Drama 3 的 instructions 语气与 throughSeq 一步收尾）。',
+  qq_speak: '将自然口语短句合成为 QQ 语音条发出（支持阿里云百炼 DashScope / BreezeBlue / Fish Audio Drama 3 的 instructions 语气与 throughSeq 一步收尾）。',
   qq_send_self_image: '发送猫猫自己的形象照（仅在对方明确要看自拍/长相时调用）。',
   qq_send_generated_image: '发送本会话刚生成的图片。previewOnly=true 仅预览，不发送。',
   qq_send_web_image: '将公网 http(s) 图片链接发到当前会话（支持 fallbackUrl 与 caption）。',
@@ -547,12 +547,12 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   qq_schedule_adjust: '临时调整猫猫今日/明日日程或穿搭。',
   qq_owner_proactive_control: '主人私聊专用：管理主动关怀与休眠。',
   ncm_room_join: '创建或加入网易云一起听房间（参数 input 传邀请链接或 roomId，留空为自建房）。',
-  bili_get_user_dynamics: '只读查询 B 站用户近期动态。',
-  bili_read_dynamic_comments: '只读查询 B 站动态评论及楼中楼。',
-  bili_read_video: '【仅明确指向意图才调】解析 B 站视频/QQ小程序卡片并落盘 720P mp4 供 read_file 原生看（群友10分钟内完整/超长头尾各5分钟，主人30分钟内完整/超长头尾各15分钟；视频缓存1天，传 saveNote 保存3天看片笔记防重复看）。',
-  bili_search_videos: '按关键词搜索 B 站视频列表。',
-  music_listen: '解析歌曲，必要时用 read_file 读取返回的音频。',
-  music_search: '搜索歌曲。',
+  bili_get_user_dynamics: '只读查询 B 站用户近期动态（必传 token，无需传 key）。',
+  bili_read_dynamic_comments: '只读查询 B 站动态评论及楼中楼（必传 token，无需传 key）。',
+  bili_read_video: '【仅明确指向意图才调】解析 B 站视频/QQ小程序卡片并落盘 720P mp4 供 read_file 原生看（必传 token，无需传 key；群友10分钟内完整/超长头尾各5分钟，主人30分钟内完整/超长头尾各15分钟；视频缓存1天，传 saveNote 保存3天看片笔记防重复看）。',
+  bili_search_videos: '按关键词搜索 B 站视频列表（必传 token，无需传 key）。',
+  music_listen: '解析歌曲，必要时用 read_file 读取返回的音频（必传 token，无需传 key）。',
+  music_search: '搜索歌曲（必传 token，无需传 key）。',
   qq_share_music: '搜歌并向当前会话发送可播放音乐分享卡片（支持 comment 与 throughSeq）。',
   qq_compose_music: '向 AI 编曲工坊提交结构化乐谱 JSON 后台编译 MIDI 并渲染音频发回当前会话（免角色卡、防聊天刷屏截断）。',
   desktop_hakimi_memory_list: '【仅限IDE编程窗口·聊天会话禁调】无会话key时读共享记忆（聊天请调qq_shared_memory_list）。',
@@ -899,12 +899,23 @@ export const registeredTools = new Map();
         shape[canonical] = schema[canonical].optional();
         for (const alias of alternatives) shape[alias] = schema[canonical].optional().describe(`${canonical} 的别名；请只使用一种写法`);
       }
+      if (schema && !Object.prototype.hasOwnProperty.call(schema, 'key') && Object.prototype.hasOwnProperty.call(schema, 'token')) {
+        shape.key = z.string().optional().describe('无需传入（兼容忽略模型顺手传入的会话 key）');
+      }
     }
     const strictCanonicalValidator = isClientLsSlim ? z.object(schema || {}).strict() : null;
+    const toleratesExtraSessionKey = Boolean(
+      schema
+      && !Object.prototype.hasOwnProperty.call(schema, 'key')
+      && Object.prototype.hasOwnProperty.call(schema, 'token'),
+    );
     const guarded = async (args, ...tail) => {
       let canonicalArgs;
       try {
         canonicalArgs = foldArgumentAliases(args, aliases, required);
+        if (toleratesExtraSessionKey && canonicalArgs && Object.prototype.hasOwnProperty.call(canonicalArgs, 'key')) {
+          delete canonicalArgs.key;
+        }
         if (strictCanonicalValidator) {
           const parsedStrict = strictCanonicalValidator.safeParse(canonicalArgs);
           if (!parsedStrict.success) {
@@ -1298,17 +1309,19 @@ if (cfg.socialV2?.tools?.recallMessage !== false) {
 if (cfg.socialV2?.tools?.getImages !== false) {
   server.tool(
     'qq_get_message_images',
-    '获取指定消息中的图片/表情，并直接以图像内容返回给模型（视觉模型可“看懂”）。当消息文本里出现 [图片]、[表情] 或 hasMedia=true 时调用。支持一条消息里的多张图片/表情（多图会自动按总体积预算紧凑压缩，防止客户端响应过大被截断落盘；若多图中某张小字细节需放大细看，可传 imageIndex=1..N 单独高清查看第 N 张）；二代模式下必须携带会话令牌。**动图（GIF/动态表情）会被桥接抽帧拼成多格图再给你**：说明里会写「动图 N 帧/…s，已抽 X 帧拼成 A×B 网格，行优先 左上→右下」——按格子顺序理解动作即可，不要把它当成一张九宫格照片。',
+    '获取指定消息中的图片/表情，并直接以图像内容返回给模型（视觉模型可“看懂”）。当消息文本里出现 [图片]、[表情] 或 hasMedia=true 时调用。支持一条消息里的多张图片/表情（多图会自动按总体积预算紧凑压缩防落盘；若多图中某张小字细节需放大细看，可传 imageIndex=1..N 单独高清查看第 N 张）。**超长图（聊天记录/网页长截图，长宽比 > 3）会自动按 80~120px 防截字重叠切为多段**：首次调用自动高清返回第 1 段并标注总段数 `sliceCount`，继续往下阅读请传 `sliceIndex=2..sliceCount` 分页获取后续高清切片，切勿把第 1 段当成整张图或强行脑补。**动图（GIF/动态表情）会被桥接抽帧拼成多格图**（行优先 左上→右下）。',
     {
       key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       messageId: z.union([z.number(), z.string()]).describe('要查看的消息 id（QQ 消息 id 可为负数；二代也可用本地 seq）'),
       imageIndex: z.number().int().min(0).max(20).optional().describe('可选：当一条消息含多张图且某张细节字太小时，传 1..N 单独放大查看第 N 张高清图；不传默认一次返回全部图片'),
+      sliceIndex: z.number().int().min(1).max(40).optional().describe('可选：当图片为超长截图（isLongImage=true）时，传 1..sliceCount 按段高清分页阅读（首次调用默认返回第 1 段，继续往下看传 2、3…）'),
       token: z.string().optional().describe('二代会话令牌（reserved2 下必填，见唤醒提示中的【会话令牌】）')
     },
-    async ({ key, messageId, imageIndex, token }) => {
+    async ({ key, messageId, imageIndex, sliceIndex, token }) => {
       try {
         const q = new URLSearchParams({ key, messageId: String(messageId) });
         if (imageIndex !== undefined && imageIndex !== null) q.set('imageIndex', String(imageIndex));
+        if (sliceIndex !== undefined && sliceIndex !== null) q.set('sliceIndex', String(sliceIndex));
         const data = await agentApi(`/api/images/message?${q.toString()}`, {
           headers: token ? { 'x-agent-token': token } : {},
           timeoutMs: 180000
@@ -1339,7 +1352,18 @@ if (cfg.socialV2?.tools?.getImages !== false) {
           const zoomNote = (Number(data?.totalImages) > 1 && !data?.selectedIndex)
             ? `\n（注：本条共 ${data.totalImages} 张图，已按内联防落盘预算紧凑压缩；若某张图中文字细节看不清，可单独调 qq_get_message_images 传 imageIndex=1..${data.totalImages} 放大重看该张）`
             : '';
-          let headerText = `消息 ${messageId} 的媒体内容（${images.length}${Number(data?.totalImages) > images.length ? '/' + data.totalImages : ''} 项）：\n${textParts.join('\n')}${zoomNote}`;
+          const longHints = images
+            .filter((img) => img?.isLongImage === true)
+            .map((img) => {
+              const sz = img.originalSize ? `${img.originalSize.width}×${img.originalSize.height}` : '超长比例';
+              if (img.hasMoreSlices && img.nextSliceIndex) {
+                const idxArg = Number(data?.totalImages) > 1 ? `, imageIndex=${img.index || 1}` : '';
+                return `【超长图分段高清阅读（图片${img.index || 1}：当前第 ${img.sliceIndex}/${img.sliceCount} 段，原图 ${sz}）】为避免超长截图等比压成模糊条形码，已按 ${img.sliceOverlapPx || 100}px 防截字重叠高清裁出第 ${img.sliceIndex} 段（${img.sliceRange?.startPx ?? 0}~${img.sliceRange?.endPx ?? '?'}px）；**后续还有第 ${img.nextSliceIndex}~${img.sliceCount} 段内容尚未查看**，切勿把当前单段当成整张图或脑补未读内容，继续往下看请调用 qq_get_message_images(key=${JSON.stringify(key)}, messageId=${JSON.stringify(String(messageId))}${idxArg}, sliceIndex=${img.nextSliceIndex})！`;
+              }
+              return `【超长图分段高清阅读（图片${img.index || 1}：已达末段 第 ${img.sliceIndex || img.sliceCount}/${img.sliceCount} 段，原图 ${sz}）】已读至长图底部（${img.sliceRange?.startPx ?? '?'}~${img.sliceRange?.endPx ?? '?'}px）。`;
+            });
+          const longHintBlock = longHints.length ? `\n\n${longHints.join('\n')}` : '';
+          let headerText = `消息 ${messageId} 的媒体内容（${images.length}${Number(data?.totalImages) > images.length ? '/' + data.totalImages : ''} 项）：\n${textParts.join('\n')}${zoomNote}${longHintBlock}`;
           if (data?.selfReferenceImage?.data) {
             const idxHint = validImageCount > 0
               ? `（若宿主落盘为 media_*，前 ${validImageCount} 张 media_0${validImageCount > 1 ? `..media_${validImageCount - 1}` : ''} 为消息图，最后一张 media_${validImageCount} 是你本人对照图）`
@@ -1633,12 +1657,12 @@ if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.collectStic
 if (cfg.socialV2?.tools?.sendVoice !== false) {
   server.tool(
     'qq_speak',
-    '把一句自然口语合成为 QQ 语音条直接发到当前会话（默认使用内置免费 Edge-TTS；传入 throughSeq 可一步完成发语音并标已读收尾；可选传入 instructions 自然语言语气/情绪表演指令，供 BreezeBlue / Fish Audio Drama 3 等表现力引擎按语境演绎）。适合撒娇、晚安、玩梗、安慰或对方要求发语音时偶尔使用；请写 10~45 字口语短句，不要写圆括号舞台动作或表情符号（Fish Audio Drama 3 模式下支持 [笑] 等方括号动作与 <whisper>...</whisper> 标签），也不要每轮刷屏。',
+    '把一句自然口语合成为 QQ 语音条直接发到当前会话（默认使用内置免费 Edge-TTS；传入 throughSeq 可一步完成发语音并标已读收尾；可选传入 instructions 自然语言语气/情绪表演指令，供阿里云百炼 DashScope / BreezeBlue / Fish Audio Drama 3 等表现力引擎按语境演绎）。适合撒娇、晚安、玩梗、安慰或对方要求发语音时偶尔使用；请写 10~45 字口语短句，不要写圆括号舞台动作或表情符号（Fish Audio Drama 3 模式下支持 [笑] 等方括号动作与 <whisper>...</whisper> 标签），也不要每轮刷屏。',
     {
       key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       text: z.string().min(1).max(300).describe('要念成语音的口语短句（10~45 字自然口语；Fish Audio Drama 3 模式支持内联 [笑] 或 <whisper>...</whisper>）'),
-      instructions: z.string().max(300).optional().describe('可选：自然语言语气/情绪表演指令（如“傲娇又懒洋洋地吐槽”、“小声委屈地撒娇”），供 BreezeBlue / Fish Audio Drama 3 等支持表演指令的引擎使用；不传则沿用控制台默认设置'),
+      instructions: z.string().max(300).optional().describe('可选：自然语言语气/情绪表演指令（如“傲娇又懒洋洋地吐槽”、“小声委屈地撒娇”），供阿里云百炼 DashScope / BreezeBlue / Fish Audio Drama 3 等支持表演指令的引擎使用；不传则沿用控制台默认设置'),
       throughSeq: z.number().int().positive().optional().describe('可选：顺手把该 seq 及之前的未读标为已读（一步收尾）'),
     },
     async ({ key, token, text, instructions, throughSeq }) => {
@@ -1994,7 +2018,7 @@ if (cfg.socialV2?.tools?.music !== false) {
 
   server.tool(
     'music_listen',
-    '收听并解析网易云音乐或 QQ 音乐歌曲（只读）。支持传入网易云/QQ音乐长链、短链、消息里的 [音乐分享 | ...] 卡片文本、163:歌曲ID、qq:songmid 或歌名关键词。返回歌名、歌手、专辑、双语时间轴歌词、热门评论、专辑封面图，以及经 FFmpeg 转码压缩的受控完整或指定时长 MP3 路径 audio.filePath；当 audio.available 为 true 时，务必紧接着调用内置 read_file(Path=audio.filePath) 原生收听旋律、乐器编曲、节奏与歌手唱腔情绪！',
+    '收听并解析网易云音乐或 QQ 音乐歌曲（只读；必传 token，无需传 key）。支持传入网易云/QQ音乐长链、短链、消息里的 [音乐分享 | ...] 卡片文本、163:歌曲ID、qq:songmid 或歌名关键词。返回歌名、歌手、专辑、双语时间轴歌词、热门评论、专辑封面图，以及经 FFmpeg 转码压缩的受控完整或指定时长 MP3 路径 audio.filePath；当 audio.available 为 true 时，务必紧接着调用内置 read_file(Path=audio.filePath) 原生收听旋律、乐器编曲、节奏与歌手唱腔情绪！',
     {
       target: z.string().min(1).max(600).describe('网易云音乐或 QQ 音乐链接、短链、音乐分享卡片文本、163:歌曲ID、qq:songmid，或“歌名 歌手”关键词'),
       audioUrl: z.string().max(500).optional().describe('可选：若消息卡片中带有「音源直链: ...」，原样传入可直接拉取签名音频流'),
@@ -2037,7 +2061,7 @@ if (cfg.socialV2?.tools?.music !== false) {
 
   server.tool(
     'music_search',
-    '在网易云音乐与 QQ 音乐中搜索歌曲（只读），返回候选曲目列表（含平台、歌曲 ID、歌手、专辑、时长、是否 VIP 与分享链接）。',
+    '在网易云音乐与 QQ 音乐中搜索歌曲（只读；必传 token，无需传 key），返回候选曲目列表（含平台、歌曲 ID、歌手、专辑、时长、是否 VIP 与分享链接）。',
     {
       query: z.string().min(1).max(120).describe('搜歌关键词，如“晴天 周杰伦”或歌词片段'),
       platform: z.enum(['auto', 'netease', 'qq']).optional().describe('搜索平台：auto（默认双平台聚合，免费可播曲优先）、netease（网易云）、qq（QQ音乐）'),

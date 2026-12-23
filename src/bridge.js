@@ -1262,7 +1262,7 @@ async function main() {
     selfRefShownSessions, activeTurnReadOnlyLeases, hostLookupUsedKeys, activeWaits, ACTIVE_WAIT_LEASE_MS, pendingFactCheckByKey, pendingIdiomByKey, sessionRegistry,
     pendingNcmEventByKey, pendingWakeKeys, wakeConfigUpdatedKeys, markReadCalledKeys,
     wakeConfigMissCount, messageMediaStore, promptQueues, v2TurnStartAt, collectors,
-    turnLeaseNoted,
+    turnLeaseNoted, botPermissions,
     getState: () => state,
     getCurrentMode: () => currentMode,
     getSelfUserId: () => selfUserId,

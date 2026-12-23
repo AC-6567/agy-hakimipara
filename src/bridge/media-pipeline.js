@@ -603,13 +603,20 @@ export function createMediaPipeline(ctx) {
       if (media.kind === 'video' || media.kind === 'audio') continue;
       const remainingCount = Math.max(1, visualTotal - visualProcessed);
       visualProcessed += 1;
-      const adaptiveLimits = inlineTotalCap > 0
+      const sliceOpts = {
+        ...(opts?.sliceIndex !== undefined && opts?.sliceIndex !== null ? { sliceIndex: opts.sliceIndex } : {}),
+        ...(opts?.autoSliceLongImage === true ? { autoSliceLongImage: true } : {}),
+      };
+      const baseAdaptive = inlineTotalCap > 0
         ? computeAdaptiveInlineMediaLimits({
             visualCount: visualTotal,
             remainingCount,
             remainingTotalBytes: Math.max(18 * 1024, inlineTotalCap - totalBytes),
             baseLimits: getModelMediaLimits(),
           })
+        : {};
+      const adaptiveLimits = (inlineTotalCap > 0 || Object.keys(sliceOpts).length > 0)
+        ? { ...baseAdaptive, ...sliceOpts }
         : null;
       const current = pending || download(media);
       pending = current && index < MAX_MEDIA_COUNT ? download(list[index]) : null;
@@ -662,6 +669,21 @@ export function createMediaPipeline(ctx) {
             mimeType: prep.mimeType,
             data: prep.buffer.toString('base64'),
             text: prep.note ? `（${prep.note}）` : '',
+            ...(prep.isLongImage === true
+              ? {
+                  isLongImage: true,
+                  originalSize: prep.originalSize,
+                  aspectRatio: prep.aspectRatio,
+                  sliceAxis: prep.sliceAxis,
+                  sliceCount: prep.sliceCount,
+                  sliceOverlapPx: prep.sliceOverlapPx,
+                  ...(prep.sliceIndex ? { sliceIndex: prep.sliceIndex } : {}),
+                  ...(prep.sliceRange ? { sliceRange: prep.sliceRange } : {}),
+                  ...(typeof prep.hasMoreSlices === 'boolean' ? { hasMoreSlices: prep.hasMoreSlices } : {}),
+                  ...(prep.nextSliceIndex != null ? { nextSliceIndex: prep.nextSliceIndex } : {}),
+                  ...(prep.autoSlicedFirstPage ? { autoSlicedFirstPage: true } : {}),
+                }
+              : (prep.isLongImage === false ? { isLongImage: false, originalSize: prep.originalSize, sliceCount: 1, sliceIndex: 1 } : {})),
           });
         } else if (prep && !prep.ok) {
           out.push({ ...base, text: `（${noun}获取失败：${prep.error}）` });

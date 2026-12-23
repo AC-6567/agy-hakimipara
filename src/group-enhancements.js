@@ -10,6 +10,8 @@
 import { SENSITIVE_RE } from './sensitive.js';
 import { proxyAwareFetch } from './system-proxy.js';
 import { stickerForScope } from './sticker-lib.js';
+import { parsePlatformKey } from './platform-key.js';
+import { supportsDynamicTtsInstructions } from './tts-engine.js';
 
 const PLACEHOLDER_NO_REPEAT_RE = /\[(?:CQ:|图片|视频|语音|合并转发|转发消息|动画表情|表情|文件|引用|卡片|分享|红包|位置|音乐|Markdown|未知)/i;
 
@@ -1054,6 +1056,85 @@ export function shouldConvertReplyToAutoVoice({
     return { convert: false, reason: 'probability_miss', roll, probability: prob };
   }
   return { convert: true, text, probability: prob };
+}
+
+export function rollSessionAutoVoicePlan({
+  key = '',
+  cfg = {},
+  botPermissions = null,
+  rng = Math.random,
+  now = Date.now(),
+} = {}) {
+  const sc = cfg?.socialV2?.smartChime;
+  if (!sc || typeof sc !== 'object') return { canAutoVoice: false, reserved: false, preRoll: undefined, at: now };
+  const pt = parsePlatformKey(key);
+  if (!pt || pt.platform !== 'qq') return { canAutoVoice: false, reserved: false, preRoll: undefined, at: now };
+  const prob = pt.kind === 'private' ? (Number(sc.privateAutoVoiceProb) || 0) : (Number(sc.groupAutoVoiceProb) || 0);
+  if (!(prob > 0) || cfg?.socialV2?.voice?.tts?.enabled !== true) {
+    return { canAutoVoice: false, reserved: false, preRoll: undefined, at: now };
+  }
+  if (pt.kind === 'group' && typeof botPermissions?.evaluate === 'function') {
+    const perm = botPermissions.evaluate({
+      action: 'sendVoice',
+      actorRole: 'autonomous',
+      groupId: String(pt.id),
+      sessionKey: key,
+      commit: false,
+    });
+    if (!perm.allowed) return { canAutoVoice: false, reserved: false, preRoll: undefined, at: now };
+  }
+  const rawRoll = Number(typeof rng === 'function' ? rng() : Math.random());
+  const safeRoll = Number.isFinite(rawRoll) ? rawRoll : 1;
+  return { canAutoVoice: true, reserved: safeRoll < prob, preRoll: safeRoll, at: now };
+}
+
+export function buildTurnTtsPromptAndAutoVoicePlan({
+  key = '',
+  st = null,
+  cfg = {},
+  reason = '',
+  intentSniff = {},
+  fastTagEnabled = false,
+  preSleepEnabled = false,
+  v2ToolEnabled = () => true,
+  resolveSessionRole = null,
+  botPermissions = null,
+  autoVoiceRng = Math.random,
+} = {}) {
+  const isWechat = String(key || '').toLowerCase().startsWith('wechat:');
+  const ttsReadyForTurn = cfg?.socialV2?.voice?.tts?.enabled === true && v2ToolEnabled('sendVoice');
+  const ttsSpontaneous = Boolean(!isWechat && ttsReadyForTurn && cfg?.socialV2?.voice?.tts?.spontaneousSpeak === true);
+  const activeRole = typeof resolveSessionRole === 'function' ? String(resolveSessionRole(key) || '').trim() : '';
+  const expressive = ttsReadyForTurn && supportsDynamicTtsInstructions(cfg?.socialV2?.voice?.tts, activeRole);
+
+  let baseTtsLine = '';
+  if (ttsReadyForTurn) {
+    if (intentSniff?.needsVoice) {
+      baseTtsLine = expressive
+        ? '【语音条回复】你可以调用 qq_speak(key, token, text, throughSeq, instructions?) 把口语短句直接念成 QQ 语音条发出去并同步收尾（当前语音引擎支持动态情绪/语气演绎：建议结合当下人设与语境顺手传入简短自然的 instructions 表演指令，如“带着微醺慵懒的鼻音轻哼吐槽，尾音微微上扬”；每次 10~45 字口语，勿写括号动作与表情符号，不要每轮刷屏）。\n\n'
+        : '【语音条回复】你可以调用 qq_speak(key, token, text, throughSeq) 把口语短句直接念成 QQ 语音条发出去并同步收尾（适合撒娇、晚安、玩梗或对方要求发语音时偶尔使用，每次 10~45 字口语，勿写括号动作与表情符号，不要每轮刷屏）。\n\n';
+    } else if (ttsSpontaneous) {
+      baseTtsLine = expressive
+        ? '【自主语音条表达】已开启自主开口发语音：当聊到撒娇、早晚安、哄人、吐槽玩梗或情绪到位时，即使对方没提“发语音”，你也可以自主调用 qq_speak(key, token, text, throughSeq, instructions?) 直接用 QQ 语音条开口回复并一步收尾（当前语音引擎支持动态情绪/语气演绎，开口时可顺手传入贴合当下情绪与语调起伏的 instructions，如“小声委屈地撒娇”或“压低声音憋笑吐槽”；调过 qq_speak 后切勿再输出 <cat-reply> 重复发文字，仅输出「。」即可；挑气氛自然的时机偶尔开口，每次 10~45 字纯口语，勿写括号动作与表情符号，不要每轮刷屏）。\n\n'
+        : '【自主语音条表达】已开启自主开口发语音：当聊到撒娇、早晚安、哄人、吐槽玩梗或情绪到位时，即使对方没提“发语音”，你也可以自主调用 qq_speak(key, token, text, throughSeq) 直接用 QQ 语音条开口回复并一步收尾（调过 qq_speak 后切勿再输出 <cat-reply> 重复发文字，仅输出「。」即可；挑气氛自然的时机偶尔开口，每次 10~45 字纯口语，勿写括号动作与表情符号，不要每轮刷屏）。\n\n';
+    }
+  }
+
+  let voicePlan = { canAutoVoice: false, reserved: false, preRoll: undefined, at: Date.now() };
+  if (!isWechat && reason !== 'idiom_analyze') {
+    voicePlan = rollSessionAutoVoicePlan({ key, cfg, botPermissions, rng: autoVoiceRng });
+  }
+  if (st && typeof st === 'object') {
+    st._pendingAutoVoicePlan = voicePlan.canAutoVoice
+      ? { reserved: voicePlan.reserved, preRoll: voicePlan.preRoll, at: voicePlan.at }
+      : null;
+  }
+
+  const autoToneLine = (voicePlan.reserved && expressive && fastTagEnabled && !preSleepEnabled && reason !== 'idiom_analyze')
+    ? '【本轮自动语音语气】本轮单条短句回复将自动合成为 QQ 语音条：若输出 <cat-reply>，请顺手带上 tone="贴合当前语境的情绪、语速与语调起伏描述"（如 tone="带着刚睡醒的软糯鼻音小声撒娇，尾音微微上扬"），正文保持 10~45 字自然纯口语（勿写圆括号动作与表情符号）。\n\n'
+    : '';
+
+  return baseTtsLine + autoToneLine;
 }
 
 const MOOD_SYNONYM_GROUPS_SC = [

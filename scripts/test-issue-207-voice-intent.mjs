@@ -7,7 +7,7 @@ import {
   sniffWakePromptIntents,
 } from '../src/v2-hybrid-speedup.js';
 
-test('Issue #207: VOICE_INTENT_RE covers common spoken voice requests without unlocking on casual mentions', () => {
+test('Issue #207 & PR #213: VOICE_INTENT_RE covers common spoken voice requests without unlocking on config/feature mentions', () => {
   const positives = [
     '发句语音听听',
     '发一句语音',
@@ -15,8 +15,15 @@ test('Issue #207: VOICE_INTENT_RE covers common spoken voice requests without un
     '发段语音',
     '来段语音',
     '录条语音',
+    '整段语音',
+    '整一个语音',
+    '整个语音听听',
+    '搞个语音吧',
     '用语音说',
     '用语音回我',
+    '用语音聊',
+    '用语音聊天',
+    '语音聊两句',
     '语音说一下',
     '语音回复',
     '语音回我',
@@ -48,6 +55,11 @@ test('Issue #207: VOICE_INTENT_RE covers common spoken voice requests without un
   const negatives = [
     '刚才那条语音听不清',
     '那条语音消息太长了',
+    '整个语音模块怎么配置',
+    '整个语音功能默认关掉的',
+    '语音聊天功能怎么设置',
+    '微信语音聊天记录',
+    '语音条合成开关怎么开',
     '读一下这个文档',
     '今天天气不错',
   ];
