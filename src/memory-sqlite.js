@@ -100,7 +100,7 @@ import {
   sanitizeDisplayName,
   summarizeActiveTimeSlot,
 } from './memory/text-and-member-heuristics.js';
-import { buildMemoryStarMapGraph, runBackfillFromSocialV2 } from './memory/star-map-and-backfill.js';
+import { buildMemoryArchiveIndex, buildMemoryOverview, buildMemoryStarMapGraph, runBackfillFromSocialV2 } from './memory/star-map-and-backfill.js';
 
 export {
   buildCjkFtsTerms,
@@ -3040,169 +3040,33 @@ export function createSqliteMemoryEngine({
     log,
     getEpisodes: () => episodes,
   });
-  function getOverview({ groupId = '', scope = '', factQuery = '' } = {}) {
-    if (closed) return { ok: false };
-    const l0Count = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM raw_events`).get()?.c) || 0;
-    const l1Count = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM memory_facts WHERE archived = 0`).get()?.c) || 0;
-    const l2Count = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM member_profiles`).get()?.c) || 0;
-    const conflictCount = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM memory_conflicts WHERE status = 'pending'`).get()?.c) || 0;
-    const archivedCount = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM memory_facts WHERE archived = 1`).get()?.c) || 0;
-    const supersededCount = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM memory_facts WHERE archived = 1 AND COALESCE(superseded_by, 0) > 0`).get()?.c) || 0;
-    const dmProfCount = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM member_profiles WHERE dm_summary <> '' OR dm_nickname <> '' OR dm_relation <> ''`).get()?.c) || 0;
-    const wikiCount = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM memory_wiki`).get()?.c) || 0;
-    const dlqPendingCount = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM memory_dlq WHERE status = 'pending'`).get()?.c) || 0;
-    const watermarkCount = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM memory_watermarks`).get()?.c) || 0;
-    const selfFactsCount = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM cat_self_facts`).get()?.c) || 0;
-    const openPromisesCount = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM cat_promises WHERE status = 'open'`).get()?.c) || 0;
-    const specialDaysCount = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM cat_special_days`).get()?.c) || 0;
-    const wordGraphsCount = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM cat_word_graphs`).get()?.c) || 0;
-    const lastSleep = db.prepareCached(`SELECT * FROM sleep_runs ORDER BY id DESC LIMIT 1`).get() || null;
-    const rawScope = String(scope || '').trim();
-    const cleanGroup = normalizeProfileGroupId(groupId);
-    const targetScope = rawScope || (cleanGroup && !isPrivateProfileGroupId(cleanGroup) ? formatProfileScope(cleanGroup, '') : '');
-    const cleanFactQuery = String(factQuery || '').trim();
-    let facts;
-    if (cleanFactQuery) {
-      if (targetScope) {
-        facts = recall({ scope: targetScope, query: cleanFactQuery, limit: 35, includeDm: false, includeNoInject: true });
-        if (targetScope !== 'global') {
-          const compatSet = new Set(expandQqCompatibleScopes(targetScope));
-          facts = facts.filter((f) => compatSet.has(f.scope));
-        }
-      } else {
-        const allPublicFacts = db.prepareCached(`
-          SELECT * FROM memory_facts
-          WHERE archived = 0 AND COALESCE(visibility, 'public') <> 'dm'
-            AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%'
-          ORDER BY importance DESC, updated_at DESC LIMIT 400
-        `).all();
-        facts = rankByBm25(allPublicFacts, cleanFactQuery, {
-          getText: (r) => `${r.fact_key ? `${r.fact_key} ` : ''}${r.content}`,
-          limit: 35,
-          minScore: 0.05,
-          minEvidenceC: DEFAULT_EXPLICIT_LOOKUP_MIN_EVIDENCE_C,
-        }).map((x) => x.item);
-      }
-    } else {
-      facts = db.prepareCached(`
-        SELECT * FROM memory_facts
-        WHERE archived = 0 AND COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%'
-        ORDER BY updated_at DESC LIMIT 50
-      `).all();
-    }
-    const profiles = listProfiles({ groupId, limit: 60 });
-    return {
-      ok: true,
+  function getOverview(opts = {}) {
+    return buildMemoryOverview({
+      isClosed: () => closed,
+      db,
       dbPath,
-      schemaVersion: getSchemaVersion(),
-      recallPerformance: performanceSnapshot(),
-      counts: {
-        l0: l0Count,
-        l1: l1Count,
-        l2: l2Count,
-        conflicts: conflictCount,
-        archived: archivedCount,
-        superseded: supersededCount,
-        dmProfiles: dmProfCount,
-        wikiPages: wikiCount,
-        dlqPending: dlqPendingCount,
-        watermarks: watermarkCount,
-        selfFacts: selfFactsCount,
-        openPromises: openPromisesCount,
-        specialDays: specialDaysCount,
-        wordGraphs: wordGraphsCount,
-        v20Total: selfFactsCount + openPromisesCount + specialDaysCount,
-      },
-      lastSleep,
-      watermarks: listWatermarks({ limit: 20 }),
-      facts,
-      profiles,
-    };
+      getSchemaVersion,
+      performanceSnapshot,
+      isPrivateProfileGroupId,
+      formatProfileScope,
+      recall,
+      expandQqCompatibleScopes,
+      defaultExplicitLookupMinEvidenceC: DEFAULT_EXPLICIT_LOOKUP_MIN_EVIDENCE_C,
+      listProfiles,
+      listWatermarks,
+    }, opts);
   }
 
-  /**
-   * 猫的记忆全景档案目录索引（供空 query 的 <lookup type="wiki" query=""/> 0 膨胀渐进翻阅）。
-   */
-  function getArchiveIndex({ scope = '', includeDm = false } = {}) {
-    if (closed) return { ok: false, formatted: '' };
-    const sc = String(scope || '').trim() || 'global';
-    const isPriv = /^(?:(?:qq|wechat):)?private:/i.test(sc);
-    const allowDm = Boolean(includeDm || isPriv);
-    const compatScopes = sc !== 'global' ? expandQqCompatibleScopes(sc) : ['global'];
-    const scopePlaceholders = compatScopes.map(() => '?').join(', ');
-
-    const groupMeta = !isPriv && sc !== 'global' ? getGroupMemory(sc) : { summary: '' };
-    const wikiPages = listWikiPages({
-      scope: sc === 'global' ? '' : sc,
-      includeGroupMembers: true,
-      includeDm: allowDm,
-      limit: 30,
-    });
-    const diaries = wikiPages.filter((w) => w.kind === 'diary').slice(0, 5);
-    const memberWikis = wikiPages.filter((w) => w.kind === 'member').slice(0, 10);
-    const groupWikis = wikiPages.filter((w) => w.kind === 'group').slice(0, 3);
-
-    const visSql = allowDm
-      ? '1 = 1'
-      : "(COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%')";
-    const permanentCards = db.prepareCached(`
-      SELECT id, category, fact_key, content, updated_at
-      FROM memory_facts
-      WHERE archived = 0 AND COALESCE(no_inject, 0) = 1 AND ${visSql}
-        AND (scope IN (${scopePlaceholders}) OR scope = 'global')
-      ORDER BY importance DESC, updated_at DESC
-      LIMIT 15
-    `).all(...compatScopes);
-
-    const activeFactCount = Number(db.prepareCached(`
-      SELECT COUNT(*) AS c FROM memory_facts
-      WHERE archived = 0 AND COALESCE(no_inject, 0) = 0 AND ${visSql}
-        AND (scope IN (${scopePlaceholders}) OR scope = 'global')
-    `).get(...compatScopes)?.c) || 0;
-
-    const l0Stat = sc !== 'global'
-      ? db.prepareCached(`
-          SELECT COUNT(*) AS cnt, MIN(created_at) AS minTs, MAX(created_at) AS maxTs
-          FROM raw_events WHERE scope IN (${scopePlaceholders})
-        `).get(...compatScopes)
-      : db.prepareCached(`SELECT COUNT(*) AS cnt, MIN(created_at) AS minTs, MAX(created_at) AS maxTs FROM raw_events`).get();
-    const wm = sc !== 'global' ? getWatermark(sc) : null;
-
-    const fmtDate = (ts) => (Number(ts) > 0 ? getAffectionBeijingDate(Number(ts)) : '');
-    const lines = [`[猫的记忆全景档案目录 · ${sc}]`];
-    if (groupMeta?.summary) {
-      lines.push(`- 群聊概况：${String(groupMeta.summary).slice(0, 120)}`);
-    }
-    lines.push(
-      `- 记忆储备：活跃长期事实 ${activeFactCount} 条 · 永久归档卡 ${permanentCards.length} 张 · Wiki 档案 ${wikiPages.length} 页 · L0 原始消息 ${Number(l0Stat?.cnt) || 0} 条${l0Stat?.minTs ? ` (${fmtDate(l0Stat.minTs)} ~ ${fmtDate(l0Stat.maxTs)})` : ''}${wm?.lastEventId ? ` · Sleep水位 #${wm.lastEventId}` : ''}`,
-    );
-    if (permanentCards.length > 0) {
-      const cardPreview = permanentCards
-        .slice(0, 6)
-        .map((c) => `#${c.id}[${c.category || '卡片'}${c.fact_key ? `/${c.fact_key}` : ''}] ${String(c.content || '').slice(0, 28)}`)
-        .join('；');
-      lines.push(`- 📌 永久不注入卡索引（可用 <lookup type="memory" query="关键词"/> 调阅全文）：${cardPreview}`);
-    }
-    if (diaries.length > 0) {
-      lines.push(`- 📔 近期日记页（可用 <lookup type="wiki" query="日期或话题"/> 翻阅）：${diaries.map((d) => d.title).join(' | ')}`);
-    }
-    if (groupWikis.length > 0 || memberWikis.length > 0) {
-      const names = [...groupWikis.map((g) => g.title), ...memberWikis.map((m) => m.title.replace(/^成员 Wiki · /, ''))];
-      lines.push(`- 👤 已建档人物/群组页：${names.join('、')}`);
-    }
-    lines.push('（全景档案索引已加载；本轮请直接基于上述线索回复，后续回合可按需用 <lookup type="wiki" query="人物名/日期/关键词"/> 或 <lookup type="memory" query="关键词"/> 深翻具体档案）');
-
-    return {
-      ok: true,
-      scope: sc,
-      activeFactCount,
-      permanentCards,
-      diaries: diaries.map((d) => ({ wikiKey: d.wikiKey, title: d.title, updatedAt: d.updatedAt })),
-      memberWikis: memberWikis.map((m) => ({ wikiKey: m.wikiKey, title: m.title, updatedAt: m.updatedAt })),
-      l0Total: Number(l0Stat?.cnt) || 0,
-      watermark: wm,
-      formatted: lines.join('\n'),
-    };
+  function getArchiveIndex(opts = {}) {
+    return buildMemoryArchiveIndex({
+      isClosed: () => closed,
+      db,
+      expandQqCompatibleScopes,
+      getGroupMemory,
+      listWikiPages,
+      getWatermark,
+      getAffectionBeijingDate,
+    }, opts);
   }
 
   /**

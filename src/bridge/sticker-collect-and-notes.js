@@ -1,10 +1,14 @@
 import crypto from 'node:crypto';
 import { isBuiltinStickerEntry, isSamePlatformGroupScope } from '../sticker-lib.js';
 import { computeImageDHashDetailed, computeImageDHashDetailedAsync, hammingDistanceHex } from '../sticker-ops.js';
+import { resolveFfmpeg, syncLiveFfmpegPathFromDisk } from '../voice-core.js';
 
-function isPixelTrustedStickerHash(entry, hasFfmpeg = false) {
+const SYNC_BACKFILL_CAP = 6;
+const BG_BACKFILL_CAP = 24;
+
+function isPixelTrustedStickerHash(entry) {
   if (!entry?.dhash || !/^[0-9a-f]{16}$/i.test(String(entry.dhash))) return false;
-  if (Number(entry.dhashVer) >= 2 || hasFfmpeg) return true;
+  if (Number(entry.dhashVer) >= 2) return true;
   const ref = `${entry.url || ''} ${entry.id || ''}`;
   return /\.(?:png|gif|bmp)(?:\?|#|$)/i.test(ref);
 }
@@ -45,6 +49,9 @@ export function createStickerCollectAndNotesRuntime({
   shouldForkScopedSticker,
   log,
 }) {
+  const inFlightCollects = new Map();
+  let bgBackfillRunning = false;
+
   // 更新本地 AI 认知（含义/标签/用法）。
   function applyStickerNoteV2(stickerId, note, tags, usage, currentKey = '') {
     const stickerEntries = getStickerEntries();
@@ -179,7 +186,12 @@ export function createStickerCollectAndNotesRuntime({
       if (!rawBuf) throw new Error('无法获取该表情的图片源');
     }
 
-    const ffmpegPath = process.env.FFMPEG_PATH || cfg.socialV2?.voice?.ffmpegPath || null;
+    const liveFfmpegFromCfg = syncLiveFfmpegPathFromDisk(cfg);
+    const extraRoot = String(cfg?.wechat?.whaleWebhook?.managedLauncher?.installDir || '').trim();
+    const ffmpegPath = resolveFfmpeg({
+      ffmpegPath: process.env.FFMPEG_PATH || liveFfmpegFromCfg || cfg.socialV2?.voice?.ffmpegPath || null,
+      extraRoots: extraRoot ? [extraRoot] : [],
+    }) || null;
     const comp = await compressImageForSticker(rawBuf, {
       maxBytes: 900 * 1024,
       maxEdge: customEdge || 512,
@@ -194,6 +206,26 @@ export function createStickerCollectAndNotesRuntime({
     assertSendAllowed();
     const collectionScope = key ? normalizeNoteScope(key) : 'global';
     const rawMd5 = crypto.createHash('md5').update(rawBuf).digest('hex').toUpperCase();
+    const inflightKey = `${collectionScope}::${rawMd5}`;
+    if (opts.forceDuplicate !== true && inFlightCollects.has(inflightKey)) {
+      const sharedRes = await inFlightCollects.get(inflightKey).catch(() => null);
+      if (sharedRes?.emojiId) {
+        recordCollectionNotes(sharedRes.emojiId);
+        const latestShared = findSticker(getStickerEntries(), sharedRes.emojiId) || sharedRes.entry;
+        return {
+          ...sharedRes,
+          entry: stickerForScope(latestShared, key),
+          remark: cleanRemark,
+          via: 'dedup_inflight',
+          deduplicated: true,
+          duplicateOf: sharedRes.emojiId,
+          matchReason: 'inflight_md5_exact',
+          matchDistance: 0,
+        };
+      }
+    }
+
+    const finalizeCollect = async () => {
     const imgMd5 = comp.buffer === rawBuf
       ? rawMd5
       : crypto.createHash('md5').update(comp.buffer).digest('hex').toUpperCase();
@@ -238,7 +270,7 @@ export function createStickerCollectAndNotesRuntime({
         if (emd5 && (emd5 === imgMd5 || emd5 === rawMd5)) {
           return { entry: e, reason: 'md5_exact', distance: 0 };
         }
-        if (isPixelTrustedStickerHash(e, Boolean(ffmpegPath))) {
+        if (isPixelTrustedStickerHash(e)) {
           const d1 = imgDhash ? hammingDistanceHex(imgDhash, e.dhash) : 64;
           const d2 = (rawDhash && rawDhash !== imgDhash) ? hammingDistanceHex(rawDhash, e.dhash) : 64;
           const dist = Math.min(d1, d2);
@@ -257,24 +289,28 @@ export function createStickerCollectAndNotesRuntime({
       }
 
       if (!dupMatch && typeof readStickerImageBuffer === 'function') {
-        const backfillTargets = preCandidates
-          .filter((e) => e.url && (!e.dhash || !isPixelTrustedStickerHash(e, Boolean(ffmpegPath))))
-          .slice(0, 24);
+        const allPendingBackfill = preCandidates
+          .filter((e) => e.url && (!e.dhash || !isPixelTrustedStickerHash(e)));
+        const backfillTargets = allPendingBackfill.slice(0, SYNC_BACKFILL_CAP);
+        const backfillOne = async (target) => {
+          const media = await readStickerImageBuffer(target);
+          if (!media?.buffer || !Buffer.isBuffer(media.buffer)) return null;
+          const bfMd5 = target.md5 || crypto.createHash('md5').update(media.buffer).digest('hex').toUpperCase();
+          const bfInfo = await computeImageDHashDetailedAsync(media.buffer, { ffmpegPath: ffmpegPath || '' });
+          if (!bfInfo.hash) return null;
+          return {
+            ...target,
+            md5: bfMd5,
+            dhash: bfInfo.hash,
+            ...(bfInfo.pixelDecoded ? { dhashVer: 2 } : {}),
+          };
+        };
         if (backfillTargets.length > 0) {
           const patchById = new Map();
           for (const target of backfillTargets) {
             try {
-              const media = await readStickerImageBuffer(target);
-              if (!media?.buffer || !Buffer.isBuffer(media.buffer)) continue;
-              const bfMd5 = target.md5 || crypto.createHash('md5').update(media.buffer).digest('hex').toUpperCase();
-              const bfInfo = await computeImageDHashDetailedAsync(media.buffer, { ffmpegPath: ffmpegPath || '' });
-              if (!bfInfo.hash) continue;
-              const upgraded = {
-                ...target,
-                md5: bfMd5,
-                dhash: bfInfo.hash,
-                ...(bfInfo.pixelDecoded ? { dhashVer: 2 } : {}),
-              };
+              const upgraded = await backfillOne(target);
+              if (!upgraded) continue;
               patchById.set(target.id, upgraded);
               const hit = matchPreDedupCandidate(upgraded);
               if (hit) {
@@ -287,6 +323,27 @@ export function createStickerCollectAndNotesRuntime({
             setStickerEntries((getStickerEntries() || []).map((e) => (e && patchById.has(e.id) ? patchById.get(e.id) : e)));
             saveStickerStoreSafe();
           }
+        }
+        const deferredTargets = allPendingBackfill.slice(SYNC_BACKFILL_CAP, SYNC_BACKFILL_CAP + BG_BACKFILL_CAP);
+        if (!dupMatch && deferredTargets.length > 0 && !bgBackfillRunning) {
+          bgBackfillRunning = true;
+          setImmediate(async () => {
+            try {
+              const bgPatches = new Map();
+              for (const item of deferredTargets) {
+                try {
+                  const up = await backfillOne(item);
+                  if (up) bgPatches.set(item.id, up);
+                } catch {}
+              }
+              if (bgPatches.size > 0) {
+                setStickerEntries((getStickerEntries() || []).map((e) => (e && bgPatches.has(e.id) ? { ...e, ...bgPatches.get(e.id) } : e)));
+                saveStickerStoreSafe();
+              }
+            } finally {
+              bgBackfillRunning = false;
+            }
+          });
         }
       }
 
@@ -455,6 +512,19 @@ export function createStickerCollectAndNotesRuntime({
       compressNote: comp.note || '',
       via: storedVia,
     };
+    };
+
+    const runPromise = finalizeCollect();
+    if (opts.forceDuplicate !== true) {
+      inFlightCollects.set(inflightKey, runPromise);
+    }
+    try {
+      return await runPromise;
+    } finally {
+      if (inFlightCollects.get(inflightKey) === runPromise) {
+        inFlightCollects.delete(inflightKey);
+      }
+    }
   }
 
   return {

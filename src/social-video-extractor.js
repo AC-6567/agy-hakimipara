@@ -22,6 +22,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { isPrivateIp } from './safe-fetch.js';
 import { detectSystemProxy, proxyAwareFetch, shouldBypassProxy } from './system-proxy.js';
+import { resolveFfmpeg } from './voice-core.js';
 
 const dnsLookup = dns.promises.lookup;
 
@@ -74,6 +75,16 @@ function normalizeHttpsUrl(raw, base = '') {
   }
 }
 
+function createSsrfBlockedError(message) {
+  const err = new Error(message);
+  err.code = 'SSRF_BLOCKED';
+  return err;
+}
+
+export function isSsrfBlockedError(err) {
+  return Boolean(err && (err.code === 'SSRF_BLOCKED' || /安全拦截/.test(String(err.message || ''))));
+}
+
 export async function validatePublicTargetUrl(urlString, { lookupFn = dnsLookup } = {}) {
   let url;
   try {
@@ -82,21 +93,21 @@ export async function validatePublicTargetUrl(urlString, { lookupFn = dnsLookup 
     throw new Error('无效的视频链接 URL');
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw new Error(`仅支持 http/https 链接，拒绝协议：${url.protocol}`);
+    throw createSsrfBlockedError(`安全拦截：仅支持 http/https 链接，拒绝协议：${url.protocol}`);
   }
   if (url.username || url.password) {
-    throw new Error('安全拦截：拒绝包含账号密码字段的 URL');
+    throw createSsrfBlockedError('安全拦截：拒绝包含账号密码字段的 URL');
   }
   if (url.port && url.port !== '80' && url.port !== '443') {
-    throw new Error(`安全拦截：拒绝非标准端口 (${url.port})`);
+    throw createSsrfBlockedError(`安全拦截：拒绝非标准端口 (${url.port})`);
   }
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
-    throw new Error(`安全拦截：禁止访问内网或本地主机 (${url.hostname})`);
+    throw createSsrfBlockedError(`安全拦截：禁止访问内网或本地主机 (${url.hostname})`);
   }
   if (net.isIP(host)) {
     if (isPrivateIp(host)) {
-      throw new Error(`安全拦截：禁止访问私有或保留 IP (${host})`);
+      throw createSsrfBlockedError(`安全拦截：禁止访问私有或保留 IP (${host})`);
     }
     return { url, pinnedIp: host, family: net.isIP(host) };
   }
@@ -106,7 +117,7 @@ export async function validatePublicTargetUrl(urlString, { lookupFn = dnsLookup 
   }
   for (const rec of records) {
     if (!rec?.address || isPrivateIp(rec.address)) {
-      throw new Error(`安全拦截：域名 ${host} 解析到了内网或保留地址`);
+      throw createSsrfBlockedError(`安全拦截：域名 ${host} 解析到了内网或保留地址`);
     }
   }
   const ipv4Rec = records.find((r) => net.isIP(r.address) === 4) || records[0];
@@ -236,8 +247,9 @@ export async function ssrfSafeRequest(rawUrl, {
       if (followRedirects && [301, 302, 303, 307, 308].includes(Number(r?.statusCode)) && r?.headers?.location) {
         const nextUrl = new URL(String(r.headers.location), url);
         if (nextUrl.hostname === 'passport.weibo.com' && nextUrl.searchParams.get('url')) {
+          const { url: unwrappedValid } = await validatePublicTargetUrl(nextUrl.searchParams.get('url'), { lookupFn });
           return {
-            finalUrl: nextUrl.searchParams.get('url'),
+            finalUrl: unwrappedValid.toString(),
             statusCode: 200,
             headers: r?.headers || {},
             buffer: Buffer.alloc(0),
@@ -290,19 +302,51 @@ export async function ssrfSafeRequest(rawUrl, {
           });
           const loc = pr.headers?.get?.('location') || '';
           if ([301, 302, 303, 307, 308].includes(pr.status) && loc) {
+            try { await pr.body?.cancel?.(); } catch {}
             res = { statusCode: pr.status, headers: { location: loc }, redirect: loc, buffer: Buffer.alloc(0) };
           } else {
-            const ab = await pr.arrayBuffer();
-            if (ab.byteLength > maxBytes) {
-              const sizeErr = new Error(`视频流体积超过上限 (${(maxBytes / 1024 / 1024).toFixed(0)}MB)`);
+            const cl = Number(pr.headers?.get?.('content-length'));
+            if (Number.isFinite(cl) && cl > maxBytes) {
+              ac.abort();
+              try { await pr.body?.cancel?.(); } catch {}
+              const sizeErr = new Error(`视频或响应体积 (${(cl / 1024 / 1024).toFixed(1)}MB) 超过上限 (${(maxBytes / 1024 / 1024).toFixed(0)}MB)`);
               sizeErr.code = 'VIDEO_TOO_LARGE';
               throw sizeErr;
+            }
+            let buf;
+            if (pr.body && typeof pr.body.getReader === 'function') {
+              const reader = pr.body.getReader();
+              const chunks = [];
+              let total = 0;
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (!value || value.byteLength === 0) continue;
+                total += value.byteLength;
+                if (total > maxBytes) {
+                  ac.abort();
+                  try { await reader.cancel(); } catch {}
+                  const sizeErr = new Error(`视频流体积超过上限 (${(maxBytes / 1024 / 1024).toFixed(0)}MB)`);
+                  sizeErr.code = 'VIDEO_TOO_LARGE';
+                  throw sizeErr;
+                }
+                chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+              }
+              buf = Buffer.concat(chunks, total);
+            } else {
+              const ab = await pr.arrayBuffer();
+              if (ab.byteLength > maxBytes) {
+                const sizeErr = new Error(`视频流体积超过上限 (${(maxBytes / 1024 / 1024).toFixed(0)}MB)`);
+                sizeErr.code = 'VIDEO_TOO_LARGE';
+                throw sizeErr;
+              }
+              buf = Buffer.from(ab);
             }
             res = {
               statusCode: pr.status,
               headers: Object.fromEntries(pr.headers.entries()),
               redirect: '',
-              buffer: Buffer.from(ab),
+              buffer: buf,
             };
           }
         } finally {
@@ -315,10 +359,11 @@ export async function ssrfSafeRequest(rawUrl, {
 
     if (followRedirects && [301, 302, 303, 307, 308].includes(res.statusCode) && res.redirect) {
       const nextUrl = new URL(res.redirect, url);
-      // 微博桌面端未登录重定向到 passport.weibo.com/visitor/visitor?...&url=<原始微博地址> 时直接解出原地址
+      // 微博桌面端未登录重定向到 passport.weibo.com/visitor/visitor?...&url=<原始微博地址> 时直接解出原地址并强制过公网校验
       if (nextUrl.hostname === 'passport.weibo.com' && nextUrl.searchParams.get('url')) {
+        const { url: unwrappedValid } = await validatePublicTargetUrl(nextUrl.searchParams.get('url'), { lookupFn });
         return {
-          finalUrl: nextUrl.searchParams.get('url'),
+          finalUrl: unwrappedValid.toString(),
           statusCode: 200,
           headers: res.headers,
           buffer: Buffer.alloc(0),
@@ -437,7 +482,8 @@ async function ensureWeiboGuestSubCookie(reqOpts) {
       cachedWeiboGuestCookie = { cookie: cookieStr, expiresAt: now + 25 * 60_000 };
     }
     return cookieStr;
-  } catch {
+  } catch (err) {
+    if (isSsrfBlockedError(err)) throw err;
     return '';
   }
 }
@@ -655,7 +701,7 @@ async function resolveWeiboVideo(initialUrl, reqOpts) {
       });
       const mj = JSON.parse(mRes.buffer.toString('utf8'));
       found = extractWeiboStreamsFromStatusObject(mj?.data);
-    } catch {}
+    } catch (subErr) { if (isSsrfBlockedError(subErr)) throw subErr; }
 
     // 路径 2: m.weibo.cn/detail/<statusId> 内嵌 $render_data
     if (!found || (found.urls.length === 0 && !found.fid)) {
@@ -674,7 +720,7 @@ async function resolveWeiboVideo(initialUrl, reqOpts) {
           const fidInHtml = /(\d{4}:[0-9a-zA-Z]{10,40})/.exec(html);
           if (fidInHtml) fid = fidInHtml[1];
         }
-      } catch {}
+      } catch (subErr) { if (isSsrfBlockedError(subErr)) throw subErr; }
     }
 
     // 路径 3: 桌面端 weibo.com/ajax/statuses/show?id=<statusId> + 访客 SUB Cookie
@@ -693,7 +739,7 @@ async function resolveWeiboVideo(initialUrl, reqOpts) {
         });
         const pj = JSON.parse(pcRes.buffer.toString('utf8'));
         found = extractWeiboStreamsFromStatusObject(pj) || found;
-      } catch {}
+      } catch (subErr) { if (isSsrfBlockedError(subErr)) throw subErr; }
     }
 
     if (found?.urls?.length > 0) {
@@ -1013,25 +1059,39 @@ export async function extractVideoFromSocialUrl(rawInputUrl, {
   const finalMp4Path = path.join(cacheDir, `ext_${cacheHash}.mp4`);
   const metaCachePath = path.join(cacheDir, `ext_${cacheHash}.json`);
 
-  if (fs.existsSync(finalMp4Path)) {
+  {
+    let cachedMeta = {};
     try {
-      const st = fs.statSync(finalMp4Path);
-      if (st.isFile() && st.size > 256 && st.size <= maxVideoBytes && (Date.now() - st.mtimeMs) < CACHE_TTL_MS) {
-        let cachedMeta = {};
-        try { cachedMeta = JSON.parse(fs.readFileSync(metaCachePath, 'utf8')); } catch {}
-        return {
-          ok: true,
-          cached: true,
-          filePath: finalMp4Path,
-          sizeBytes: st.size,
-          platform: cachedMeta.platform || 'cache',
-          title: cachedMeta.title || '',
-          author: cachedMeta.author || '',
-          durationSec: Number(cachedMeta.durationSec) || 0,
-          sourceUrl: cleanUrl,
-        };
+      if (fs.existsSync(metaCachePath)) {
+        cachedMeta = JSON.parse(fs.readFileSync(metaCachePath, 'utf8')) || {};
       }
-    } catch {}
+    } catch (subErr) { if (isSsrfBlockedError(subErr)) throw subErr; }
+    const cachedExt = typeof cachedMeta.ext === 'string' && /^\.[a-z0-9]{2,5}$/i.test(cachedMeta.ext)
+      ? cachedMeta.ext
+      : '.mp4';
+    const cachedCandidatePath = fs.existsSync(path.join(cacheDir, `ext_${cacheHash}${cachedExt}`))
+      ? path.join(cacheDir, `ext_${cacheHash}${cachedExt}`)
+      : finalMp4Path;
+    if (fs.existsSync(cachedCandidatePath)) {
+      try {
+        const st = fs.statSync(cachedCandidatePath);
+        if (st.isFile() && st.size > 256 && st.size <= maxVideoBytes && (Date.now() - st.mtimeMs) < CACHE_TTL_MS) {
+          return {
+            ok: true,
+            cached: true,
+            filePath: cachedCandidatePath,
+            ext: path.extname(cachedCandidatePath) || '.mp4',
+            container: cachedMeta.container || (path.extname(cachedCandidatePath).slice(1) || 'mp4'),
+            sizeBytes: st.size,
+            platform: cachedMeta.platform || 'cache',
+            title: cachedMeta.title || '',
+            author: cachedMeta.author || '',
+            durationSec: Number(cachedMeta.durationSec) || 0,
+            sourceUrl: cleanUrl,
+          };
+        }
+      } catch (subErr) { if (isSsrfBlockedError(subErr)) throw subErr; }
+    }
   }
 
   const reqOpts = { fetchFn, lookupFn, maxBytes: MAX_META_BYTES, timeoutMs: 16_000 };
@@ -1054,6 +1114,7 @@ export async function extractVideoFromSocialUrl(rawInputUrl, {
       resolved = await resolveGenericHtmlOrDirectVideo(cleanUrl, reqOpts, maxVideoBytes);
     }
   } catch (err) {
+    if (isSsrfBlockedError(err)) throw err;
     lastResolveErr = err;
   }
 
@@ -1079,6 +1140,7 @@ export async function extractVideoFromSocialUrl(rawInputUrl, {
         }
         dlErr = new Error(`视频流返回非视频内容 (HTTP ${dl.statusCode})`);
       } catch (err) {
+        if (isSsrfBlockedError(err)) throw err;
         dlErr = err;
         // 若高清档超出体积上限，继续尝试下一个较低分辨率候选流
         continue;
@@ -1086,8 +1148,8 @@ export async function extractVideoFromSocialUrl(rawInputUrl, {
     }
   }
 
-  // 本机装有 yt-dlp 时的可选兜底（不强依赖）
-  if (!videoBuf && allowYtDlpFallback && !fetchFn) {
+  // 本机装有 yt-dlp 时的可选兜底（不强依赖；SSRF 拦截严禁穿透到此分支）
+  if (!videoBuf && allowYtDlpFallback && !fetchFn && !isSsrfBlockedError(lastResolveErr) && !isSsrfBlockedError(dlErr)) {
     const tmpYtPath = path.join(cacheDir, `yt_${cacheHash}_${process.pid}.mp4`);
     try {
       const ok = await tryRunYtDlpFallback(cleanUrl, tmpYtPath, maxVideoBytes);
@@ -1117,13 +1179,31 @@ export async function extractVideoFromSocialUrl(rawInputUrl, {
     throw new Error('提取到的内容不是有效的视频文件（已被站点防盗链或登录页拦截）');
   }
 
+  const explicitMissingFfmpeg = Boolean(
+    ffmpegPath
+    && (ffmpegPath.includes('/') || ffmpegPath.includes('\\'))
+    && !fs.existsSync(ffmpegPath),
+  );
+  const resolvedFfmpegBin = explicitMissingFfmpeg
+    ? null
+    : resolveFfmpeg({ ffmpegPath: ffmpegPath || process.env.FFMPEG_PATH || null });
+
+  let outputFilePath = finalMp4Path;
+  let outputExt = '.mp4';
+  let outputFormat = 'mp4';
+
   const tmpRawPath = path.join(cacheDir, `raw_${cacheHash}_${process.pid}${container.ext}`);
   fs.writeFileSync(tmpRawPath, videoBuf);
   try {
     if (container.needsRemux) {
-      const remuxed = await remuxToFastStartMp4(tmpRawPath, finalMp4Path, ffmpegPath || 'ffmpeg');
+      const remuxed = resolvedFfmpegBin
+        ? await remuxToFastStartMp4(tmpRawPath, finalMp4Path, resolvedFfmpegBin)
+        : false;
       if (!remuxed) {
-        fs.renameSync(tmpRawPath, finalMp4Path);
+        outputExt = container.ext;
+        outputFormat = container.format;
+        outputFilePath = path.join(cacheDir, `ext_${cacheHash}${container.ext}`);
+        fs.renameSync(tmpRawPath, outputFilePath);
       }
     } else {
       fs.renameSync(tmpRawPath, finalMp4Path);
@@ -1132,12 +1212,14 @@ export async function extractVideoFromSocialUrl(rawInputUrl, {
     try { if (fs.existsSync(tmpRawPath)) fs.unlinkSync(tmpRawPath); } catch {}
   }
 
-  const finalStat = fs.statSync(finalMp4Path);
+  const finalStat = fs.statSync(outputFilePath);
   const meta = {
     platform: resolved?.platform || 'web',
     title: resolved?.title || '',
     author: resolved?.author || '',
     durationSec: Number(resolved?.durationSec) || 0,
+    ext: outputExt,
+    container: outputFormat,
     sourceUrl: cleanUrl,
     savedAt: Date.now(),
   };
@@ -1146,7 +1228,9 @@ export async function extractVideoFromSocialUrl(rawInputUrl, {
   return {
     ok: true,
     cached: false,
-    filePath: finalMp4Path,
+    filePath: outputFilePath,
+    ext: outputExt,
+    container: outputFormat,
     sizeBytes: finalStat.size,
     platform: meta.platform,
     title: meta.title,

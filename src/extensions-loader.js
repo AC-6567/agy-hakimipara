@@ -31,6 +31,7 @@ import {
   sanitizeHookExtraPrompt,
   sanitizeSetupGuide,
   snapshotExtensionDirEntries,
+  dispatchExtensionHook,
   withTimeout,
 } from './extensions/loader-helpers.js';
 import { buildMenuCatalogFromRegistry, hasMatchingMenuConsumerInRegistry } from './extensions/menu-metadata.js';
@@ -1111,145 +1112,21 @@ export function createExtensionManager({
       ? trackWait(hookName, dispatch) : dispatch();
   }
 
-  async function dispatchHook(hookName, ctx, selected, heartSnapshot) {
-    let blocked = false;
-    let skip = false;
-    const replies = [];
-    const historyRecords = [];
-    const extraPrompts = [];
-    const deliveries = [];
-    let extraPromptChars = 0;
-    const hookTimeoutMs = HOOK_TIMEOUT_MS;
-    const formatHookReturn = () => {
-      if (hookName === 'onBeforeWake') return { blocked, skip, replies, extraPrompts };
-      if (hookName === 'onTick') return { deliveries };
-      if (hookName === 'onMessage') return { blocked, skip, replies, historyRecords };
-      return { blocked, skip, replies };
-    };
-    const collectMessageReplyAndHistory = (extensionId, out) => {
-      const trimmedReply = typeof out.reply === 'string' ? out.reply.trim() : '';
-      const recordToHistory = hookName === 'onMessage' && out.recordToHistory === true;
-      const recordUserMessage = out.recordUserMessage !== false;
-      const historySummary = recordToHistory ? sanitizeExtensionHistoryText(out.historySummary) : '';
-      if (trimmedReply) {
-        replies.push({
-          extensionId,
-          reply: trimmedReply,
-          ...(recordToHistory ? { recordToHistory: true, ...(!recordUserMessage ? { recordUserMessage: false } : {}) } : {}),
-          ...(historySummary ? { historySummary } : {}),
-        });
-      }
-      if (recordToHistory) {
-        const replyText = sanitizeExtensionHistoryText(trimmedReply);
-        historyRecords.push({
-          extensionId,
-          ...(!recordUserMessage ? { recordUserMessage: false } : {}),
-          ...(replyText ? { reply: replyText } : {}),
-          ...(historySummary ? { historySummary } : {}),
-        });
-      }
-    };
-    const collectExtraPrompt = (extensionId, rawExtra) => {
-      if (hookName !== 'onBeforeWake' || extraPromptChars >= MAX_TOTAL_HOOK_EXTRA_PROMPT_CHARS) return;
-      const text = sanitizeHookExtraPrompt(rawExtra);
-      if (!text) return;
-      const remaining = MAX_TOTAL_HOOK_EXTRA_PROMPT_CHARS - extraPromptChars;
-      if (remaining <= 0) return;
-      const clipped = text.length > remaining ? text.slice(0, remaining) : text;
-      if (!clipped) return;
-      extraPrompts.push({ extensionId, text: clipped });
-      extraPromptChars += clipped.length;
-    };
-    const collectTickOutputs = (extensionId, out) => {
-      if (!selected?.has(extensionId) || deliveries.length >= 2) return;
-      for (const item of sanitizeTickDeliveries(out?.deliveries)) deliveries.push({ extensionId, ...item });
-    };
-    if (!hasActiveHook(hookName, selected)) {
-      return formatHookReturn();
-    }
-    if (hookName === 'onBeforeWake' && (!selected || selected.has('quota-sense'))) {
-      await maybeSyncQuotaSense({ force: false, maxAgeMs: 90_000 });
-    }
-    const menuCatalog = hasMatchingMenuConsumer('hooks', hookName, selected) ? getMenuCatalog() : null;
-
-    if (useSandbox) {
-      try {
-        const res = await sandboxHost.runHook(hookName, {
-          ctx,
-          configs: getMatchingConfigs('hooks', hookName, selected),
-          heartSnapshot: registry.get('hakimi-heart')?.enabled && !disabledIds.has('hakimi-heart') ? heartSnapshot : null,
-          menuCatalog,
-          only: Boolean(selected),
-          disabledIds: [...disabledIds],
-          timeoutMs: hookTimeoutMs,
-        });
-        for (const pid of res?.hits || []) {
-          const rec = registry.get(pid);
-          if (rec) rec.hitCount = (rec.hitCount || 0) + 1;
-        }
-        for (const e of res?.errors || []) {
-          const rec = registry.get(e.pluginId);
-          if (rec) {
-            rec.errorCount = (rec.errorCount || 0) + 1;
-            rec.lastError = String(e.error || '').slice(0, 200);
-            log(`[extensions] 钩子 ${hookName} 执行异常 (${rec.id}): ${rec.lastError}`);
-          }
-        }
-        for (const item of res?.results || []) {
-          const out = item?.output;
-          if (out && typeof out === 'object') {
-            if (hookName === 'onTick') {
-              collectTickOutputs(item.pluginId, out);
-              continue;
-            }
-            if (out.block === true) blocked = true;
-            if (out.skip === true) skip = true;
-            collectMessageReplyAndHistory(item.pluginId, out);
-            collectExtraPrompt(item.pluginId, out.extraPrompt);
-          }
-        }
-      } catch (err) {
-        log(`[extensions] 沙箱钩子 ${hookName} 调用异常: ${err?.message ?? err}`);
-      }
-      return formatHookReturn();
-    }
-
-    for (const rec of registry.values()) {
-      if (rec.loadFailed || disabledIds.has(rec.id)) continue;
-      if (selected && !selected.has(rec.id)) continue;
-      const fn = rec.hooks?.[hookName];
-      if (typeof fn !== 'function') continue;
-      try {
-        const cfg = getConfig(rec.id, { maskSecrets: false });
-        const res = await withTimeout(
-          fn({
-            ...ctx,
-            ...(rec.id === 'hakimi-heart' && hookName === 'onBeforeWake' ? { heartSnapshot } : {}),
-            ...(rec.needsMenuCatalog && menuCatalog ? { menuCatalog } : {}),
-            config: cfg,
-            getConfig: () => getConfig(rec.id, { maskSecrets: false }),
-          }),
-          hookTimeoutMs,
-          `ext:${rec.id}:${hookName}`,
-        );
-        rec.hitCount = (rec.hitCount || 0) + 1;
-        if (res && typeof res === 'object') {
-          if (hookName === 'onTick') {
-            collectTickOutputs(rec.id, res);
-            continue;
-          }
-          if (res.block === true) blocked = true;
-          if (res.skip === true) skip = true;
-          collectMessageReplyAndHistory(rec.id, res);
-          collectExtraPrompt(rec.id, res.extraPrompt);
-        }
-      } catch (err) {
-        rec.errorCount = (rec.errorCount || 0) + 1;
-        rec.lastError = String(err?.message || err).slice(0, 200);
-        log(`[extensions] 钩子 ${hookName} 执行异常 (${rec.id}): ${rec.lastError}`);
-      }
-    }
-    return formatHookReturn();
+  function dispatchHook(hookName, ctx, selected, heartSnapshot) {
+    return dispatchExtensionHook({
+      hookTimeoutMs: HOOK_TIMEOUT_MS,
+      hasActiveHook,
+      maybeSyncQuotaSense,
+      hasMatchingMenuConsumer,
+      getMenuCatalog,
+      useSandbox,
+      sandboxHost,
+      getMatchingConfigs,
+      registry,
+      disabledIds,
+      getConfig,
+      log,
+    }, hookName, ctx, selected, heartSnapshot);
   }
 
   function getStats() {

@@ -728,19 +728,24 @@ export function createMediaAndVoiceActions(deps) {
     const candidateHomes = [os.homedir()];
     const activeBotHome = String(cfg.agy?.botAgyHome || process.env.BOT_AGY_HOME || '').trim();
     if (activeBotHome) candidateHomes.push(path.resolve(ROOT, activeBotHome));
+    const toRealRoot = (p) => {
+      const abs = path.resolve(p);
+      try { return fs.existsSync(abs) ? fs.realpathSync(abs) : abs; } catch { return abs; }
+    };
     const brainRoots = [...new Set(candidateHomes)].flatMap((hDir) =>
-      ['antigravity', 'antigravity-cli', 'antigravity-ide'].map((d) =>
-        path.resolve(hDir, '.gemini', d, 'brain'),
-      ),
+      ['antigravity', 'antigravity-cli', 'antigravity-ide'].flatMap((d) => {
+        const raw = path.resolve(hDir, '.gemini', d, 'brain');
+        return [...new Set([raw, toRealRoot(raw)])];
+      }),
     );
-    const catWsRoot = path.resolve(ROOT, 'cat-workspace');
+    const catWsRoots = [...new Set([path.resolve(ROOT, 'cat-workspace'), toRealRoot(path.join(ROOT, 'cat-workspace'))])];
     const isInside = (base, target) => {
       const rel = path.relative(base, target);
       return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
     };
     const isAllowedPath = (target) => (
       (brainRoots.some((root) => isInside(root, target)) && !target.split(/[\\/]+/).includes('.system_generated'))
-      || isInside(catWsRoot, target)
+      || catWsRoots.some((root) => isInside(root, target))
     );
 
     const normKey = canonicalV2Key(key) || key;

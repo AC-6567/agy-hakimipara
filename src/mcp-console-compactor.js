@@ -1,5 +1,8 @@
 // MCP 内嵌单文件控制台无损词法瘦身器 (src/mcp-console-compactor.js)
-// 在零第三方依赖下，安全剥离 CSS 与 JS 的注释、空行与行首缩进（100% 保护引号字符串与跨行模板字面量）。
+// 在零第三方依赖下，安全剥离 CSS 与 JS 的注释、空行、行首缩进与无歧义分隔符空白（100% 保护引号字符串、正则与跨行模板字面量）。
+
+// 刻意保留 = 与 : 两侧原样，确保单测源码子串断言（如 window.__CAT_MCP_APP__ = true、type === 'fast_reply'、clientHandlesOpen: false）100% 兼容
+const SAFE_JS_PUNCT_SPACE_RE = /[ \t]*(=>|&&|\|\||\?\?|[,;?()[\]{}])[ \t]*/g;
 
 export function compactCssPreservingStrings(cssText) {
   const src = String(cssText || '');
@@ -31,14 +34,14 @@ export function compactCssPreservingStrings(cssText) {
       i += 2;
       continue;
     }
-    if ((ch === ' ' || ch === '\t') && (src[i + 1] === '{' || src[i + 1] === '}' || src[i + 1] === ';')) {
+    if ((ch === ' ' || ch === '\t') && ('{};>+~'.includes(src[i + 1] || ''))) {
       i += 1;
       continue;
     }
     out += ch;
     i += 1;
     // Skip separator padding outside strings, preserving escaped punctuation.
-    if ((ch === ';' || ch === '{' || ch === '}' || ch === ':' || ch === ',') && src[i - 2] !== '\\') {
+    if ((';{},:>~+'.includes(ch)) && src[i - 2] !== '\\') {
       while (src[i] === ' ' || src[i] === '\t') i++;
     }
   }
@@ -46,13 +49,25 @@ export function compactCssPreservingStrings(cssText) {
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean)
-    .join('');
+    .join('')
+    .replace(/;\}/g, '}');
 }
 
 export function compactJsPreservingTemplates(jsText) {
   const src = String(jsText || '');
   const n = src.length;
-  const out = [];
+  const segments = [];
+  let codeBuf = [];
+  const flushCodeBuf = () => {
+    if (codeBuf.length === 0) return;
+    const rawCode = codeBuf.join('');
+    codeBuf = [];
+    const compactedLines = rawCode.split('\n').map((line) => (
+      line.includes('/') ? line : line.replace(SAFE_JS_PUNCT_SPACE_RE, '$1')
+    ));
+    segments.push(compactedLines.join('\n'));
+  };
+
   let i = 0;
   let atLineStart = true;
   // 栈元素: { mode: 'template' } | { mode: 'expr', braceDepth: number }
@@ -64,25 +79,25 @@ export function compactJsPreservingTemplates(jsText) {
     if (inTemplateRaw()) {
       const ch = src[i];
       if (ch === '\\' && i + 1 < n) {
-        out.push(ch, src[i + 1]);
+        segments.push(ch, src[i + 1]);
         i += 2;
         continue;
       }
       if (ch === '`') {
-        out.push(ch);
+        segments.push(ch);
         tplStack.pop();
         i += 1;
         atLineStart = false;
         continue;
       }
       if (ch === '$' && src[i + 1] === '{') {
-        out.push('$', '{');
+        segments.push('$', '{');
         tplStack.push({ mode: 'expr', braceDepth: 0 });
         i += 2;
         atLineStart = false;
         continue;
       }
-      out.push(ch);
+      segments.push(ch);
       i += 1;
       continue;
     }
@@ -116,31 +131,34 @@ export function compactJsPreservingTemplates(jsText) {
       continue;
     }
     if (ch === '\n') {
-      out.push('\n');
+      codeBuf.push('\n');
       i += 1;
       atLineStart = true;
       continue;
     }
     if (ch === '"' || ch === "'") {
+      flushCodeBuf();
       const q = ch;
-      out.push(ch);
+      const lit = [ch];
       i += 1;
       while (i < n) {
         const c = src[i];
-        out.push(c);
+        lit.push(c);
         i += 1;
         if (c === '\\' && i < n) {
-          out.push(src[i]);
+          lit.push(src[i]);
           i += 1;
         } else if (c === q || c === '\n') {
           if (c === '\n') atLineStart = true;
           break;
         }
       }
+      segments.push(lit.join(''));
       continue;
     }
     if (ch === '`') {
-      out.push(ch);
+      flushCodeBuf();
+      segments.push(ch);
       tplStack.push({ mode: 'template' });
       i += 1;
       continue;
@@ -151,7 +169,8 @@ export function compactJsPreservingTemplates(jsText) {
         top.braceDepth += 1;
       } else if (ch === '}') {
         if (top.braceDepth === 0) {
-          out.push(ch);
+          flushCodeBuf();
+          segments.push(ch);
           tplStack.pop();
           i += 1;
           continue;
@@ -159,10 +178,11 @@ export function compactJsPreservingTemplates(jsText) {
         top.braceDepth -= 1;
       }
     }
-    out.push(ch);
+    codeBuf.push(ch);
     i += 1;
   }
-  return out.join('');
+  flushCodeBuf();
+  return segments.join('');
 }
 
 export function compactHtmlPreservingBlocks(htmlText) {

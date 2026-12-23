@@ -40,6 +40,14 @@ import {
   shouldRefreshMcpOnToolError,
 } from './client-ls/conversation-archiver.js';
 import {
+  DEFAULT_FIRST_OUTPUT_RETRY_DELAY_MS,
+  computeHasAnyTurnOutput,
+  createFirstOutputStallError,
+  isCascadeStillRunningOnEndpoint,
+  resolveFirstOutputStallTimeoutMs,
+  waitAbortableRetryDelay,
+} from './client-ls/first-output-stall.js';
+import {
   bindSandboxRegistrationHandlers,
   createTrajectoryProbe,
   callClientLsRpc,
@@ -243,14 +251,77 @@ export async function executeClientLsTurn(options = {}) {
     perf.backgroundArchive = false;
   }
   const timeline = options.timeline || {};
-  const archive = archiveWriter(writeConversationAnnotations, { merge: perf.archiveMerge, timeline });
-  try {
-    return await runClientTurn({ ...options, perf, timeline, archive });
-  } finally {
-    if (archive.background) void archive.background.then(archive.release, archive.release);
-    else archive.release();
+  const maxFirstOutputRetries = options.maxFirstOutputStallRetries === 0 ? 0 : 1;
+  let firstOutputRetryCount = 0;
+  let attemptOptions = options;
+
+  while (true) {
+    const archive = archiveWriter(writeConversationAnnotations, { merge: perf.archiveMerge, timeline });
+    try {
+      return await runClientTurn({ ...attemptOptions, perf, timeline, archive });
+    } catch (err) {
+      if (
+        err?.firstOutputStallTripped === true
+        && firstOutputRetryCount < maxFirstOutputRetries
+        && !options.turnState?.aborted
+      ) {
+        firstOutputRetryCount += 1;
+        const stallSec = Math.max(1, Math.round((Number(err.elapsedMs) || 0) / 1000));
+        const logFn = typeof options.log === 'function' ? options.log : () => {};
+        logFn(`[client-ls] 检测到上游 SSE 零输出假死 (${stallSec}s)，已主动取消并自动重试 (1/1)`);
+        const retryDelayMs = (
+          options.firstOutputRetryDelayMs !== undefined
+          && Number.isFinite(Number(options.firstOutputRetryDelayMs))
+          && Number(options.firstOutputRetryDelayMs) >= 0
+        )
+          ? Number(options.firstOutputRetryDelayMs)
+          : DEFAULT_FIRST_OUTPUT_RETRY_DELAY_MS;
+        if (retryDelayMs > 0) {
+          await waitAbortableRetryDelay(retryDelayMs, options.turnState);
+        }
+        if (options.turnState?.aborted) {
+          return {
+            conversationId: String(err.conversationId || attemptOptions.conversationId || ''),
+            model: options.model || 'flash',
+            aborted: true,
+          };
+        }
+        const prevConvId = String(err.conversationId || attemptOptions.conversationId || '').trim();
+        if (prevConvId) {
+          options.turnState?._canceledConvIds?.delete?.(prevConvId);
+        }
+        const stillRunning = prevConvId
+          ? await isCascadeStillRunningOnEndpoint(err.endpoint, prevConvId, {
+              callClientLsRpc,
+              mapCascadeRunStatus,
+              unsupportedConvServiceAddrs: UNSUPPORTED_CONV_SERVICE_ADDRS,
+              fetchImpl: options.fetchImpl || fetch,
+            })
+          : false;
+        if (stillRunning && prevConvId && options.archiveConversation !== false) {
+          void archiveClientConversationQuietly(prevConvId, {
+            fetchImpl: options.fetchImpl || fetch,
+            homeDir: options.homeDir || os.homedir(),
+          });
+        }
+        attemptOptions = {
+          ...options,
+          conversationId: stillRunning ? '' : (prevConvId || options.conversationId),
+          standbyBootstrap: false,
+          standbyCascadeConfig: null,
+          _isFirstOutputRetry: true,
+        };
+        continue;
+      }
+      throw err;
+    } finally {
+      if (archive.background) void archive.background.then(archive.release, archive.release);
+      else archive.release();
+    }
   }
 }
+
+export { executeClientLsTurn as runClientLsTurn };
 
 /**
  * Antigravity 2.41.0+ 在会话运行中调用 UpdateConversation(archived=true) 会立即以
@@ -291,6 +362,10 @@ async function runClientTurn({
   liveThinkingProbeIntervalMs = 550,
   maxThinkingMs = 75_000,
   maxThinkingChars = 5500,
+  firstOutputStallTimeoutMs = undefined,
+  reasoningEffort = '',
+  contextPromptTokens = 0,
+  _isFirstOutputRetry = false,
   toolStallTimeoutMs = 150_000,
   toolStallSlowTimeoutMs = 300_000,
   asyncImageGraceMs = 120_000,
@@ -308,6 +383,14 @@ async function runClientTurn({
 }) {
   const turnStartedAt = Date.now();
   let rpcDispatchedAt = 0;
+  let turnDispatchedAt = 0;
+  const firstOutputStallLimit = resolveFirstOutputStallTimeoutMs({
+    firstOutputStallTimeoutMs,
+    model,
+    reasoningEffort,
+    contextPromptTokens,
+    promptChars: String(promptText ?? '').length,
+  });
   const submitted = () => {
     if (timeline.sentAt) timeline.retryCount = (timeline.retryCount || 0) + 1;
     timeline.sentAt ??= Date.now();
@@ -503,6 +586,8 @@ async function runClientTurn({
         );
         confirmed();
         rpcDispatchedAt = Date.now();
+        turnDispatchedAt = rpcDispatchedAt;
+        if (convId && !turnState?.aborted) turnState?._canceledConvIds?.delete?.(convId);
       } finally {
         stopObservation?.(rpcDispatchedAt);
       }
@@ -521,7 +606,10 @@ async function runClientTurn({
         });
       }
     } catch (err) {
-      if (err?.status === 404 || /not[_\s-]?found|unknown|does not exist/i.test(String(err?.message || ''))) {
+      if (_isFirstOutputRetry || err?.status === 404 || /not[_\s-]?found|unknown|does not exist/i.test(String(err?.message || ''))) {
+        if (_isFirstOutputRetry && convId && shouldArchive) {
+          void archiveClientConversationQuietly(convId, { fetchImpl, homeDir });
+        }
         forgetTrajectoryBaseline(endpoint.address, convId);
         convId = '';
         usedStandbyCascade = false;
@@ -568,7 +656,9 @@ async function runClientTurn({
       log,
     });
     rpcDispatchedAt = Date.now();
+    turnDispatchedAt = rpcDispatchedAt;
     convId = bootstrap.convId;
+    if (convId && !bootstrap.aborted && !turnState?.aborted) turnState?._canceledConvIds?.delete?.(convId);
     endpoint = bootstrap.endpoint;
     deferMidTurnArchive = shouldArchive && shouldDeferArchiveUntilIdle(endpoint);
     effectiveModel = bootstrap.effectiveModel;
@@ -1157,6 +1247,28 @@ async function runClientTurn({
         throw guardErr;
       }
 
+      const hasAnyTurnOutput = computeHasAnyTurnOutput({
+        streamedThinkingCount: streamedThinkingByStep.size,
+        totalStreamedRespChars,
+        finalResponseLength: finalResponseText.length,
+        pendingToolCount: pendingToolBatch.length,
+        toolSteps,
+        waitingOnApproval,
+        sawPlannerSuccess,
+      });
+      if (
+        firstOutputStallLimit > 0
+        && runState === 'RUN_STATE_RUNNING'
+        && !hasAnyTurnOutput
+        && turnDispatchedAt > 0
+        && (Date.now() - turnDispatchedAt) >= firstOutputStallLimit
+      ) {
+        await turnState?.cancelClientLs?.();
+        const stallErr = createFirstOutputStallError(Date.now() - turnDispatchedAt, firstOutputStallLimit, convId);
+        stallErr.endpoint = endpoint;
+        throw stallErr;
+      }
+
       if (runState === 'RUN_STATE_RUNNING' || waitingOnApproval) {
         sawRunningOrNewStep = true;
         idlePollsAfterNewUserInput = 0;
@@ -1342,6 +1454,7 @@ async function runClientTurn({
         throw retrySendErr;
       }
       confirmed();
+      turnDispatchedAt = Date.now();
       if (!deferMidTurnArchive) {
         pendingArchivePromise = archive.update(endpoint, convId, shouldArchive, {
           title: freshTitle || convTitle,

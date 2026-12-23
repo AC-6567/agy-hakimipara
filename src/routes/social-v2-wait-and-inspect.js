@@ -606,19 +606,29 @@ export function createWaitAndInspectRoutes(ctx) {
             }
           }
         }
-        for (const fid of nestedIds) {
-          try {
-            const ndata = await fwdBot.raw('get_forward_msg', { id: fid });
-            const nfmt = formatForwardResponse(ndata, { maxMessages: 30, maxCharsPerMessage: 120 });
+        const fetchedNested = await Promise.all(
+          nestedIds.map(async (fid) => {
+            try {
+              const ndata = await fwdBot.raw('get_forward_msg', { id: fid });
+              const nfmt = formatForwardResponse(ndata, { maxMessages: 30, maxCharsPerMessage: 120 });
+              return { ok: true, fid, nfmt };
+            } catch (error) {
+              return { ok: false, fid, error };
+            }
+          }),
+        );
+        for (const item of fetchedNested) {
+          if (item.ok) {
+            const { fid, nfmt } = item;
             for (const nm of nfmt.messages || []) {
               for (const nfid of nm.nestedForwardIds || []) remember(nfid);
             }
             registerForwardedAvNodes(fid, nfmt.messages || []);
             ctx.rememberForwardMedia(key, nfmt.messages || []);
             nestedPreviews.push({ id: fid, ...nfmt });
-          } catch (error) {
-            ctx.log(`嵌套转发预览失败 ${key} ${fid}:`, error?.message ?? error);
-            nestedPreviews.push({ id: fid, error: '嵌套转发读取失败' });
+          } else {
+            ctx.log(`嵌套转发预览失败 ${key} ${item.fid}:`, item.error?.message ?? item.error);
+            nestedPreviews.push({ id: item.fid, error: '嵌套转发读取失败' });
           }
         }
         // 把本层出现的媒体登记为「本会话确实见过」，供 forward-media 取图/取视频。

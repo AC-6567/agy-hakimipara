@@ -1,3 +1,4 @@
+import { createAgyRpcFacades, dispatchAgyUnaryRpc } from './agy/unary-rpc-router.js';
 import { executeCliTurnWithSlot, executeAgyCliPrintTurn } from './agy/cli-turn-executor.js';
 export { executeAgyCliPrintTurn };
 import { executeClientLsTurnMethod, executeExternalApiTurnMethod } from './agy/client-ls-and-external-turns.js';
@@ -187,6 +188,7 @@ export class AgyApiClient {
     turnTimeoutMs = 600000,
     maxThinkingMs = 75_000,
     maxThinkingChars = 5500,
+    firstOutputStallTimeoutMs = undefined,
     toolStallTimeoutMs = 150_000,
     toolStallSlowTimeoutMs = 300_000,
     contextGuard = undefined,
@@ -224,6 +226,7 @@ export class AgyApiClient {
     this.workspaceDir = path.resolve(String(workspaceDir || process.cwd()));
     this.defaultModel = String(defaultModel || DEFAULT_AGY_MODEL).trim();
     this.defaultEffort = normalizeEffortValue(defaultEffort, 'low');
+    this.firstOutputStallTimeoutMs = firstOutputStallTimeoutMs;
     this.toolStallTimeoutMs = toolStallTimeoutMs;
     this.toolStallSlowTimeoutMs = toolStallSlowTimeoutMs;
     this.turnTimeoutMs = Number.isFinite(Number(turnTimeoutMs)) && Number(turnTimeoutMs) > 0
@@ -1978,294 +1981,15 @@ export class AgyApiClient {
 
   // ── DSH-Compatible RPC Facades ──────────────────────────────────────────────
 
+  _rpcFacades = createAgyRpcFacades(this, { slotHeadStartMs: SLOT_HEAD_START_MS });
+  agentPresets = this._rpcFacades.agentPresets;
+  settings = this._rpcFacades.settings;
+  workspace = this._rpcFacades.workspace;
+  sessions = this._rpcFacades.sessions;
+
   async callUnary(method, payload = {}, _signal) {
-    const endpoint = String(method || '').replace(/\./g, '/');
-
-    if (endpoint === 'session/modelCatalog' || endpoint === 'session/models') {
-      const { models } = await this.fetchAvailableModels();
-      const efforts = AGY_ACCEPTED_EFFORT_OPTIONS.map((id) => ({
-        id,
-        name: EFFORT_LABELS[id]?.name || id,
-        description: EFFORT_LABELS[id]?.description || '',
-      }));
-      const catId = this.backendMode === 'openai-compat'
-        ? 'openai-compat'
-        : (this.backendMode === 'gemini-api' ? 'gemini-api' : 'antigravity');
-      const catName = this.backendMode === 'openai-compat'
-        ? 'OpenAI 兼容 API'
-        : (this.backendMode === 'gemini-api' ? 'Google Gemini API' : 'Antigravity CLI (Ultra)');
-      return this._ok({
-        groups: [
-          {
-            id: catId,
-            name: catName,
-            models: models.map((m) => ({
-              id: m.id,
-              name: m.name,
-              group: m.group,
-              reasoning: {
-                defaultEffort: AGY_ACCEPTED_EFFORT_OPTIONS.includes(this.defaultEffort) ? this.defaultEffort : 'medium',
-                efforts,
-              },
-            })),
-          },
-        ],
-      });
-    }
-
-    if (endpoint === 'session/projections') {
-      const sid = String(payload?.sessionId || '');
-      const session = this._sessions.get(sid);
-      if (!session) return this._ok(null);
-      return this._ok({
-        asOfSeq: session.eventSeq || 0,
-        values: {
-          inbox: {
-            'next-turn': session.queue.map((q) => ({ id: q.requestId })),
-            'next-step': [],
-          },
-          modelSelection: {
-            lastUsed: {
-              provider: 'antigravity',
-              model: session.model || this.defaultModel,
-              reasoningEffort: session.effort,
-            },
-          },
-        },
-      });
-    }
-
-    if (endpoint === 'session/cancel') {
-      const sid = String(payload?.sessionId || '');
-      if (!sid) return this._err('session/invalid', 'sessionId is required');
-      const res = await this.stopSessionWork(sid);
-      return this._ok({ cancelled: true, ...res });
-    }
-
-    if (endpoint === 'session/list') return this.sessions.list(payload);
-    if (endpoint === 'session/create') return this.sessions.create(payload);
-    if (endpoint === 'session/selectModel') return this.sessions.selectModel(payload);
-    if (endpoint === 'session/prompt') return this.sessions.prompt(payload);
-    if (endpoint === 'workspace/create') return this.workspace.create(payload);
-    if (endpoint === 'workspace/rename') return this.workspace.rename(payload);
-    if (endpoint === 'workspace/archiveSession') return this.workspace.archiveSession(payload);
-    if (endpoint === 'agentPresets/list') return this.agentPresets.list(payload);
-    if (endpoint === 'settings/describe') return this.settings.describe(payload);
-    if (endpoint === 'settings/update') return this.settings.update(payload);
-
-    return this._err('method/not-found', `unsupported agy-client method: ${method}`);
+    return dispatchAgyUnaryRpc(this, method, payload);
   }
-
-  agentPresets = {
-    list: async () => this._ok({
-      presets: [
-        { id: 'qq-chat-v2', name: 'QQ 二代仿真猫猫 (AGY)', isDefault: false },
-        { id: 'qq-chat', name: 'QQ 聊天猫猫 (AGY)', isDefault: false },
-        { id: 'standard', name: '标准模式 (AGY)', isDefault: true },
-      ],
-    }),
-  };
-
-  settings = {
-    describe: async () => {
-      const namespaces = [
-        {
-          ns: 'agent-presets',
-          user: { default: 'standard' },
-          value: { default: 'standard' },
-        },
-      ];
-      for (const [ns, data] of this._settings.entries()) {
-        if (ns === 'agent-presets') continue;
-        namespaces.push({
-          ns,
-          user: { ...data },
-          value: { ...data },
-        });
-      }
-      return this._ok({ namespaces });
-    },
-    update: async (payload = {}) => {
-      const ns = String(payload?.ns || '').trim();
-      if (!ns) return this._err('settings/invalid', 'ns is required');
-      const patch = payload?.patch && typeof payload.patch === 'object' ? payload.patch : {};
-      const prev = this._settings.get(ns) || {};
-      const next = { ...prev, ...patch };
-      this._settings.set(ns, next);
-      return this._ok({ ns, value: next });
-    },
-  };
-
-  workspace = {
-    create: async (payload = {}) => {
-      const rawPath = String(payload?.path || this.workspaceDir);
-      const normPath = path.resolve(rawPath);
-      const existing = this._workspacesByPath.get(normPath);
-      if (existing) {
-        return this._ok({ created: false, workspace: { ...existing } });
-      }
-      const ws = {
-        workspaceId: `agy-ws-${this._workspacesById.size + 1}`,
-        path: normPath,
-        title: String(payload?.title || 'QQ 聊天'),
-      };
-      this._workspacesById.set(ws.workspaceId, ws);
-      this._workspacesByPath.set(normPath, ws);
-      return this._ok({ created: true, workspace: { ...ws } });
-    },
-    rename: async (payload = {}) => {
-      const workspaceId = String(payload?.workspaceId || '');
-      const title = String(payload?.title || '');
-      const ws = this._workspacesById.get(workspaceId);
-      if (ws) ws.title = title;
-      return this._ok({ workspace: ws ? { ...ws } : { workspaceId, title } });
-    },
-    archiveSession: async (payload = {}) => {
-      const sessionId = String(payload?.sessionId || '');
-      if (!sessionId) return this._err('session/invalid', 'sessionId is required');
-      await this.stopSessionWork(sessionId);
-      const prev = this._sessions.get(sessionId);
-      if (prev?.conversationId) {
-        if (String(prev.conversationId).startsWith('ext-')) {
-          this._externalConvStore.delete(prev.conversationId);
-        } else if (!this._hasCustomSpawn) {
-          void archiveClientConversationQuietly(prev.conversationId, {
-            fetchImpl: this._fetch,
-            homeDir: this._homeDir,
-          });
-        }
-      }
-      this._desiredFollows.delete(sessionId);
-      this._sessions.delete(sessionId);
-      this._saveState();
-      await this.flushStateAsync();
-      return this._ok({ archived: true, sessionId });
-    },
-  };
-
-  sessions = {
-    list: async () => {
-      const items = [];
-      for (const s of this._sessions.values()) {
-        items.push({
-          sessionId: s.sessionId,
-          workspaceId: s.workspaceId,
-          cwd: s.cwd || this.workspaceDir,
-          agentPreset: s.agentPreset,
-          origin: 'root',
-          conversationId: s.conversationId || null,
-          model: s.model || this.defaultModel,
-          effort: s.effort ?? this.defaultEffort,
-        });
-      }
-      return this._ok({ items });
-    },
-    create: async (payload = {}) => {
-      const workspaceId = String(payload?.workspaceId || 'ws-default');
-      const ws = this._workspacesById.get(workspaceId);
-      const sessionId = String(payload?.sessionId || `agy-session-${randomUUID()}`);
-      const session = this._ensureSessionRecord(sessionId, {
-        workspaceId,
-        cwd: ws?.path || this.workspaceDir,
-        agentPreset: payload?.agentPreset || 'qq-chat-v2',
-      });
-      return this._ok({
-        sessionId: session.sessionId,
-        session: {
-          sessionId: session.sessionId,
-          workspaceId: session.workspaceId,
-          agentPreset: session.agentPreset,
-        },
-      });
-    },
-    selectModel: async (payload = {}) => {
-      const sessionId = String(payload?.sessionId || '');
-      if (!sessionId) return this._err('session/invalid', 'sessionId is required');
-      const session = this._ensureSessionRecord(sessionId);
-      const provider = String(payload?.provider || 'antigravity');
-      const hasExplicitModel = typeof payload?.model === 'string' && payload.model.trim().length > 0;
-      const nextModel = hasExplicitModel
-        ? payload.model.trim()
-        : (session.model || this.defaultModel);
-      const nextEffort = payload?.reasoningEffort !== undefined
-        ? normalizeEffortValue(payload.reasoningEffort, 'none')
-        : (session.effort ?? this.defaultEffort);
-      const prevModel = session.model || '';
-      const prevEffort = session.effort || '';
-      const prevBoundModel = session.conversationModel || prevModel;
-
-      session.model = nextModel;
-      session.effort = nextEffort;
-      session.updatedAt = Date.now();
-      if (prevModel !== nextModel || prevEffort !== nextEffort) {
-        const warmEntry = this._warmPool.get(sessionId);
-        if (warmEntry && !warmEntry.busy) this._closeWarmProcess(sessionId);
-        if (this._standbyWarmPool.has(sessionId)) this._closeStandbyWarmProcess(sessionId);
-      }
-      if (
-        hasExplicitModel
-        && session.conversationId
-        && prevBoundModel
-        && prevBoundModel !== nextModel
-        && (session.lastBackend === 'client-ls' || !this._hasCustomSpawn)
-      ) {
-        this.rotateSessionConversation(sessionId, `切换模型 ${prevBoundModel} -> ${nextModel}`);
-      }
-      this._saveState();
-
-      this._emitSessionEvent(sessionId, 'model/selection', {
-        provider,
-        model: nextModel,
-        reasoningEffort: nextEffort === 'none' ? undefined : nextEffort,
-      });
-
-      return this._ok({
-        sessionId,
-        selected: {
-          provider,
-          model: nextModel,
-          reasoningEffort: nextEffort === 'none' ? null : nextEffort,
-        },
-      });
-    },
-    prompt: async (payload = {}) => {
-      const sessionId = String(payload?.sessionId || '');
-      if (!sessionId) return this._err('session/invalid', 'sessionId is required');
-      const promptText = promptContentToText(payload?.content ?? payload?.text ?? '');
-      if (!promptText) return this._err('session/empty-prompt', 'prompt content is empty');
-      const promptPreview = typeof payload?.promptPreview === 'string' ? payload.promptPreview.trim() : '';
-      const requestId = typeof payload?.requestId === 'string' && payload.requestId
-        ? payload.requestId
-        : randomUUID();
-      const lookupContinuation = payload.lookupContinuation === true && SLOT_HEAD_START_MS.has(payload.priority);
-      const isBg = payload?.priority === 'background' || (Boolean(payload?.silent) && !lookupContinuation);
-      const session = this._ensureSessionRecord(sessionId);
-      session.queue.push({
-        requestId,
-        promptText,
-        promptPreview,
-        silent: Boolean(payload?.silent), lookupContinuation,
-        priority: isBg ? 'background' : (SLOT_HEAD_START_MS.has(payload.priority) ? payload.priority : 'interactive'),
-        enqueuedAt: Date.now(),
-        wakeTiming: payload.wakeTiming,
-        guidedWake: payload.guidedWake === true,
-        rawEnvelope: payload.rawEnvelope === true,
-        ...(typeof payload.incomingBiliDmMid === 'string'
-          && /^\d{1,20}$/.test(payload.incomingBiliDmMid)
-          && sessionId === `bili-dm:${payload.incomingBiliDmMid}`
-          ? { incomingBiliDmReply: { mid: payload.incomingBiliDmMid, attempted: false } }
-          : {}),
-        ...(payload.registerSandbox !== undefined ? { registerSandbox: Boolean(payload.registerSandbox) } : {}),
-      });
-      session.updatedAt = Date.now();
-      this._drainSessionQueue(sessionId);
-      return this._ok({
-        accepted: true,
-        requestId,
-        sessionId,
-      });
-    },
-  };
 
   // ── Event Multiplexer ───────────────────────────────────────────────────────
 

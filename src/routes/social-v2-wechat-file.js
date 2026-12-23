@@ -4,7 +4,8 @@ import path from 'node:path';
 import { SENSITIVE_RE } from '../sensitive.js';
 import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
 import { validateRouteSessionTarget } from '../platform-key.js';
-import { extractVideoFromSocialUrl } from '../social-video-extractor.js';
+import { extractVideoFromSocialUrl, isSsrfBlockedError } from '../social-video-extractor.js';
+import { resolveFfmpeg, syncLiveFfmpegPathFromDisk } from '../voice-core.js';
 
 export async function handleWechatSendFileRoute(ctx, req, url, { readBody, sendJson, reserveGroupImageQuotaSync }) {
   if (req.method !== 'POST' || url.pathname !== '/api/socialV2/wechat-send-file') return false;
@@ -225,14 +226,20 @@ export async function handleExtractAndSendVideoRoute(ctx, req, url, { readBody, 
 
   let extracted;
   try {
+    const liveFfmpegPath = syncLiveFfmpegPathFromDisk(ctx.cfg, ctx.ROOT);
+    const extraRoot = String(ctx.cfg?.wechat?.whaleWebhook?.managedLauncher?.installDir || '').trim();
+    const resolvedFfmpeg = resolveFfmpeg({
+      ffmpegPath: process.env.FFMPEG_PATH || liveFfmpegPath || ctx.cfg?.socialV2?.voice?.ffmpegPath || null,
+      extraRoots: extraRoot ? [extraRoot] : [],
+    });
     extracted = await extractVideoFromSocialUrl(videoUrl, {
       stateDir: ctx.STATE_DIR,
-      ffmpegPath: process.env.FFMPEG_PATH || ctx.cfg?.socialV2?.voice?.ffmpegPath || '',
+      ffmpegPath: resolvedFfmpeg || '',
       fetchFn: ctx.socialVideoFetchFn || null,
       lookupFn: ctx.socialVideoLookupFn || undefined,
     });
   } catch (err) {
-    const status = /安全拦截/.test(String(err?.message || '')) ? 403 : (err?.code === 'VIDEO_TOO_LARGE' ? 413 : 502);
+    const status = isSsrfBlockedError(err) ? 403 : (err?.code === 'VIDEO_TOO_LARGE' ? 413 : 502);
     sendJson({ ok: false, error: `外链视频提取失败：${err?.message ?? err}` }, status);
     return true;
   }
@@ -269,7 +276,8 @@ export async function handleExtractAndSendVideoRoute(ctx, req, url, { readBody, 
         throw new Error('微信 4.x 外部桥当前未在线，无法发送提取的视频文件');
       }
       const cleanTitle = String(extracted.title || extracted.platform || 'video').replace(/[\\/:*?"<>|\r\n]+/g, '_').trim().slice(0, 48) || 'video';
-      const qRes = await ctx.whaleWechatAdapter.enqueueFileSend(canonicalKey, extracted.filePath, { fileName: `${cleanTitle}.mp4` });
+      const actualExt = path.extname(extracted.filePath) || '.mp4';
+      const qRes = await ctx.whaleWechatAdapter.enqueueFileSend(canonicalKey, extracted.filePath, { fileName: `${cleanTitle}${actualExt}` });
       messageId = qRes?.actionId || null;
       if (caption) ctx.whaleWechatAdapter.enqueueAsyncTextMessage(canonicalKey, caption);
     } else {

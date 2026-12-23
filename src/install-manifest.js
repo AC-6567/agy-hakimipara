@@ -174,6 +174,12 @@ export const REQUIRED_RUNTIME_FILES = Object.freeze([
   ['public', 'views', 'liquid-glass.js'],
   ['public', 'views', 'pet-stage.js'],
   ['public', 'views', 'wallpaper-prism.js'],
+  ['src', 'client-ls', 'first-output-stall.js'],
+  ['src', 'routes', 'console-admin-ui-prefs.js'],
+  ['src', 'agy', 'unary-rpc-router.js'],
+  ['src', 'external-chat-probe.js'],
+  ['public', 'views', 'social-v2-tts.js'],
+  ['public', 'views', 'whitelist-form.js'],
 ]);
 
 /** 生产运行期必需第三方依赖包清单 */
