@@ -196,6 +196,7 @@ export function createIncomingCommandAndChatHandler({
   atomicWriteJson = null,
   isPokeBlockedByOverride,
   ownerContext = null,
+  redactSensitiveText = null,
   appendActivity,
   log,
 }) {
@@ -1125,12 +1126,20 @@ export function createIncomingCommandAndChatHandler({
       && !/^\/成语(?:加白|移白|白名单)(?:\s|$)/u.test(strippedIdiomText);
     const isBuiltinVideoSlash = cfg.socialV2?.tools?.sendExtractedVideo !== false
       && Boolean(parseDirectVideoExtractCommand(strippedIdiomText));
+    let deferredExtHistoryWriter = null;
+    const flushDeferredExtHistory = () => {
+      if (!deferredExtHistoryWriter) return;
+      const fn = deferredExtHistoryWriter;
+      deferredExtHistoryWriter = null;
+      fn();
+    };
     if (extensionManager && !isBuiltinIdiomSlash && !isBuiltinVideoSlash) {
       const extCtx = { sessionKey: key, kind, id, userId: event.user_id, isOwner, text: plainContent, rawText: textContent };
-      const formatExtActivity = (raw, maxLen = 60) => truncateText(
-        String(raw ?? '').replace(/\s*\r?\n\s*/g, ' ').trim(),
-        maxLen,
-      );
+      const formatExtActivity = (raw, maxLen = 60) => {
+        const text = String(raw ?? '');
+        const redacted = typeof redactSensitiveText === 'function' ? redactSensitiveText(text) : text;
+        return truncateText(redacted.replace(/\s*\r?\n\s*/g, ' ').trim(), maxLen);
+      };
       const extSenderLabel = kind === 'group'
         ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
         : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || '私聊');
@@ -1247,8 +1256,12 @@ export function createIncomingCommandAndChatHandler({
         ? msgHook.historyRecords
         : fallbackHistoryRecords;
       if (effectiveHistoryRecords.length > 0) {
-        const wantUserMsg = isBlockedByExt && effectiveHistoryRecords.some((r) => r?.recordUserMessage !== false);
-        writeExtensionHistory(effectiveHistoryRecords, { includeUserMessage: wantUserMsg });
+        if (isBlockedByExt) {
+          const wantUserMsg = effectiveHistoryRecords.some((r) => r?.recordUserMessage !== false);
+          writeExtensionHistory(effectiveHistoryRecords, { includeUserMessage: wantUserMsg });
+        } else {
+          deferredExtHistoryWriter = () => writeExtensionHistory(effectiveHistoryRecords, { includeUserMessage: false });
+        }
       }
       if (isBlockedByExt || repliedEntries.length > 0 || effectiveHistoryRecords.length > 0) {
         const extIds = [...new Set(
@@ -1273,6 +1286,7 @@ export function createIncomingCommandAndChatHandler({
       }
     }
     if (plainContent.startsWith('/') && !isOwner && !isBuiltinIdiomSlash) {
+      flushDeferredExtHistory();
       log(`忽略非管理员斜杠命令 ${key}`);
       return;
     }
@@ -1377,6 +1391,7 @@ export function createIncomingCommandAndChatHandler({
         } else {
           if (currentMode === 'reserved2') {
             appendSocialV2Message(key, trpgSender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, [], receivedAt, false, quotedMessageId);
+            flushDeferredExtHistory();
             if (trpgRes.publicReply) {
               appendSocialV2Message(key, '骰娘', trpgRes.publicReply, trpgRes.publicReply, false, false, null, [], selfUserId, []);
             }
@@ -1445,6 +1460,7 @@ export function createIncomingCommandAndChatHandler({
         appendActivity(`${pubTargetKey} [tabletop] ${ttSender}：${plainContent.slice(0, 60)}`);
         if (currentMode === 'reserved2') {
           appendSocialV2Message(key, ttSender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, [], receivedAt, false, quotedMessageId);
+          flushDeferredExtHistory();
           if (ttRes.aiHostDirective) {
             const hostNote = `[海龟汤汤主指令] ${ttRes.aiHostDirective}`;
             appendSocialV2Message(key, '系统', hostNote, hostNote, false, false, null, [], null, []);
@@ -1489,6 +1505,7 @@ export function createIncomingCommandAndChatHandler({
         && !mediaList.length && !allForwardIds.length
         && event.message.map((seg) => seg.data.text).join('').trim() === String(plainContent || '').trim();
       const incoming = appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, allForwardIds, receivedAt, habitEvidence, quotedMessageId);
+      flushDeferredExtHistory();
       // QQ 的 @ 段与正文不一定有空格。仅给实时、明确点名后的纯文字保留断句提示；
       // 展示、权限、发给模型的原文及落盘快照均不改变。
       if (incoming && ticket.liveOneBot && kind === 'group' && incomingChannel === 'qq'

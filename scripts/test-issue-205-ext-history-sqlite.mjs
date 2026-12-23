@@ -73,10 +73,12 @@ test('Issue #205: recordExtensionHistoryV2 writes SQLite raw_events (respecting 
     });
 
     const key = 'qq:group:777001';
+    const beforeReplyMs = Date.now();
     rt.recordExtensionHistoryV2(key, {
       userMessage: { sender: '小明', userId: '20001', text: '查询天气北京', plain: '查询天气北京', messageId: 'm1' },
       replies: [{ extensionId: 'weather', reply: '北京晴转多云 22℃', historySummary: '[天气] 北京晴转多云 22℃' }],
     });
+    const afterReplyMs = Date.now();
 
     const userHits = sqliteMemory.searchHistory({ scope: key, query: '查询天气北京', limit: 10 });
     const botHits = sqliteMemory.searchHistory({ scope: key, query: '晴转多云', limit: 10 });
@@ -86,6 +88,7 @@ test('Issue #205: recordExtensionHistoryV2 writes SQLite raw_events (respecting 
     assert.equal(botHits.items.length, 1, 'extension reply summary should be persisted to raw_events');
     assert.equal(botHits.items[0].text, '[天气] 北京晴转多云 22℃');
     assert.equal(botHits.items[0].isSelf, true);
+    assert.ok(botHits.items[0].createdAt >= beforeReplyMs && botHits.items[0].createdAt <= afterReplyMs, 'SQLite reply ts must use record time now rather than future replyTime');
 
     // memoryV2.enabled === false -> skip SQLite
     cfgRef.socialV2.memoryV2.enabled = false;
@@ -117,7 +120,7 @@ export default {
   },
   hooks: {
     onMessage({ text }) {
-      if (text === '阻断测试') {
+      if (text && text.startsWith('阻断测试')) {
         return { block: true, reply: '已由扩展答复', recordToHistory: true, historySummary: '[拦截] 已答复' };
       }
       if (text === '旁路提示') {
@@ -181,7 +184,19 @@ export default {
           historyCalls.push({ key: k, payload });
           rt.recordExtensionHistoryV2(k, payload);
         },
-        appendSocialV2Message: () => {},
+        appendSocialV2Message: (k, sender, _text, plain, quoteTargetIsSelf, _isOwner, _msgId, _media, userId, _fwds, ts) => {
+          sqliteMemory.recordEvent({
+            scope: k,
+            groupId: isGroupSessionKey(k) ? (parsePlatformKey(k)?.id || '') : '',
+            userId: userId != null ? String(userId) : '',
+            nickname: sender,
+            text: plain,
+            isSelf: false,
+            isDirectToBot: Boolean(quoteTargetIsSelf),
+            habitEvidence: false,
+            ts: Number(ts) || Date.now(),
+          });
+        },
         feedSlangWindow: () => {},
         readThroughSeqV2: () => 0,
         acknowledgeMessagesV2: () => 0,
@@ -196,6 +211,7 @@ export default {
         sanitizeUntrustedText: (s) => String(s || ''),
         extensionManager: mgr,
         sqliteMemory,
+        redactSensitiveText: (s) => String(s ?? '').replaceAll('tok-demo-secret-value-999', '[REDACTED]'),
         appendActivity: (msg) => activities.push(msg),
         log: () => {},
       });
@@ -221,6 +237,30 @@ export default {
       await handler.handleIncoming('group', '777002', makeEvent(3, '旁路提示'), testCfg);
       assert.ok(activities.some((a) => a.includes('[ext:act-ext]') && a.includes('旁路提示') && a.includes('[旁路] 补充一句')));
       assert.equal(historyCalls[2].payload.userMessage, null, 'non-blocking onMessage must not duplicate userMessage in extension history');
+
+      // Non-blocking onMessage: user message must be persisted BEFORE extension reply (userEv.id < replyEv.id)
+      const nbUserHits = sqliteMemory.searchHistory({ scope: 'qq:group:777002', query: '旁路提示', limit: 10 });
+      const nbReplyHits = sqliteMemory.searchHistory({ scope: 'qq:group:777002', query: '补充一句', limit: 10 });
+      const nbUserItem = nbUserHits.items.find((it) => it.text === '旁路提示' && !it.isSelf);
+      const nbReplyItem = nbReplyHits.items.find((it) => it.text === '[旁路] 补充一句' && it.isSelf);
+      assert.ok(nbUserItem, 'non-blocking user message must be persisted to SQLite');
+      assert.ok(nbReplyItem, 'non-blocking extension reply must be persisted to SQLite');
+      assert.ok(nbUserItem.id < nbReplyItem.id, 'non-blocking extension reply must be inserted into SQLite after the triggering user message');
+
+      // Activity redaction before truncation: 49 chars + registered token must NOT leak token prefix
+      const leakedPrefix = 'tok-demo-se';
+      const tokenPayload = `${'a'.repeat(49)}tok-demo-secret-value-999`;
+      activities.length = 0;
+      await handler.handleIncoming('group', '777002', makeEvent(4, `/rolltest ${tokenPayload}`), testCfg);
+      const cmdActs = activities.filter((a) => a.includes('[ext:act-ext]'));
+      assert.ok(cmdActs.length >= 1, 'slash command should emit [ext:act-ext] activity');
+      assert.equal(cmdActs.some((a) => a.includes(leakedPrefix)), false, 'slash command activity must redact before truncating');
+
+      activities.length = 0;
+      await handler.handleIncoming('group', '777002', makeEvent(5, `阻断测试 ${tokenPayload}`), testCfg);
+      const hookActs = activities.filter((a) => a.includes('[ext:act-ext]'));
+      assert.ok(hookActs.length >= 1, 'onMessage should emit [ext:act-ext] activity');
+      assert.equal(hookActs.some((a) => a.includes(leakedPrefix)), false, 'onMessage activity must redact before truncating');
     } finally {
       await mgr.close();
     }
