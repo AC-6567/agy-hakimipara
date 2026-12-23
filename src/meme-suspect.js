@@ -304,6 +304,8 @@ function classifySinglePhraseAsSuspectedMeme(rawMsgText, {
 }
 
 const SYSTEM_NOTICE_PREFIX_RE = /^\s*\[(?:拍一拍|新人入群|海龟汤汤主指令|系统通知|群通知|群公告|系统提示|系统消息)\]/i;
+const EXCLUDED_MEME_KINDS = new Set(['tabletop', 'trpg']);
+const EXCLUDED_MEME_SENDERS = new Set(['桌游裁判', '骰娘']);
 
 export function isSystemNoticeMessage(m) {
   if (!m || typeof m !== 'object') return true;
@@ -316,6 +318,63 @@ export function isSystemNoticeMessage(m) {
   if (!plain && !text) return true;
   return (Boolean(plain) && SYSTEM_NOTICE_PREFIX_RE.test(plain))
     || (Boolean(text) && SYSTEM_NOTICE_PREFIX_RE.test(text));
+}
+
+export function isMemeSuspectExcludedMessage(m) {
+  if (isSystemNoticeMessage(m)) return true;
+  if (m.skipMemeSuspect === true) return true;
+  const kind = String(m.kind || '').trim().toLowerCase();
+  if (EXCLUDED_MEME_KINDS.has(kind)) return true;
+  const sender = String(m.sender || '').trim();
+  if (EXCLUDED_MEME_SENDERS.has(sender)) return true;
+  return false;
+}
+
+function parseWakeReasonTriggerSeq(wakeReason) {
+  const match = /(?:@seq|:)(\d+)$/i.exec(String(wakeReason ?? '').trim());
+  if (!match) return 0;
+  const seq = Number(match[1]);
+  return Number.isSafeInteger(seq) && seq > 0 ? seq : 0;
+}
+
+function isGroupMessageDirectedAtBot(m, {
+  selfNames = [],
+  wakeTriggerSeq = 0,
+  turnDirected = false,
+} = {}) {
+  if (!m || typeof m !== 'object') return false;
+  if (
+    m.quoteTargetIsSelf === true
+    || m.atSelf === true
+    || m.isDirectToBot === true
+    || m.mergeBody !== undefined
+  ) {
+    return true;
+  }
+  if (turnDirected && wakeTriggerSeq > 0 && Number(m.seq) === wakeTriggerSeq) {
+    return true;
+  }
+  const customNames = (Array.isArray(selfNames) ? selfNames : [])
+    .map((n) => String(n || '').trim())
+    .filter((n) => n.length >= 2);
+  const botNames = new Set([...DEFAULT_SELF_FILLERS, ...customNames]);
+  const rawPlain = String(m.plain || '').trim();
+  const unquotedText = String(m.text || '').replace(/\[(?:引用|回复)[^\]]*\]/g, ' ').trim();
+  const ownText = rawPlain || unquotedText;
+  if (!ownText) return false;
+  const ownLower = ownText.toLowerCase();
+  for (const name of botNames) {
+    if (ownLower.includes(name.toLowerCase())) return true;
+  }
+  const textWithoutAtAll = (unquotedText || ownText).replace(/@全体成员/g, ' ');
+  if (customNames.length === 0) {
+    if (/\[@[^\]]+\]|(?:^|\s)@[\w\u4e00-\u9fa5.-]{1,20}/.test(textWithoutAtAll)) {
+      return true;
+    }
+  } else if (turnDirected && /(?:^|\s)@\d{5,16}\b/.test(textWithoutAtAll)) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -331,14 +390,14 @@ export function detectSuspectedMeme({
   directedWake = false,
   selfNames = [],
 } = {}) {
-  const humanUnread = (Array.isArray(unreadMessages) ? unreadMessages : [])
-    .filter((m) => m && !m.isSelf && !isSystemNoticeMessage(m));
+  const rawNonSelfUnread = (Array.isArray(unreadMessages) ? unreadMessages : []).filter((m) => m && !m.isSelf);
+  const humanUnread = rawNonSelfUnread.filter((m) => !isMemeSuspectExcludedMessage(m));
   if (humanUnread.length === 0) {
     return { suspected: false, category: '', candidate: '', abbrevHint: '', entityHint: '', plan: null };
   }
 
   const humanRecent = (Array.isArray(recentMessages) ? recentMessages : [])
-    .filter((m) => m && !m.isSelf && !isSystemNoticeMessage(m))
+    .filter((m) => m && !m.isSelf && !isMemeSuspectExcludedMessage(m))
     .slice(-8);
 
   // 统计窗口内短句复读频次（去重同一 seq 避免 unread 与 recentMessages 重叠双计）
@@ -367,6 +426,8 @@ export function detectSuspectedMeme({
     || directedWake
     || /^(?:at|mention|reply|name|direct|private|owner)\b/i.test(String(wakeReason || '').trim()),
   );
+  const wakeTriggerSeq = parseWakeReasonTriggerSeq(wakeReason);
+  const singleRawUnread = rawNonSelfUnread.length === 1 && humanUnread.length === 1;
 
   const latestMsg = humanUnread[humanUnread.length - 1];
   const latestRaw = String(latestMsg?.plain || latestMsg?.text || '').trim();
@@ -394,9 +455,15 @@ export function detectSuspectedMeme({
   const scanSlice = humanUnread.slice(-3).reverse();
   for (const m of scanSlice) {
     const raw = String(m?.plain || m?.text || '').trim();
+    const msgDirectedOrPrivate = isPrivate
+      ? !isNonTextNoticeWake
+      : (isDirectedOrPrivate && (
+          singleRawUnread
+          || isGroupMessageDirectedAtBot(m, { selfNames, wakeTriggerSeq, turnDirected: isDirectedOrPrivate })
+        ));
     const hit = classifySinglePhraseAsSuspectedMeme(raw, {
       recentNormalizedCounts,
-      isDirectedOrPrivate,
+      isDirectedOrPrivate: msgDirectedOrPrivate,
       selfNames,
     });
     if (hit && hit.candidate) {

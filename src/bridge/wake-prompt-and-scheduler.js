@@ -132,7 +132,7 @@ export function createWakePromptAndScheduler(deps) {
     ? isOwnerChatSessionKey
     : isOwnerQqSessionKey;
 
-  function appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, messageId, media = [], userId = null, forwardIds = [], receivedAt = 0, habitEvidence = false, quotedMessageId = null) {
+  function appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, messageId, media = [], userId = null, forwardIds = [], receivedAt = 0, habitEvidence = false, quotedMessageId = null, extraMeta = null) {
     sender = sanitizeDisplayName(sender) || String(userId ?? '未知');
     const st = getSocialV2State(key);
     const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
@@ -166,10 +166,14 @@ export function createWakePromptAndScheduler(deps) {
     const safeForwardIds = rememberSeenForwardIds(key, forwardIds);
     const effectiveIsOwner = Boolean(isOwner)
       || Boolean(userId != null && typeof isOwnerUser === 'function' && isOwnerUser(userId, String(key || '').startsWith('wechat:') ? 'wechat' : 'qq'));
+    const extraKind = typeof extraMeta?.kind === 'string' && extraMeta.kind.trim() ? extraMeta.kind.trim() : '';
     const msg = {
       seq: (st.lastUnreadSeq || 0) + 1,
       messageId: msgId,
       ...(quotedMsgId ? { quotedMessageId: quotedMsgId } : {}),
+      ...(extraKind ? { kind: extraKind } : {}),
+      ...(extraMeta?.skipMemeSuspect === true ? { skipMemeSuspect: true } : {}),
+      ...(extraMeta?.atSelf === true ? { atSelf: true } : {}),
       sender,
       userId: userId != null ? String(userId) : null,
       text: truncateText(String(textContent), 200),
@@ -1062,7 +1066,7 @@ export function createWakePromptAndScheduler(deps) {
         .map((m) => String(m.plain || m.text || ''));
       const fullRoleForAnchor = providerActive ? '' : rolePick.full
         ? rolePick.text
-        : (typeof roleForWake === 'function' ? (roleForWake(key, { forceFull: true })?.text || '') : '');
+        : (typeof roleForWake === 'function' ? (roleForWake(key, { forceFull: true, readOnly: true })?.text || '') : '');
       const tailAnchor = providerActive ? '' : buildTailPersonaAnchor({
         roleName: activeRole,
         roleText: fullRoleForAnchor,

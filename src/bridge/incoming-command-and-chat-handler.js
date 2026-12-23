@@ -1390,10 +1390,10 @@ export function createIncomingCommandAndChatHandler({
           trpgCritEvent = trpgRes;
         } else {
           if (currentMode === 'reserved2') {
-            appendSocialV2Message(key, trpgSender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, [], receivedAt, false, quotedMessageId);
+            appendSocialV2Message(key, trpgSender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, [], receivedAt, false, quotedMessageId, { kind: 'trpg', skipMemeSuspect: true });
             flushDeferredExtHistory();
             if (trpgRes.publicReply) {
-              appendSocialV2Message(key, '骰娘', trpgRes.publicReply, trpgRes.publicReply, false, false, null, [], selfUserId, []);
+              appendSocialV2Message(key, '骰娘', trpgRes.publicReply, trpgRes.publicReply, false, false, null, [], selfUserId, [], 0, false, null, { kind: 'trpg', skipMemeSuspect: true });
             }
           }
           return;
@@ -1459,7 +1459,7 @@ export function createIncomingCommandAndChatHandler({
         }
         appendActivity(`${pubTargetKey} [tabletop] ${ttSender}：${plainContent.slice(0, 60)}`);
         if (currentMode === 'reserved2') {
-          appendSocialV2Message(key, ttSender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, [], receivedAt, false, quotedMessageId);
+          appendSocialV2Message(key, ttSender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, [], receivedAt, false, quotedMessageId, { kind: 'tabletop', skipMemeSuspect: true });
           flushDeferredExtHistory();
           if (ttRes.aiHostDirective) {
             const hostNote = `[海龟汤汤主指令] ${ttRes.aiHostDirective}`;
@@ -1469,7 +1469,7 @@ export function createIncomingCommandAndChatHandler({
             saveSocialV2State({ key });
             scheduleWakeV2(key, 'tabletop_host');
           } else if (ttRes.publicReply && pubTargetKey === key) {
-            appendSocialV2Message(key, '桌游裁判', ttRes.publicReply, ttRes.publicReply, false, false, null, [], selfUserId, []);
+            appendSocialV2Message(key, '桌游裁判', ttRes.publicReply, ttRes.publicReply, false, false, null, [], selfUserId, [], 0, false, null, { kind: 'tabletop', skipMemeSuspect: true });
           }
         }
         return;
@@ -1504,7 +1504,7 @@ export function createIncomingCommandAndChatHandler({
         && event.message.every((seg) => seg?.type === 'text' && typeof seg.data?.text === 'string')
         && !mediaList.length && !allForwardIds.length
         && event.message.map((seg) => seg.data.text).join('').trim() === String(plainContent || '').trim();
-      const incoming = appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, allForwardIds, receivedAt, habitEvidence, quotedMessageId);
+      const incoming = appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, allForwardIds, receivedAt, habitEvidence, quotedMessageId, explicitAtSelfForBot ? { atSelf: true } : null);
       flushDeferredExtHistory();
       // QQ 的 @ 段与正文不一定有空格。仅给实时、明确点名后的纯文字保留断句提示；
       // 展示、权限、发给模型的原文及落盘快照均不改变。

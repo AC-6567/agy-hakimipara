@@ -391,7 +391,7 @@ test('Batch6-1: 防抖窗口抢跑预建 Standby Cascade 覆盖新会话首轮�
     assert.ok(client._takeLsStandby(autoSid)?.cascadeId);
     console.log(`[Batch6-Bench] inFlight join dispatch=${dispatchElapsed2}ms (saved ~140ms of 240ms StartCascade)`);
   } finally {
-    await fs.promises.rm(tmpHome, { recursive: true, force: true });
+    await fs.promises.rm(tmpHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 });
   }
 });
 
@@ -1387,7 +1387,7 @@ test('Batch6-4: 无磁盘日志续聊内存轨迹基线缓存（免除发车前�
     assert.ok(consoleHtml.includes('data-cls-fp="punctFastDebounce"'), 'console.html 应包含完句极速防抖 (220ms) 开关');
     assert.match(consoleHtml, /<input type="checkbox" data-cls-fp="directAtTurbo" checked \/>/);
   } finally {
-    await fs.promises.rm(tmpHome, { recursive: true, force: true });
+    await fs.promises.rm(tmpHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 });
   }
 });
 
@@ -1629,7 +1629,7 @@ test('perf3 审查修复回归 1: 无盘轨迹同拍工具完成与下一步正�
     );
     assert.ok(Date.now() - tGuard < 600, '冲刺期触发思考字数熔断后应在单拍内快速退出');
   } finally {
-    await fs.promises.rm(tmpHome, { recursive: true, force: true });
+    await fs.promises.rm(tmpHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 });
   }
 });
 

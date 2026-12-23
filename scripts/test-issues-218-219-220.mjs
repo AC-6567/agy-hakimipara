@@ -1,0 +1,669 @@
+/**
+ * Issues #218 / #219 / #220 回归测试套件：
+ * - Issue #218：记忆星图 /api/memory-v2/starmap 兼容顶层 cfg.ownerQQ 与 allow.private，social-v2-media 兼容顶层 ownerQQ / adminQQs
+ * - Issue #219：buildWakePromptV2 尾部人格锚点只读读取完整角色卡（roleForWake readOnly: true），消除 8s 内连续唤醒重复注入全量卡与 n 锁死在 1 的写回副作用
+ * - Issue #220：内置桌游/跑团拦截消息标记排除 + 群聊下 meme-suspect 规则 5（short_drop）按单条消息指向性收紧，不再连坐误判同批他人短句
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import { createMemoryV2Routes } from '../src/routes/memory-v2.js';
+import { createSocialV2MediaRoutes } from '../src/routes/social-v2-media.js';
+import { authorizeGeneratedImageTask } from '../src/generated-preview.js';
+import { createSendChainAndPromptQueue } from '../src/bridge/qq-send-chain-and-prompt-queue.js';
+import { createWakePromptAndScheduler } from '../src/bridge/wake-prompt-and-scheduler.js';
+import { createIncomingCommandAndChatHandler } from '../src/bridge/incoming-command-and-chat-handler.js';
+import { compactModelMessage } from '../src/qq-model-view.js';
+import {
+  detectSuspectedMeme,
+  isMemeSuspectExcludedMessage,
+} from '../src/meme-suspect.js';
+
+const DUMMY_ORIGIN = ['ht' + 'tp:', '', 'local' + 'host'].join('/');
+
+test('Issue #218: /api/memory-v2/starmap 正确识别顶层 cfg.ownerQQ 与 allow.private，且 social-v2-media 优先读取顶层 ownerQQ / adminQQs', async () => {
+  const cfg = {
+    ownerQQ: 1008601,
+    adminQQs: [1008699],
+    allow: {
+      groups: ['9001'],
+      private: ['2008602', 'qq:private:2008603', 'wechat:private:3008604'],
+    },
+    wechat: {
+      ownerWechatId: 'wx_owner_01',
+    },
+  };
+  const friendMap = new Map([
+    ['1008601', { user_id: '1008601', nickname: '主人昵称', remark: '猫猫主人' }],
+    ['2008602', { user_id: '2008602', nickname: '白名单好友A', remark: '阿杰' }],
+    ['2008603', { user_id: '2008603', nickname: '白名单好友B', remark: '' }],
+  ]);
+  const groupMap = new Map([['9001', '测试猫窝群']]);
+
+  const memRoutes = createMemoryV2Routes({
+    getCfg: () => cfg,
+    ROOT: os.tmpdir(),
+    readConfigObject: () => ({}),
+    atomicWriteJson: () => {},
+    botPermissions: { getConfig: () => ({}) },
+    silenceJudge: { getStats: () => ({}), getConfig: () => ({}) },
+    sqliteMemory: {
+      getStarMapGraph: () => ({
+        ok: true,
+        nodes: [
+          { id: 'g:9001', type: 'group', groupId: '9001', label: '9001' },
+          { id: 'm:1008601', type: 'member', groupId: '9001', userId: '1008601', label: '1008601' },
+          { id: 'm:2008602', type: 'member', groupId: '9001', userId: '2008602', label: '2008602' },
+        ],
+        edges: [],
+        stats: { nodes: 3, edges: 0 },
+      }),
+      listProfiles: () => [],
+    },
+    getMemContactsCached: async () => ({ friends: [], friendMap, groupMap, dismissedFriendUids: new Set() }),
+    resolveOwnerWechatUid: () => '3008600',
+    sanitizeDisplayName: (s, n = 32) => String(s || '').trim().slice(0, n),
+  });
+
+  let starmapOut = null;
+  const handled = await memRoutes(
+    { method: 'GET', headers: {} },
+    {},
+    new URL('/api/memory-v2/starmap?groupId=9001', DUMMY_ORIGIN),
+    {
+      readBody: async () => ({}),
+      sendJson: (payload) => { starmapOut = payload; },
+    },
+  );
+  assert.equal(handled, true);
+  assert.equal(starmapOut?.ok, true);
+
+  const ownerNode = starmapOut.nodes.find((n) => n.userId === '1008601');
+  const peerNode = starmapOut.nodes.find((n) => n.userId === '2008602');
+  assert.equal(ownerNode?.isOwner, true, '顶层 cfg.ownerQQ 对应的主人节点必须标记 isOwner: true');
+  assert.equal(ownerNode?.label, '猫猫主人');
+  assert.equal(peerNode?.isOwner, false);
+
+  const qqPrivContacts = starmapOut.privateContacts.filter((c) => c.platform === 'qq');
+  const wxPrivContacts = starmapOut.privateContacts.filter((c) => c.platform === 'wechat');
+  assert.equal(qqPrivContacts.some((c) => c.uid === '1008601' && c.isOwner === true), true);
+  assert.equal(qqPrivContacts.some((c) => c.uid === '2008602' && c.label === '阿杰' && c.isOwner === false), true);
+  assert.equal(qqPrivContacts.some((c) => c.uid === '2008603' && c.label === '白名单好友B'), true);
+  assert.equal(qqPrivContacts.some((c) => c.uid === '3008604'), false, 'wechat:private 白名单条目不得混入 QQ 私聊列表');
+  assert.equal(wxPrivContacts.some((c) => c.uid === '3008604' && c.isOwner === false), true);
+
+  // 验证 social-v2-media.js 在成图补发鉴权中优先读取顶层 cfg.ownerQQ 与 cfg.adminQQs
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-issue218-'));
+  try {
+    const fakeImg = path.join(tmpDir, 'gen.png');
+    fs.writeFileSync(fakeImg, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    const nowMs = Date.now();
+    authorizeGeneratedImageTask({
+      key: 'qq:group:9001',
+      requesterUserIds: ['2008602'],
+      now: nowMs,
+    });
+
+    let capturedResendAuth = null;
+    const mediaRoute = createSocialV2MediaRoutes({
+      ROOT: tmpDir,
+      STATE_DIR: tmpDir,
+      cfg: { ownerQQ: '1008601', adminQQs: ['1008699'], socialV2: {} },
+      currentMode: 'reserved2',
+      agentTokenOk: () => true,
+      v2SessionAllowed: () => true,
+      v2ToolEnabled: () => true,
+      modeAllowed: () => true,
+      shouldBlockSilentReply: () => false,
+      activeTurnReadOnlyLeases: new Map([
+        ['qq:group:9001', {
+          expiresAt: nowMs + 60_000,
+          deliveryOnly: true,
+          imageDeliveryUserIds: ['1008699'],
+        }],
+      ]),
+      botPermissions: { evaluate: () => ({ allowed: true }) },
+      sendGeneratedImageV2: async (_k, _p, opts) => {
+        capturedResendAuth = opts?.resendAuth || null;
+        return { messageId: 'msg_ok_1' };
+      },
+      appendActivity: () => {},
+      log: () => {},
+    });
+
+    let sendOut = null;
+    await mediaRoute(
+      { method: 'POST', headers: { 'x-agent-token': 'tok' } },
+      {},
+      new URL('/api/socialV2/send-generated-image', DUMMY_ORIGIN),
+      {
+        readBody: async () => ({ key: 'qq:group:9001', imagePath: fakeImg, resendOnly: true, _nowMs: nowMs }),
+        sendJson: (p) => { sendOut = p; },
+      },
+    );
+    assert.equal(sendOut?.ok, true);
+    assert.equal(capturedResendAuth?.isOwner, true, '顶层 cfg.adminQQs 成员在补发鉴权中应被识别为管理员豁免');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Issue #219: buildWakePromptV2 尾部人格锚点调用 roleForWake({ forceFull: true, readOnly: true }) 不污染 roleInjectStore 状态', () => {
+  const key = 'qq:group:9191';
+  const roleStore = {};
+  let saveStoreCount = 0;
+  let fakeNow = 1_700_000_000_000;
+  const origDateNow = Date.now;
+
+  const fullRoleDoc = [
+    '# 星野猫猫',
+    '说话简短自然，绝不使用客服腔。',
+    '## 回复示例',
+    '- 群友：在吗 -> 喵，刚睡醒，怎么啦？',
+  ].join('\n');
+
+  const cfg = {
+    role: {
+      injectEveryNWakes: 3,
+      injectDedupeWindowMs: 8000,
+      lockPrefixInActiveConv: false,
+    },
+    socialV2: {
+      fastPath: { enabled: true },
+      memoryV2: { enabled: false },
+      sticker: { enabled: false },
+      kaomoji: { enabled: false },
+    },
+  };
+
+  Date.now = () => fakeNow;
+  try {
+    const queueMod = createSendChainAndPromptQueue({
+      SEND_TIMEOUT_MS: 3000,
+      QUEUE_MAX: 10,
+      KNOWN_AGENT_TOKENS: new Set(),
+      EXTRA_PROTECTED_TOKENS: new Set(),
+      cfg,
+      api: {
+        getSessionContextStats: () => ({ conversationId: 'conv_fixed_1', rotationCount: 0, convTurns: 2 }),
+      },
+      isAgyBackend: true,
+      social: {},
+      socialV2: { conversations: new Map() },
+      botPermissions: { evaluate: () => ({ allowed: true }) },
+      sqliteMemory: {},
+      semanticAux: {},
+      sharedMemory: { buildPromptInjection: () => '' },
+      promptAudit: { record: () => {} },
+      elasticRollover: {},
+      wechatHealth: {},
+      pendingWakeKeys: new Set(),
+      pendingCarryoverReasons: new Map(),
+      queued: new Map(),
+      turnNoticeTimes: new Map(),
+      promptQueues: new Map(),
+      getState: () => ({ sessions: { [key]: 'sid_9191' } }),
+      resolveSessionRole: () => '星野猫猫',
+      readRoleState: () => ({ role: '星野猫猫', mode: 'active' }),
+      roleCardSignature: (r) => `sig_${r}`,
+      roleInjectStore: () => roleStore,
+      saveRoleInjectStore: () => { saveStoreCount += 1; },
+      roleHintForMode: () => fullRoleDoc,
+      resolveRoleAnchorText: () => '简短猫系吐槽',
+      convertExampleSpacesToComma: (s) => s,
+      canonicalV2Key: (k) => k,
+      log: () => {},
+      appendActivity: () => {},
+    });
+
+    const convState = {
+      key,
+      agentToken: 'tok_test_219',
+      bootstrapSent: true,
+      recentMessages: [
+        { seq: 1, sender: '阿杰', userId: '20001', plain: '星野猫猫出来玩', text: '星野猫猫出来玩', isSelf: false, time: fakeNow },
+      ],
+      unread: [
+        { seq: 1, sender: '阿杰', userId: '20001', plain: '星野猫猫出来玩', text: '星野猫猫出来玩', isSelf: false, time: fakeNow },
+      ],
+      wakeConfig: { mode: 'sleeping', infinite: true, wakeCount: 1, triggers: { atMention: true, nameMention: true } },
+      wakeTimes: [],
+    };
+
+    const wakeMod = createWakePromptAndScheduler({
+      TURN_BUSY_LEASE_MS: 60_000,
+      MAX_SEEN_MESSAGE_IDS: 500,
+      cfg,
+      socialV2: { paused: false, conversations: new Map([[key, convState]]) },
+      sqliteMemory: { clearRecentInjections: () => {}, buildPromptInjection: () => '' },
+      sharedMemory: { buildPromptInjection: () => '' },
+      refImageStore: { getStudioConfig: () => ({ provider: 'agy-native', autoSelfRefInImages: true }), matchByText: () => [] },
+      companionState: { buildPromptLine: () => '' },
+      agyDailySchedule: { buildPromptInjection: () => '', getActiveStudioLinkText: () => '' },
+      groupStyleManager: { buildPromptInjection: () => '' },
+      ncmTogether: {},
+      seenMessageIds: new Set(),
+      selfRefShownSessions: new Set(),
+      activeTurnReadOnlyLeases: new Map(),
+      hostLookupUsedKeys: new Set(),
+      pendingFactCheckByKey: new Map(),
+      pendingIdiomByKey: new Map(),
+      pendingNcmEventByKey: new Map(),
+      pendingWakeKeys: new Set(),
+      wakeConfigUpdatedKeys: new Set(),
+      markReadCalledKeys: new Set(),
+      wakeConfigMissCount: new Map(),
+      messageMediaStore: new Map(),
+      promptQueues: new Map(),
+      v2TurnStartAt: new Map(),
+      collectors: new Map(),
+      turnLeaseNoted: new Set(),
+      getState: () => ({ sessions: { [key]: 'sid_9191' } }),
+      getCurrentMode: () => 'reserved2',
+      getSelfUserId: () => '99999',
+      getStickerEntries: () => [],
+      canonicalV2Key: (k) => k,
+      allowed: () => true,
+      isOwnerQqSessionKey: () => false,
+      getSocialV2State: () => convState,
+      saveSocialV2State: () => {},
+      rememberSeenForwardIds: (_k, f) => f || [],
+      onOwnerPrivateIncomingV2: () => {},
+      appendSocialV2PokeImpl: () => ({}),
+      isGroupMutedNow: () => false,
+      hasAtAllWithoutExplicitSelf: () => false,
+      resolveSessionWakeOverrideV2: () => null,
+      getSelfNickCandidates: () => ['星野猫猫'],
+      isDirectedAtAi: () => true,
+      confirmedSlangListV2: () => [],
+      isCliProcessIdentityBound: () => false,
+      resolveSessionRole: () => '星野猫猫',
+      roleForWake: queueMod.roleForWake,
+      selfIdentityTextV2: () => '',
+      extractContextQueryV2: () => '星野猫猫出来玩',
+      formatMemoryV2: () => '',
+      resolveSessionPromptHintsV2: () => ({ participationHintEnabled: false, proactiveHintEnabled: false }),
+      formatParticipationV2: () => '',
+      getVisibleStickerEntries: () => [],
+      v2ToolEnabled: () => false,
+      replyTimingV2: () => ({ quietMs: 0, remainingQuietMs: 0 }),
+      formatInitialPromptV2: () => '',
+      buildTimeSenseLine: () => '',
+      ensureOwnerProactiveState: () => ({}),
+      wakeReasonSeq: () => 0,
+      findV2MessageBySeq: () => null,
+      rollbackFactCheckAutoCooldown: () => {},
+      clearPendingFactCheckCooldown: () => {},
+      isSessionAllowedInCurrentMode: () => true,
+      armPendingWakeLease: () => {},
+      disarmPendingWakeLease: () => {},
+      clearAllPendingWakeLeases: () => {},
+      deliverPrompt: async () => ({ ok: true }),
+      ensureWakeableV2: () => {},
+      scheduleOwnerProactiveV2: () => {},
+      clearOwnerAlarmTimers: () => {},
+      log: () => {},
+    });
+
+    // 第 1 次唤醒：首轮注入全量角色卡，n=1, lastFull=true
+    const p1 = wakeMod.buildWakePromptV2(key, 'nameMention');
+    assert.match(p1, /【角色卡 —— 以下是你的设定/);
+    assert.equal(roleStore[key]?.n, 1);
+    assert.equal(roleStore[key]?.lastFull, true);
+    assert.equal(saveStoreCount, 1);
+
+    // 第 2 次唤醒（12 秒后，超过 8s 去重窗口）：应发一行提醒，尾部人格锚点只读读取，绝不能把 lastFull 改回 true 或把 n 重置回 1
+    fakeNow += 12_000;
+    convState.wakeConfig.wakeCount = 2;
+    const p2 = wakeMod.buildWakePromptV2(key, 'nameMention');
+    assert.equal(p2.includes('【角色卡 —— 以下是你的设定'), false, '第 2 次唤醒应仅下发一行角色提醒');
+    assert.match(p2, /灵魂锚点：简短猫系吐槽/);
+    assert.equal(roleStore[key]?.n, 2, '尾部人格锚点不得将计数器 n 重置回 1');
+    assert.equal(roleStore[key]?.lastFull, false, '尾部人格锚点不得将 lastFull 覆写回 true');
+    assert.equal(saveStoreCount, 2, '单次 buildWakePromptV2 仅应落盘 1 次 roleInjectStore');
+
+    // 第 3 次唤醒（仅隔 3 秒 < 8s 去重窗口，模拟繁忙暂存结束后立刻补发积压唤醒）：
+    // 命中 sameWake 时必须沿用 lastFull=false 继续发一行提醒，绝不能退化为重复注入整份全量角色卡！
+    fakeNow += 3_000;
+    const p3 = wakeMod.buildWakePromptV2(key, 'nameMention');
+    assert.equal(p3.includes('【角色卡 —— 以下是你的设定'), false, '8 秒内连续唤醒不得因锚点副作用重复注入全量角色卡');
+    assert.equal(roleStore[key]?.n, 2);
+    assert.equal(roleStore[key]?.lastFull, false);
+
+    // 第 4 次唤醒（再隔 12 秒）：n 从 2 -> 3（2 % 3 !== 0，仍为一行提醒）
+    fakeNow += 12_000;
+    const p4 = wakeMod.buildWakePromptV2(key, 'nameMention');
+    assert.equal(p4.includes('【角色卡 —— 以下是你的设定'), false);
+    assert.equal(roleStore[key]?.n, 3);
+
+    // 第 5 次唤醒（再隔 12 秒）：n=3 命中 3 % 3 === 0，周期性重锚全量角色卡正常生效！
+    fakeNow += 12_000;
+    const p5 = wakeMod.buildWakePromptV2(key, 'nameMention');
+    assert.match(p5, /【角色卡 —— 以下是你的设定/, 'injectEveryNWakes=3 周期重锚应正常恢复生效');
+    assert.equal(roleStore[key]?.n, 4);
+    assert.equal(roleStore[key]?.lastFull, true);
+  } finally {
+    Date.now = origDateNow;
+  }
+});
+
+test('Issue #220: 内置桌游拦截消息及群聊同批他人无标点短句不再被 meme-suspect 规则 5（short_drop）误判', async () => {
+  // 1) 验证入站处理器在桌游拦截时自动写入 kind='tabletop' + skipMemeSuspect=true，且快照序列化剔除内部字段
+  const key = 'qq:group:9220';
+  const convState = {
+    key,
+    agentToken: 'tok_220',
+    bootstrapSent: true,
+    lastUnreadSeq: 0,
+    recentMessages: [],
+    unread: [],
+    wakeConfig: { mode: 'sleeping', infinite: true, triggers: { atMention: true, nameMention: true } },
+    wakeTimes: [],
+  };
+  const cfg = {
+    allowAllWhenEmpty: true,
+    socialV2: {
+      tabletop: { enabled: true, aiHost: false },
+      memoryV2: { enabled: false },
+    },
+  };
+  const wakeMod = createWakePromptAndScheduler({
+    TURN_BUSY_LEASE_MS: 60_000,
+    MAX_SEEN_MESSAGE_IDS: 100,
+    cfg,
+    socialV2: { paused: false, conversations: new Map([[key, convState]]) },
+    sqliteMemory: { recordEvent: () => {} },
+    sharedMemory: { buildPromptInjection: () => '' },
+    refImageStore: { getStudioConfig: () => ({}) },
+    companionState: {},
+    agyDailySchedule: {},
+    groupStyleManager: {},
+    ncmTogether: {},
+    seenMessageIds: new Set(),
+    selfRefShownSessions: new Set(),
+    activeTurnReadOnlyLeases: new Map(),
+    hostLookupUsedKeys: new Set(),
+    pendingFactCheckByKey: new Map(),
+    pendingIdiomByKey: new Map(),
+    pendingNcmEventByKey: new Map(),
+    pendingWakeKeys: new Set(),
+    wakeConfigUpdatedKeys: new Set(),
+    markReadCalledKeys: new Set(),
+    wakeConfigMissCount: new Map(),
+    messageMediaStore: new Map(),
+    promptQueues: new Map(),
+    v2TurnStartAt: new Map(),
+    collectors: new Map(),
+    turnLeaseNoted: new Set(),
+    getState: () => ({ sessions: {} }),
+    getCurrentMode: () => 'reserved2',
+    getSelfUserId: () => '99999',
+    getStickerEntries: () => [],
+    canonicalV2Key: (k) => k,
+    allowed: () => true,
+    isOwnerQqSessionKey: () => false,
+    getSocialV2State: () => convState,
+    saveSocialV2State: () => {},
+    rememberSeenForwardIds: (_k, f) => f || [],
+    onOwnerPrivateIncomingV2: () => {},
+    appendSocialV2PokeImpl: () => ({}),
+    isGroupMutedNow: () => false,
+    hasAtAllWithoutExplicitSelf: () => false,
+    resolveSessionWakeOverrideV2: () => null,
+    getSelfNickCandidates: () => ['哈基米'],
+    isDirectedAtAi: () => false,
+    confirmedSlangListV2: () => [],
+    isCliProcessIdentityBound: () => false,
+    resolveSessionRole: () => null,
+    roleForWake: () => ({ text: '', full: false }),
+    selfIdentityTextV2: () => '',
+    extractContextQueryV2: () => '',
+    formatMemoryV2: () => '',
+    resolveSessionPromptHintsV2: () => ({}),
+    formatParticipationV2: () => '',
+    getVisibleStickerEntries: () => [],
+    v2ToolEnabled: () => false,
+    replyTimingV2: () => ({ quietMs: 0, remainingQuietMs: 0 }),
+    formatInitialPromptV2: () => '',
+    buildTimeSenseLine: () => '',
+    ensureOwnerProactiveState: () => ({}),
+    wakeReasonSeq: () => 0,
+    findV2MessageBySeq: () => null,
+    rollbackFactCheckAutoCooldown: () => {},
+    clearPendingFactCheckCooldown: () => {},
+    isSessionAllowedInCurrentMode: () => true,
+    armPendingWakeLease: () => {},
+    disarmPendingWakeLease: () => {},
+    clearAllPendingWakeLeases: () => {},
+    deliverPrompt: async () => ({ ok: true }),
+    ensureWakeableV2: () => {},
+    scheduleOwnerProactiveV2: () => {},
+    clearOwnerAlarmTimers: () => {},
+    log: () => {},
+  });
+
+  const handler = createIncomingCommandAndChatHandler({
+    ROOT: os.tmpdir(),
+    MAX_MEDIA_COUNT: 5,
+    MAX_MEDIA_STORE_PER_KEY: 50,
+    DSH_CONTROL_TIMEOUT_MS: 3000,
+    SILENT_MARKER: '[SILENT]',
+    DIRECTION_HINT: '',
+    SPACE_SPLIT_HINT: '',
+    getCfg: () => cfg,
+    getState: () => ({ sessions: {} }),
+    getApi: () => ({}),
+    getBot: () => ({}),
+    getWechatBot: () => null,
+    getDshReady: () => true,
+    getCurrentMode: () => 'reserved2',
+    getSelfUserId: () => '99999',
+    getSelfDisplayName: () => '哈基米',
+    wechatHealth: {},
+    sessionTransportMap: new Map(),
+    qqEntityIds: { groups: new Set(), friends: new Set() },
+    wechatEntityIds: { groups: new Set(), friends: new Set() },
+    messageMediaStore: new Map(),
+    seenForwardIds: new Map(),
+    modelAppliedSessions: new Set(),
+    reverse: new Map(),
+    collectors: new Map(),
+    sendToolSucceededSessions: new Set(),
+    pendingSendToolCalls: new Map(),
+    v2TurnStartAt: new Map(),
+    turnLeaseNoted: new Set(),
+    toolCallNames: new Map(),
+    pending: new Map(),
+    queued: new Map(),
+    queuedHintAt: new Map(),
+    sessionPromises: new Map(),
+    selfRefShownSessions: new Set(),
+    pendingWakeKeys: new Set(),
+    wakeConfigUpdatedKeys: new Set(),
+    markReadCalledKeys: new Set(),
+    wakeConfigMissCount: new Map(),
+    slangWindows: new Map(),
+    slangExtractionCooldowns: new Map(),
+    slangSubmitTimes: new Map(),
+    getSocial: () => ({}),
+    getSocialV2: () => ({ paused: false, conversations: new Map([[key, convState]]) }),
+    bumpSessionEpoch: () => {},
+    trpgStore: {
+      isBotListed: () => false,
+      tabletop: {
+        handleIncomingMessage: ({ text }) => (text === '数字炸弹'
+          ? { handled: true, publicReply: '💣 数字炸弹已开局！范围 1~100' }
+          : { handled: false }),
+      },
+    },
+    repeatChain: { observe: () => ({ shouldRepeat: false }) },
+    factCheckAutoCooldown: new Map(),
+    pendingFactCheckPrevCooldown: new Map(),
+    pendingFactCheckByKey: new Map(),
+    silenceJudge: { evaluateAsync: async () => ({ blocked: false, score: 0 }) },
+    convKey: (kind, id, ch) => `${ch || 'qq'}:${kind}:${id}`,
+    matchesPlatformScopedList: () => true,
+    modeAllowed: () => true,
+    allowed: () => true,
+    ignoredSender: () => false,
+    isSessionAllowedInCurrentMode: () => true,
+    resolveGroupMemberName: async () => '玩家B',
+    resolveReplyInfo: async () => null,
+    extractMediaFromSegments: () => [],
+    readRoleState: () => ({ role: null, mode: 'active' }),
+    writeRoleState: () => {},
+    resolveSessionRole: () => null,
+    sanitizeRoleName: (s) => s,
+    currentRoleHint: () => '',
+    handlePendingAnswer: async () => {},
+    cancelPendingEntry: async () => {},
+    forgetDeliveryCursor: () => {},
+    drainPromptQueue: () => {},
+    cancelSocialTimers: () => {},
+    clearSocialV2Timers: () => {},
+    disarmPendingWakeLease: () => {},
+    forgetAgentToken: () => {},
+    saveSocialV2State: () => {},
+    saveState: () => {},
+    withTimeout: (p) => p,
+    sendToQQ: async () => true,
+    lastSendSucceeded: () => true,
+    recordSentMessagesV2: () => {},
+    appendSocialV2Message: wakeMod.appendSocialV2Message,
+    resolveSessionWakeOverrideV2: () => null,
+    readThroughSeqV2: () => 0,
+    acknowledgeMessagesV2: () => 0,
+    evaluateWakeTriggerV2: (_k, _st, _ev, _kind, _txt, plain) => (plain.includes('哈基米') ? 'nameMention' : ''),
+    isDirectedWakeReason: (r) => r === 'nameMention' || r === 'atMention',
+    extendPendingMessageMergeV2: () => {},
+    feedSlangWindow: () => {},
+    sanitizeDisplayName: (s) => String(s || '').trim(),
+    sanitizeUntrustedText: (s) => String(s || ''),
+    mediaHintFor: () => '',
+    isGroupMutedNow: () => false,
+    hasAtAllWithoutExplicitSelf: () => false,
+    isSocialEnabled: () => false,
+    appendRecentMessage: () => {},
+    socialState: () => ({}),
+    appendSummary: () => {},
+    triggerActiveDurationExit: () => false,
+    scheduleSocialReply: () => {},
+    isDirectAddress: () => false,
+    enterActive: () => {},
+    buildContextBlock: () => '',
+    deliverPrompt: async () => ({ ok: true }),
+    sendQueueHintOnce: async () => {},
+    appendSocialV2Poke: () => ({}),
+    getSocialV2State: () => convState,
+    scheduleWakeV2: () => {},
+    appendActivity: () => {},
+    log: () => {},
+  });
+
+  // 成员 A 先喊机器人名字，成员 B 紧接着发送内置桌游无前缀开局词「数字炸弹」
+  await handler.handleIncoming('group', '9220', {
+    post_type: 'message',
+    message_type: 'group',
+    group_id: 9220,
+    user_id: 20001,
+    self_id: 99999,
+    message_id: 'm_a1',
+    sender: { nickname: '成员A' },
+    message: [{ type: 'text', data: { text: '哈基米在不在' } }],
+  }, cfg);
+
+  await handler.handleIncoming('group', '9220', {
+    post_type: 'message',
+    message_type: 'group',
+    group_id: 9220,
+    user_id: 20002,
+    self_id: 99999,
+    message_id: 'm_b1',
+    sender: { nickname: '成员B' },
+    message: [{ type: 'text', data: { text: '数字炸弹' } }],
+  }, cfg);
+
+  const tabletopPlayerMsg = convState.unread.find((m) => m.plain === '数字炸弹');
+  const tabletopRefMsg = convState.unread.find((m) => m.sender === '桌游裁判');
+  assert.equal(tabletopPlayerMsg?.kind, 'tabletop');
+  assert.equal(tabletopPlayerMsg?.skipMemeSuspect, true);
+  assert.equal(isMemeSuspectExcludedMessage(tabletopPlayerMsg), true);
+  assert.equal(isMemeSuspectExcludedMessage(tabletopRefMsg), true);
+
+  // compactModelMessage 不得把内部布尔标记泄露进模型消息快照
+  const compacted = compactModelMessage({ ...tabletopPlayerMsg, atSelf: true });
+  assert.equal('skipMemeSuspect' in compacted, false);
+  assert.equal('atSelf' in compacted, false);
+
+  const resTabletopBatch = detectSuspectedMeme({
+    unreadMessages: convState.unread,
+    recentMessages: convState.recentMessages,
+    wakeReason: 'nameMention',
+    isPrivate: false,
+    isOwner: false,
+    directedWake: true,
+    selfNames: ['哈基米'],
+  });
+  assert.equal(resTabletopBatch.suspected, false, '桌游拦截消息及裁判回复绝不得触发疑似梗');
+
+  // 2) 即便未开启桌游，群聊中 A 触发 nameMention/atMention，同批 B 发的普通 3~12 字无标点短句也不得被规则 5 连坐误判
+  const resGroupBystander = detectSuspectedMeme({
+    unreadMessages: [
+      { seq: 10, sender: '成员A', userId: '20001', plain: '哈基米在吗', text: '哈基米在吗', isSelf: false },
+      { seq: 11, sender: '成员B', userId: '20002', plain: '数字炸弹', text: '数字炸弹', isSelf: false },
+      { seq: 12, sender: '成员C', userId: '20003', plain: '今晚八点上号', text: '今晚八点上号', isSelf: false },
+    ],
+    wakeReason: 'nameMention@seq10',
+    isPrivate: false,
+    isOwner: false,
+    directedWake: true,
+    selfNames: ['哈基米'],
+  });
+  assert.equal(resGroupBystander.suspected, false, '同批未指向机器人的群友无标点短句不得被 short_drop 连坐误判');
+
+  // 3) 群聊中单条消息确实指向机器人（含唤名、@机器人或引用机器人）且抛出独立短词时，short_drop 依然正常识别
+  const resGroupDirectedDrop = detectSuspectedMeme({
+    unreadMessages: [
+      { seq: 20, sender: '成员B', userId: '20002', plain: '好的收到', text: '好的收到', isSelf: false },
+      { seq: 21, sender: '成员A', userId: '20001', plain: '哈基米，时代少年团', text: '哈基米，时代少年团', isSelf: false },
+    ],
+    wakeReason: 'nameMention@seq21',
+    isPrivate: false,
+    isOwner: false,
+    directedWake: true,
+    selfNames: ['哈基米'],
+  });
+  assert.equal(resGroupDirectedDrop.suspected, true);
+  assert.equal(resGroupDirectedDrop.category, 'short_drop');
+  assert.equal(resGroupDirectedDrop.candidate, '时代少年团');
+
+  // 4) 群聊中规则 1~4（复读、经典台词、人名+异常事件、可疑缩写）及私聊 short_drop 保持不变
+  const resGroupRule3 = detectSuspectedMeme({
+    unreadMessages: [
+      { seq: 30, sender: '成员A', userId: '20001', plain: '哈基米在吗', text: '哈基米在吗', isSelf: false },
+      { seq: 31, sender: '成员B', userId: '20002', plain: '康神开播了', text: '康神开播了', isSelf: false },
+    ],
+    wakeReason: 'nameMention@seq30',
+    isPrivate: false,
+    directedWake: true,
+    selfNames: ['哈基米'],
+  });
+  assert.equal(resGroupRule3.suspected, true);
+  assert.equal(resGroupRule3.category, 'entity_abnormal_event');
+  assert.equal(resGroupRule3.candidate, '康神开播了');
+
+  const resPrivateDrop = detectSuspectedMeme({
+    unreadMessages: [
+      { seq: 40, sender: '主人', userId: '1008601', plain: '时代少年团', text: '时代少年团', isSelf: false },
+    ],
+    wakeReason: 'private',
+    isPrivate: true,
+    isOwner: true,
+    directedWake: true,
+  });
+  assert.equal(resPrivateDrop.suspected, true);
+  assert.equal(resPrivateDrop.category, 'short_drop');
+});

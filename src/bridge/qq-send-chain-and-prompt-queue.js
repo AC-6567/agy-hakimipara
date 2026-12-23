@@ -1439,23 +1439,22 @@ export function createSendChainAndPromptQueue(deps) {
     promptQueues.clear();
   }
 
-  function roleForWake(key, { allowStub = true, forceFull = false } = {}) {
+  function roleForWake(key, { allowStub = true, forceFull = false, readOnly = false } = {}) {
     const activeRole = resolveSessionRole(key);
     if (!activeRole) return { text: '', full: false };
+    if (readOnly && forceFull) return { text: currentRoleHintV2(key), full: true };
     const every = Math.max(1, Number(cfg.role?.injectEveryNWakes) || 12);
-    const liveState = typeof getState === 'function' ? getState() : (typeof state !== 'undefined' ? state : { sessions: {} });
-    const sessionTag = key ? String(liveState.sessions[key] ?? '') : '';
-    const cs = (sessionTag && isAgyBackend && typeof api.getSessionContextStats === 'function')
-      ? api.getSessionContextStats(sessionTag)
-      : null;
+    const liveState = getState ? getState() : state;
+    const sessionTag = key ? String(liveState?.sessions?.[key] ?? '') : '';
+    const cs = (sessionTag && isAgyBackend && api.getSessionContextStats) ? api.getSessionContextStats(sessionTag) : null;
     const rotTag = cs ? `:r${Number(cs.rotationCount) || 0}` : '';
     const curConvId = String(cs?.conversationId || '').trim();
     const sig = `${roleCardSignature(activeRole)}@${sessionTag}${rotTag}`;
-    const fullText = () => currentRoleHintV2(key);
     let full = true;
     if (key && allowStub) {
       const store = roleInjectStore();
-      const rec = store[key] && typeof store[key] === 'object' ? store[key] : { sig: '', n: 0 };
+      const base = store[key] && typeof store[key] === 'object' ? store[key] : { sig: '', n: 0 };
+      const rec = readOnly ? { ...base } : base;
       const n = Math.max(0, Number(rec.n) || 0);
       const now = Date.now();
       const dedupeMs = Number.isFinite(Number(cfg.role?.injectDedupeWindowMs)) ? Number(cfg.role.injectDedupeWindowMs) : 8000;
@@ -1464,11 +1463,7 @@ export function createSendChainAndPromptQueue(deps) {
       const freshUnderlying = Boolean(cs && !curConvId);
       const convSwitched = Boolean(rec.convId && curConvId && rec.convId !== curConvId);
       if (forceFull || freshUnderlying || convSwitched || rec.sig !== sig) {
-        rec.sig = sig;
-        rec.convId = curConvId;
-        rec.n = 1;
-        rec.lastFull = true;
-        rec.lastAt = now;
+        Object.assign(rec, { sig, convId: curConvId, n: 1, lastFull: true, lastAt: now });
         full = true;
       } else if (sameWake) {
         if (curConvId && !rec.convId) rec.convId = curConvId;
@@ -1477,15 +1472,12 @@ export function createSendChainAndPromptQueue(deps) {
         if (curConvId && !rec.convId) rec.convId = curConvId;
         const lockPrefix = Boolean(curConvId) && cfg.role?.lockPrefixInActiveConv !== false;
         full = every <= 1 ? true : (lockPrefix ? false : (n % every === 0));
-        rec.n = n + 1;
-        rec.lastFull = full;
-        rec.lastAt = now;
+        Object.assign(rec, { n: n + 1, lastFull: full, lastAt: now });
       }
-      store[key] = rec;
-      saveRoleInjectStore();
+      if (!readOnly) { store[key] = rec; saveRoleInjectStore(); }
     }
     if (!full) {
-      const anchor = typeof resolveRoleAnchorText === 'function' ? resolveRoleAnchorText(activeRole, key) : '';
+      const anchor = resolveRoleAnchorText?.(activeRole, key) || '';
       return {
         text: anchor
           ? `【当前角色】${activeRole}（灵魂锚点：${anchor}；完整角色卡已在本会话前面给过，需要回顾请调用 qq_get_prompt(section="role")）`
@@ -1493,7 +1485,7 @@ export function createSendChainAndPromptQueue(deps) {
         full: false,
       };
     }
-    return { text: fullText(), full: true };
+    return { text: currentRoleHintV2(key), full: true };
   }
 
   function currentRoleHintV2(key = null) {

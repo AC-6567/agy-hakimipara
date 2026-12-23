@@ -1008,17 +1008,31 @@ export function createMemoryV2Routes(ctx) {
         : ((s, n = 32) => String(s || '').trim().slice(0, n));
       const ownerSet = new Set(
         [
+          cfg.ownerQQ,
           cfg.ownerQq,
           cfg.allow?.owner,
           ...(Array.isArray(cfg.allow?.owners) ? cfg.allow.owners : []),
         ]
           .flatMap((v) => String(v ?? '').split(/[,\s]+/))
-          .map((s) => s.trim())
+          .map((s) => cleanQqAccountRef(s) || s.trim())
           .filter(Boolean),
       );
       const privContactMap = new Map();
-      for (const rawU of (Array.isArray(cfg.allow?.users) ? cfg.allow.users : [])) {
-        const u = String(rawU || '').trim().replace(/\D/g, '');
+      const pendingWxAllowIds = [];
+      const allowPrivCandidates = [
+        ...(Array.isArray(cfg.allow?.users) ? cfg.allow.users : []),
+        ...(Array.isArray(cfg.allow?.private) ? cfg.allow.private : []),
+        ...(Array.isArray(cfg.allow?.privates) ? cfg.allow.privates : []),
+      ];
+      for (const rawU of allowPrivCandidates) {
+        const rawStr = String(rawU ?? '').trim();
+        if (!rawStr) continue;
+        if (/^wechat:/i.test(rawStr)) {
+          const wxUid = rawStr.replace(/^wechat:(?:private:)?/i, '').trim();
+          if (wxUid) pendingWxAllowIds.push(wxUid);
+          continue;
+        }
+        const u = rawStr.replace(/^(?:qq:)?(?:private:)?/i, '').replace(/\D/g, '');
         if (!u) continue;
         const fInfo = friendMap.get(u);
         if (fInfo && isVirtualSystemFriend(fInfo)) continue;
@@ -1043,6 +1057,9 @@ export function createMemoryV2Routes(ctx) {
       const resolvedOwnerWx = (typeof ctx.resolveOwnerWechatUid === 'function' ? String(ctx.resolveOwnerWechatUid() || '').trim() : '')
         || cleanWechatAccountRef(cfg.wechat?.ownerWechatId);
       const wxPrivContactMap = new Map();
+      for (const wxUid of pendingWxAllowIds) {
+        if (!wxPrivContactMap.has(wxUid)) wxPrivContactMap.set(wxUid, wxUid);
+      }
       if (typeof sqliteMemory.listProfiles === 'function') {
         for (const p of sqliteMemory.listProfiles({ groupId: 'wechat:private', limit: 60 })) {
           const u = String(p?.userId || '').trim();
