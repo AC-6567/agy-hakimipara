@@ -1,11 +1,26 @@
 // MCP 单文件控制台只压缩词法间隙，不重写标识符、运算符或字符串。
 import { parse } from 'acorn';
 
-const TIGHT_JS = new Set(['=>', '&&', '||', '??', ',', ';', '?', '(', ')', '[', ']', '{', '}']);
+const TIGHT_JS = new Set([
+  '=>', '&&', '||', '??', ',', ';', '?', '(', ')', '[', ']', '{', '}',
+  '.', '?.', '...', '!', '~', '*', '%', '<', '>', '<=', '>=',
+  '&', '|', '^', '<<', '>>', '>>>', '+=', '-=', '*=', '%=', '&&=', '||=', '??=',
+]);
+const EXTRA_TIGHT_OPERATORS = new Set(['=', '==', '!=', '!==', ':']);
+const NO_ASI_AFTER = new Set([';', ',', '{', '(', '[', '=>', '?', '&&', '||', '??', '.', '?.']);
+const NO_ASI_BEFORE = new Set(['}', ')', ']', ',', ';', '.', '?.', '?', '&&', '||', '??', 'else', 'catch', 'finally']);
 // Some consumers inspect the bundled source for assignments, comparisons
 // and object properties. Keep these spaces even next to tight punctuation.
 const KEEP_PADDING = new Set(['=', '==', '===', '!=', '!==', ':']);
+const MINIMAL_KEEP_PADDING = new Set(['===']);
 const LINE_BREAK = /[\r\n\u2028\u2029]/;
+
+function isSafeTightSign(prev, cur) {
+  if (prev !== '+' && prev !== '-' && cur !== '+' && cur !== '-') return false;
+  if (prev.endsWith('+') && cur.startsWith('+')) return false;
+  if (prev.endsWith('-') && cur.startsWith('-')) return false;
+  return true;
+}
 
 // Only the opening raw segment has known HTML context. After ${...} we
 // might be inside an attribute, a raw-text element or generated markup.
@@ -36,8 +51,10 @@ function compactOpeningMarkup(raw) {
   });
 }
 
-export function compactJsPreservingTemplates(jsText) {
+export function compactJsPreservingTemplates(jsText, { tightOperators = false } = {}) {
   const src = String(jsText || '');
+  const padSet = tightOperators ? MINIMAL_KEEP_PADDING : KEEP_PADDING;
+  const isTight = (tok) => TIGHT_JS.has(tok) || (tightOperators && EXTRA_TIGHT_OPERATORS.has(tok));
   let out = '';
   let end = 0;
   let previous = '';
@@ -55,9 +72,14 @@ export function compactJsPreservingTemplates(jsText) {
         // The gap includes comments. A newline inside a block comment also
         // counts for ASI. Only join after explicit, unambiguous separators.
         if (LINE_BREAK.test(gap)) {
-          if (![';', ',', '{', '(', '['].includes(previous) || gap.includes('/')) out += '\n';
-        } else if (KEEP_PADDING.has(previous) || KEEP_PADDING.has(token)
-            || (!TIGHT_JS.has(previous) && !TIGHT_JS.has(token))) {
+          if (padSet.has(previous) || padSet.has(token)) {
+            out += ' ';
+          } else if (!NO_ASI_AFTER.has(previous) && !NO_ASI_BEFORE.has(token) && !isTight(previous) && !isTight(token)) {
+            out += '\n';
+          }
+        } else if (padSet.has(previous) || padSet.has(token)) {
+          out += ' ';
+        } else if (!isTight(previous) && !isTight(token) && !isSafeTightSign(previous, token)) {
           out += ' ';
         }
       }
@@ -104,16 +126,42 @@ export function compactCssPreservingStrings(cssText) {
 }
 
 const HTML_TOKEN = /<!--[\s\S]*?-->|<(script|style|pre|textarea)\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/\1\s*>|<\/?[a-z!](?:[^>"']|"[^"]*"|'[^']*')*>|[^<]+|</gi;
+const BLOCK_TAG_NAMES = '(?:!doctype|html|head|meta|title|link|body|div|section|article|header|footer|main|aside|nav|ul|ol|li|dl|dt|dd|table|thead|tbody|tfoot|tr|td|th|details|summary|fieldset|form|dialog|template|select|option|optgroup|h[1-6]|p|hr|br|svg|g|path|circle|rect|line|polyline|polygon|defs|lineargradient|radialgradient|stop)';
+const ANY_BLOCK_HTML_TAG = new RegExp(`^<\\/?${BLOCK_TAG_NAMES}\\b`, 'i');
+const OPEN_BLOCK_HTML_TAG = new RegExp(`^<${BLOCK_TAG_NAMES}\\b`, 'i');
+const CLOSE_BLOCK_HTML_TAG = new RegExp(`^<\\/${BLOCK_TAG_NAMES}\\b`, 'i');
+const NON_VISUAL_PROTECTED = /^<(?:script|style)\b/i;
 
 export function compactHtmlPreservingBlocks(htmlText) {
   const src = String(htmlText || '');
-  return src.replace(HTML_TOKEN, (part, protectedTag) => {
-    if (protectedTag) return part;
-    if (part.startsWith('<!--')) return '';
-    if (part.startsWith('<')) {
-      return part.replace(/"[^"]*"|'[^']*'|[ \t\r\n\f]+/g, s => /^['"]/.test(s) ? s : ' ');
+  const tokens = [];
+  for (const match of src.matchAll(HTML_TOKEN)) {
+    const [part, protectedTag] = match;
+    if (!protectedTag && part.startsWith('<!--')) continue;
+    tokens.push({ part, protectedTag: Boolean(protectedTag) });
+  }
+  let out = '';
+  for (let i = 0; i < tokens.length; i++) {
+    const { part, protectedTag } = tokens[i];
+    if (protectedTag) {
+      out += part;
+    } else if (part.startsWith('<')) {
+      out += part.replace(/"[^"]*"|'[^']*'|[ \t\r\n\f]+/g, (s) => (/^['"]/.test(s) ? s : ' '));
+    } else if (/^[ \t\r\n\f]+$/.test(part)) {
+      const prev = i > 0 ? tokens[i - 1] : null;
+      const next = i + 1 < tokens.length ? tokens[i + 1] : null;
+      const prevIsBlock = prev && (prev.protectedTag ? NON_VISUAL_PROTECTED.test(prev.part) : ANY_BLOCK_HTML_TAG.test(prev.part));
+      const nextIsBlock = next && (next.protectedTag ? NON_VISUAL_PROTECTED.test(next.part) : ANY_BLOCK_HTML_TAG.test(next.part));
+      const prevOpensBlock = prev && !prev.protectedTag && OPEN_BLOCK_HTML_TAG.test(prev.part);
+      const nextClosesBlock = next && !next.protectedTag && CLOSE_BLOCK_HTML_TAG.test(next.part);
+      if ((prevIsBlock && nextIsBlock) || (prevOpensBlock && next && next.part.startsWith('<')) || (nextClosesBlock && prev && prev.part.startsWith('<'))) {
+        continue;
+      }
+      out += ' ';
+    } else {
+      // Preserve a separator between inline nodes and in mixed text.
+      out += part.replace(/[ \t\r\n\f]+/g, ' ');
     }
-    // Preserve a separator between inline nodes and in mixed text.
-    return part.replace(/[ \t\r\n\f]+/g, ' ');
-  });
+  }
+  return out;
 }

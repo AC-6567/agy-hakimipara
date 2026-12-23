@@ -1109,7 +1109,7 @@ export function buildMcpConsoleHtml() {
     while ((m = tagRe.exec(block)) !== null) {
       const fileName = m[1];
       const viewSrc = fs.readFileSync(path.join(CODE_ROOT, 'public', 'views', fileName), 'utf8');
-      chunks.push(compactJsPreservingTemplates(viewSrc).replace(/<\/script/gi, '<\\/script'));
+      chunks.push(compactJsPreservingTemplates(viewSrc, { tightOperators: true }).replace(/<\/script/gi, '<\\/script'));
     }
     if (!chunks.length) return '';
     const postBoot = [

@@ -1010,7 +1010,7 @@ async function main() {
     learnerSessions, learnerCollectors, learnerWaiters, getModelAppliedSessions: () => modelAppliedSessions, resolvePresetName,
     stopRetiredSessionWork, ensureChatModel: (...a) => ensureChatModel(...a), canonicalV2Key,
     getSocialV2State: (k) => getSocialV2State(k), maybeQueueSlangResearch, readJsonSafe, atomicWriteJson, log,
-  });
+  }); sqliteMemory.setQuerySlangFn?.((sc) => confirmedSlangListV2(sc, { query: '', limit: 60 }));
 
   // ── 社交引擎（V1 & V2 状态机、主人主动关怀、持久化、唤醒提示词与调度器） ─
   const {

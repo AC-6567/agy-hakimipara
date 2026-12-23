@@ -2277,7 +2277,7 @@ async function renderV2WakeMonitor({ useCache = false } = {}) {
         const diffP = (Number(b.wakeConfig?.triggers?.probability) || 0) - (Number(a.wakeConfig?.triggers?.probability) || 0);
         if (diffP !== 0) return diffP;
       }
-      if (sortVal === 'name_asc') return (getName(a.key) || a.key).localeCompare(getName(b.key) || b.key, 'zh-CN');
+      if (sortVal === 'name_asc') return (getName(a.key, a) || a.key).localeCompare(getName(b.key, b) || b.key, 'zh-CN');
       const diffW = (Number(b.wakesLastHour) || 0) - (Number(a.wakesLastHour) || 0);
       return diffW !== 0 ? diffW : ((Number(b.lastAiReplyAt) || 0) - (Number(a.lastAiReplyAt) || 0));
     });
@@ -2399,7 +2399,7 @@ async function renderV2WakeMonitor({ useCache = false } = {}) {
           + `<div class="wake-group-tune-row"><label style="margin:0;flex:0 0 auto">本群小时上限</label><input type="number" data-group-hour-input="${esc(c.key)}" min="0" max="200" value="${customGroupHour || ''}" placeholder="跟随全局(${maxHour || '不限'})" style="width:118px;padding:4px 8px;font-size:12px"><span class="meta" data-group-save-status="${esc(c.key)}">已热生效</span><button type="button" class="small" data-group-save-wake="${esc(c.key)}" hidden>保存</button></div>`
           + `</div>`
         : '';
-      const dn = getName(c.key);
+      const dn = getName(c.key, c);
       const accessPill = c.isAllowed === false ? '<span class="pill" style="opacity:.72">未准入</span>' : '';
       return `<div class="wake-monitor-item" data-wake-card-key="${esc(c.key)}">`
         + `<div class="wake-monitor-top" data-wake-toggle-fold="${esc(c.key)}" role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}" style="cursor:pointer;user-select:none" title="点击展开或收起单群配置">`
