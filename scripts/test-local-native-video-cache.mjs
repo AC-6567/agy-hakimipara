@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   LOCAL_VIDEO_POLICY_DEFAULTS,
@@ -140,7 +141,7 @@ try {
 
   // 验证 guard-hook 放行 vid_*.mp4 且拒绝读取 state/local-video-cache.json
   const guardHookPath = path.resolve(
-    path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')),
+    path.dirname(fileURLToPath(import.meta.url)),
     '..', 'cat-workspace', '.agents', 'plugins', 'qq-cat-runtime', 'guard-hook.mjs',
   );
   const guardEnv = { ...process.env, QQ_CAT_DATA_DIR: tmpRoot };
