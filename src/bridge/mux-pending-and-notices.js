@@ -470,7 +470,9 @@ export function createMuxPendingAndNoticeHelpers({
         } else {
           const st = getSocialV2State(key);
           acknowledgeMessagesV2(st, readThroughSeqV2(st));
+          const prevMaxWakePerHour = Number(st.wakeConfig?.maxWakePerHour) > 0 ? Math.min(200, Math.round(Number(st.wakeConfig.maxWakePerHour))) : 0;
           st.wakeConfig = defaultWakeConfigV2(key);
+          if (!st.wakeConfig.maxWakePerHour && prevMaxWakePerHour > 0) st.wakeConfig.maxWakePerHour = prevMaxWakePerHour;
           wakeConfigMissCount.delete(key);
           saveSocialV2State({ key });
           log(`[reserved2] ${key} 未显式收尾，已自动标读并重置为默认潜水唤醒配置`);

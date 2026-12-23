@@ -95,6 +95,8 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
     canonicalSessionKey,
     normalizeSessionHintOverridesMap,
     normalizeSessionWakeOverridesMap,
+    stripCustomTuningFromSessionWakeOverrides,
+    persistSessionWakeCustomTuning,
     parseTriStateHintValue,
     resolveEffectiveSessionHints,
     mergeBaseSocialV2,
@@ -458,6 +460,12 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
         }
         merged.fastPath.simpleQuestionCompact = merged.fastPath.simpleQuestionCompact === true;
       }
+      if (body.forceSyncSessions === 'all') {
+        merged.wake = { ...(isPlainObj(current.wake) ? current.wake : {}), ...(isPlainObj(merged.wake) ? merged.wake : {}) };
+        merged.wake.sessionWakeOverrides = stripCustomTuningFromSessionWakeOverrides(
+          merged.wake.sessionWakeOverrides ?? current.wake?.sessionWakeOverrides ?? ctx.cfg.socialV2?.wake?.sessionWakeOverrides,
+        );
+      }
       file.socialV2 = merged;
       if (body.maxConcurrentTurns !== undefined) {
         const nextMax = normalizeMaxConcurrentTurns(body.maxConcurrentTurns, 2);
@@ -713,7 +721,13 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
       const baseOverrides = normalizeSessionWakeOverridesMap(
         currentWake.sessionWakeOverrides ?? ctx.cfg.socialV2?.wake?.sessionWakeOverrides,
       );
-      if (nextPreset) baseOverrides[canonical] = { preset: nextPreset };
+      const prevEntry = baseOverrides[canonical] && typeof baseOverrides[canonical] === 'object'
+        ? { ...baseOverrides[canonical] }
+        : {};
+      delete prevEntry.probability;
+      if (nextPreset) prevEntry.preset = nextPreset;
+      else delete prevEntry.preset;
+      if (Object.keys(prevEntry).length > 0) baseOverrides[canonical] = prevEntry;
       else delete baseOverrides[canonical];
 
       const nextWake = { ...currentWake, sessionWakeOverrides: baseOverrides };
@@ -1235,6 +1249,11 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
         }
       } else if (Number(current.maxWakePerHour) > 0) {
         next.maxWakePerHour = Math.min(200, Math.round(Number(current.maxWakePerHour)));
+      } else {
+        const persistedMaxHour = Number(ctx.resolveSessionWakeCustomV2?.(key)?.maxWakePerHour) || 0;
+        if (persistedMaxHour > 0) {
+          next.maxWakePerHour = Math.min(200, Math.round(persistedMaxHour));
+        }
       }
       // 控制台档位锁定：禁止智能体在群聊里自己切回 active / anyMessage=true 或擅自调高随机概率导致 100% 参团刷屏。
       if (req.headers['x-agent-token'] && ctx.cfg.socialV2?.wake?.lockAgentWakeOverride !== false && !isPrivateSessionKey(key)) {
@@ -1319,6 +1338,12 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
       }
 
       const markedCount = acknowledgeOnClose ? ctx.acknowledgeMessagesV2(st, throughSeq) : 0;
+      if (!req.headers['x-agent-token']) {
+        const customPatch = {};
+        if ('maxWakePerHour' in input) customPatch.maxWakePerHour = next.maxWakePerHour || 0;
+        if ('probability' in inputTriggers) customPatch.probability = next.triggers.probability;
+        if (Object.keys(customPatch).length > 0) persistSessionWakeCustomTuning(key, customPatch);
+      }
       st.wakeConfig = next;
       st.wakeConfig.lastWakeAt = st.wakeConfig.lastWakeAt || 0;
       st.wakeConfig.wakeCount = st.wakeConfig.wakeCount || 0;

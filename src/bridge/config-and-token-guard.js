@@ -700,6 +700,7 @@ export function createConfigAndTokenGuard({
       participationHintEnabled: true,
       proactiveHintEnabled: true,
       sessionHintOverrides: {},
+      sessionWakeOverrides: {},
       ...(isPlainCfgObj(cfg.socialV2?.wake) ? cfg.socialV2.wake : {}),
     };
     cfg.socialV2.send = {

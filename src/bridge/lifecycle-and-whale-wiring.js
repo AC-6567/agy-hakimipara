@@ -755,7 +755,9 @@ export function createModelCatalogAndWakeGuards({
         clearTimeout(st.sleepTimer);
         st.sleepTimer = null;
       }
+      const prevMaxWakePerHour = Number(st.wakeConfig?.maxWakePerHour) > 0 ? Math.min(200, Math.round(Number(st.wakeConfig.maxWakePerHour))) : 0;
       st.wakeConfig = defaultWakeConfigV2(key);
+      if (!st.wakeConfig.maxWakePerHour && prevMaxWakePerHour > 0) st.wakeConfig.maxWakePerHour = prevMaxWakePerHour;
       if (!opts.skipSave) saveSocialV2State(key ? { key } : undefined);
       if (key) setupSleepTimerV2(key);
       log('[reserved2] 唤醒配置无任何触发条件，已重置为默认配置，避免永眠');
