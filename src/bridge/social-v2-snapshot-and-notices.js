@@ -286,7 +286,7 @@ export function createSnapshotAndNoticesRuntime({
           nickname: (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') || '我',
           text: summary,
           isSelf: true,
-          ts: replyTime,
+          ts: now,
         });
       }
       wrote += 1;

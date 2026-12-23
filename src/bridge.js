@@ -1595,6 +1595,7 @@ async function main() {
     atomicWriteJson,
     isPokeBlockedByOverride: (a, b) => resolveSessionWakeOverrideV2(b || a)?.preset === 'at_only',
     ownerContext,
+    redactSensitiveText,
     appendActivity, log,
   });
 
