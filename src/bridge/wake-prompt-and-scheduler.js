@@ -843,8 +843,8 @@ export function createWakePromptAndScheduler(deps) {
     {
       const canonLeaseKey = canonicalV2Key(key) || key;
       hostLookupUsedKeys.delete(canonLeaseKey);
-      const imageTask = reason !== 'bootstrap' ? syncWakeImageTaskLease({ key: canonLeaseKey, intentSniff, imagegenAllowed: imagegenAllowedForSession, conversationId: st?.lastConversationId || '', triggerUserId: st?.lastWakeOwnerCtx?.triggerUserId || '' }) : null;
-      if (reason !== 'bootstrap') st._activeImageTask = imageTask ? { taskId: imageTask.id, requesterUserIds: [...imageTask.requesterSet], expiresAt: imageTask.expiresAt } : null;
+      const imageTask = (reason !== 'bootstrap' || intentSniff?.imageGenUserIds?.length > 0) ? syncWakeImageTaskLease({ key: canonLeaseKey, intentSniff, imagegenAllowed: imagegenAllowedForSession, conversationId: st?.lastConversationId || '', triggerUserId: st?.lastWakeOwnerCtx?.triggerUserId || '' }) : null;
+      st._activeImageTask = imageTask ? { taskId: imageTask.id, requesterUserIds: [...imageTask.requesterSet], expiresAt: imageTask.expiresAt } : null;
       if (turnRoPolicy.enforceTextReadOnly || turnRoPolicy.enforceActionGate) {
         activeTurnReadOnlyLeases.set(canonLeaseKey, { ...turnRoPolicy, ...(imageTask ? { imageTaskId: imageTask.id, imageGenUserIds: [...imageTask.requesterSet] } : {}), expiresAt: Date.now() + 120_000 });
       } else {

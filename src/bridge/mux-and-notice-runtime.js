@@ -1,5 +1,5 @@
 import { applyFastAffection } from '../affection-mood.js';
-import { recordGenerated } from '../generated-preview.js';
+import { recordGenerated, rememberGeneratedCallTask, takeGeneratedCallTask } from '../generated-preview.js';
 import { sessionSendConfig } from '../send-limits.js';
 import { buildAssistantStickerRecord, evaluateContinuationRateLimit, hasRecentCrossChannelEcho, raceAutoVoiceWithTimeout, resolveAutoVoiceTimeoutMs } from './outbound-reply-pipeline.js';
 import { createMuxQueue } from '../mux-queue.js';
@@ -404,18 +404,13 @@ export function createMuxAndNoticeRuntime({
               if (callId != null) {
                 if (isSendToolName(toolName)) {
                   let pendingSet = pendingSendToolCalls.get(frame.sessionId);
-                  if (!pendingSet) {
-                    pendingSet = new Set();
-                    pendingSendToolCalls.set(frame.sessionId, pendingSet);
-                  }
+                  if (!pendingSet) pendingSendToolCalls.set(frame.sessionId, (pendingSet = new Set()));
                   pendingSet.add(callId);
                 }
                 let nameMap = toolCallNames.get(frame.sessionId);
-                if (!nameMap) {
-                  nameMap = new Map();
-                  toolCallNames.set(frame.sessionId, nameMap);
-                }
+                if (!nameMap) toolCallNames.set(frame.sessionId, (nameMap = new Map()));
                 nameMap.set(String(callId), toolName);
+                if (key && toolName === 'generate_image') rememberGeneratedCallTask(`${frame.sessionId}:${callId}`, { activeTask: getSocialV2State?.(key)?._activeImageTask, lease: activeTurnReadOnlyLeases?.get?.(canonicalV2Key(key) || key) });
               }
             }
             if (frame.event.type === 'tool/result') {
@@ -424,8 +419,10 @@ export function createMuxAndNoticeRuntime({
               const resultBlock = frame.event.data?.message?.content?.[0];
               const resultError = frame.event.data?.message?.isError === true || resultBlock?.isError === true;
               const errorText = resultError ? String(resultBlock?.text ?? resultBlock?.error ?? frame.event.data?.message?.error ?? '') : '';
+              const genMeta = (callId != null && toolName === 'generate_image') ? takeGeneratedCallTask(`${frame.sessionId}:${callId}`) : null;
               if (!resultError && key && toolName === 'generate_image') {
-                recordGenerated(ROOT, canonicalV2Key(key) || key, resultBlock?.text, Date.now(), { activeTask: getSocialV2State?.(key)?._activeImageTask, lease: activeTurnReadOnlyLeases?.get?.(canonicalV2Key(key) || key) });
+                const canonKey = canonicalV2Key(key) || key;
+                recordGenerated(ROOT, canonKey, resultBlock?.text, Date.now(), genMeta || { activeTask: getSocialV2State?.(key)?._activeImageTask, lease: activeTurnReadOnlyLeases?.get?.(canonKey), strictBinding: true });
               }
               if (key) observeFactCheckToolResult(pendingFactCheckByKey?.get(key), toolName, callId, { isError: resultError, outputText: String(resultBlock?.text ?? '') });
               appendToolLog({
