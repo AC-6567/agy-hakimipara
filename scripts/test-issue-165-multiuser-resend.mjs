@@ -204,6 +204,26 @@ test('Issue #165: same-group multi-user image tasks and artifacts stay strictly 
     });
     assert.equal(verifyGeneratedImageResend({ file: bootImgB, key, requesterUserIds: ['10002'], brainRoots: [brainRoot], conversationId: convId, now: baseNow + 780 }).allowed, true);
     assert.equal(verifyGeneratedImageResend({ file: bootImgB, key, requesterUserIds: ['10001'], brainRoots: [brainRoot], conversationId: convId, now: baseNow + 780 }).allowed, false);
+
+    // 12) Evicted callId snapshot (>256 entries) + strictBinding fallback must NOT bind to newer User B task
+    rememberGeneratedCallTask('sess-evict:call-old', {
+      activeTask: { taskId: snapTaskA.id, requesterUserIds: ['10001'], expiresAt: snapTaskA.expiresAt },
+    }, baseNow + 785);
+    for (let i = 0; i < 257; i += 1) {
+      rememberGeneratedCallTask(`sess-evict:fill-${i}`, {
+        activeTask: { taskId: snapTaskB.id, requesterUserIds: ['10002'], expiresAt: snapTaskB.expiresAt },
+      }, baseNow + 786);
+    }
+    const evictedMeta = takeGeneratedCallTask('sess-evict:call-old');
+    assert.equal(evictedMeta, null, 'oldest callId snapshot must be evicted past 256 entries');
+    const evictedImg = writePng(path.join(tmpRoot, 'cat-workspace', 'evicted_old.png'), baseNow + 790);
+    recordGenerated(tmpRoot, key, `saved ${evictedImg}`, baseNow + 795, evictedMeta || { strictBinding: true });
+    const evA = verifyGeneratedImageResend({ file: evictedImg, key, requesterUserIds: ['10001'], brainRoots: [brainRoot], conversationId: convId, now: baseNow + 800 });
+    const evB = verifyGeneratedImageResend({ file: evictedImg, key, requesterUserIds: ['10002'], brainRoots: [brainRoot], conversationId: convId, now: baseNow + 800 });
+    assert.equal(evA.allowed, false);
+    assert.equal(evA.code, 'resend_unbound_artifact');
+    assert.equal(evB.allowed, false);
+    assert.equal(evB.code, 'resend_unbound_artifact');
   } finally {
     clearGeneratedImageTasksForTest();
     fs.rmSync(tmpRoot, { recursive: true, force: true });

@@ -386,7 +386,7 @@ export function createMuxAndNoticeRuntime({
               const timing = frame.event.data?.wakeTiming;
               const receipt = currentMode === 'reserved2' ? beginTextReceipt(socialV2.conversations.get(key)) : null;
               const voicePlan = currentMode === 'reserved2' && key ? rollTurnAutoVoicePlan(key) : { reserved: false, preRoll: undefined };
-              wakeTimings.set(frame.sessionId, { timing, receipt, guidedWake: frame.event.data?.guidedWake === true, priority: frame.event.data?.priority, clock: frame.event.data?.[TURN_CLOCK], turn: frame.event.data?.turn, backend: String(frame.event.data?.backend || ''), autoVoiceReserved: voicePlan.reserved, autoVoicePreRoll: voicePlan.preRoll });
+              wakeTimings.set(frame.sessionId, { timing, receipt, guidedWake: frame.event.data?.guidedWake === true, priority: frame.event.data?.priority, clock: frame.event.data?.[TURN_CLOCK], turn: frame.event.data?.turn, backend: String(frame.event.data?.backend || ''), autoVoiceReserved: voicePlan.reserved, autoVoicePreRoll: voicePlan.preRoll, imageTask: key ? (getSocialV2State?.(key)?._activeImageTask ?? null) : null, imageLease: key ? (activeTurnReadOnlyLeases?.get?.(canonicalV2Key(key) || key) ?? null) : null });
               const startedAt = Number(frame.event.time);
               v2TurnStartAt.set(frame.sessionId, timing && startedAt >= timing.enqueuedAt ? startedAt : Date.now());
               turnLeaseNoted.delete(frame.sessionId);
@@ -410,7 +410,10 @@ export function createMuxAndNoticeRuntime({
                 let nameMap = toolCallNames.get(frame.sessionId);
                 if (!nameMap) toolCallNames.set(frame.sessionId, (nameMap = new Map()));
                 nameMap.set(String(callId), toolName);
-                if (key && toolName === 'generate_image') rememberGeneratedCallTask(`${frame.sessionId}:${callId}`, { activeTask: getSocialV2State?.(key)?._activeImageTask, lease: activeTurnReadOnlyLeases?.get?.(canonicalV2Key(key) || key) });
+                if (key && toolName === 'generate_image') {
+                  const tSnap = wakeTimings.get(frame.sessionId);
+                  rememberGeneratedCallTask(`${frame.sessionId}:${callId}`, tSnap && 'imageTask' in tSnap ? { activeTask: tSnap.imageTask, lease: tSnap.imageLease } : { activeTask: getSocialV2State?.(key)?._activeImageTask, lease: activeTurnReadOnlyLeases?.get?.(canonicalV2Key(key) || key) });
+                }
               }
             }
             if (frame.event.type === 'tool/result') {
@@ -422,7 +425,7 @@ export function createMuxAndNoticeRuntime({
               const genMeta = (callId != null && toolName === 'generate_image') ? takeGeneratedCallTask(`${frame.sessionId}:${callId}`) : null;
               if (!resultError && key && toolName === 'generate_image') {
                 const canonKey = canonicalV2Key(key) || key;
-                recordGenerated(ROOT, canonKey, resultBlock?.text, Date.now(), genMeta || { activeTask: getSocialV2State?.(key)?._activeImageTask, lease: activeTurnReadOnlyLeases?.get?.(canonKey), strictBinding: true });
+                recordGenerated(ROOT, canonKey, resultBlock?.text, Date.now(), genMeta || { strictBinding: true });
               }
               if (key) observeFactCheckToolResult(pendingFactCheckByKey?.get(key), toolName, callId, { isError: resultError, outputText: String(resultBlock?.text ?? '') });
               appendToolLog({
