@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {
-  computeImageDHashAsync,
+  computeImageDHashDetailedAsync,
   findDuplicateStickers,
   importStickerBatchAsync,
   runStickerBatchAutoTag,
@@ -618,16 +618,37 @@ export function createExtensionsAndStickersRoutes(ctx) {
         let hashedCount = 0;
         if (typeof readStickerImageBuffer === 'function') {
           for (const e of entries) {
-            if (e.dhash && e.md5) continue;
+            const trustedPixelHash = Boolean(e.dhash && (Number(e.dhashVer) >= 2 || /\.(?:png|gif|bmp)(?:\?|#|$)/i.test(`${e.url || ''} ${e.id || ''}`)));
+            if (e.md5 && trustedPixelHash) continue;
             if (hashedCount >= 120) break;
             try {
               const media = await readStickerImageBuffer(e);
               if (media?.buffer && Buffer.isBuffer(media.buffer)) {
                 if (!e.md5) e.md5 = crypto.createHash('md5').update(media.buffer).digest('hex').toUpperCase();
-                if (!e.dhash) e.dhash = await computeImageDHashAsync(media.buffer);
+                if (!trustedPixelHash) {
+                  const dh = await computeImageDHashDetailedAsync(media.buffer);
+                  if (dh.hash) {
+                    e.dhash = dh.hash;
+                    if (dh.pixelDecoded) e.dhashVer = 2;
+                  }
+                }
                 hashedCount += 1;
               }
             } catch {}
+          }
+          if (hashedCount > 0 && dryRun && ctx.stickerStoreWritable !== false && typeof commitStickerEntries === 'function') {
+            const backfilledById = new Map(entries.map((x) => [x.id, { md5: x.md5, dhash: x.dhash, dhashVer: x.dhashVer }]));
+            const latestForSave = (typeof getStickerEntries === 'function' ? [...getStickerEntries()] : [...entries]).map((item) => {
+              const h = item ? backfilledById.get(item.id) : null;
+              if (!h) return item;
+              return {
+                ...item,
+                ...(h.md5 && !item.md5 ? { md5: h.md5 } : {}),
+                ...(h.dhash ? { dhash: h.dhash } : {}),
+                ...(h.dhashVer ? { dhashVer: h.dhashVer } : {}),
+              };
+            });
+            try { commitStickerEntries(latestForSave); } catch {}
           }
         }
         const report = findDuplicateStickers(entries, { maxDistance });
@@ -643,14 +664,14 @@ export function createExtensionsAndStickersRoutes(ctx) {
             for (const d of g.duplicates) dupIds.add(d.id);
           }
           // 耗时异步拉图后重新基于最新 getStickerEntries() 合并哈希与去重变更，避免覆盖期间新改动
-          const hashById = new Map(entries.map((x) => [x.id, { md5: x.md5, dhash: x.dhash }]));
+          const hashById = new Map(entries.map((x) => [x.id, { md5: x.md5, dhash: x.dhash, dhashVer: x.dhashVer }]));
           const latest = typeof getStickerEntries === 'function' ? [...getStickerEntries()] : [...entries];
           const nextEntries = [];
           const filesToRemoveAfterCommit = [];
           for (const e of latest) {
             if (!e) continue;
             const h = hashById.get(e.id);
-            const enriched = h ? { ...e, ...(h.md5 && !e.md5 ? { md5: h.md5 } : {}), ...(h.dhash && !e.dhash ? { dhash: h.dhash } : {}) } : e;
+            const enriched = h ? { ...e, ...(h.md5 && !e.md5 ? { md5: h.md5 } : {}), ...(h.dhash ? { dhash: h.dhash } : {}), ...(h.dhashVer ? { dhashVer: h.dhashVer } : {}) } : e;
             if (dupIds.has(enriched.id)) {
               const origin = classifyStickerOrigin(enriched);
               if (origin === 'builtin' || origin === 'qq') {

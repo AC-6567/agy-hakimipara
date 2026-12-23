@@ -55,6 +55,7 @@ export function createExtensionManager({
   watchImpl = fs.watch,
   watchRetryBaseMs = 200,
   quotaSyncFn = defaultSyncQuotaSenseSnapshots,
+  getCfg = null,
   log = () => {},
 } = {}) {
   const extDir = path.resolve(extensionsDir || path.join(stateDir || process.cwd(), 'extensions'));
@@ -560,7 +561,7 @@ export function createExtensionManager({
   }
 
   const list = () => [...registry.values()].map((r) => formatExtensionRegistryEntry(r, { disabledIds, useSandbox, getConfig, getSecretConfiguredMap }));
-  const getMenuCatalog = () => buildMenuCatalogFromRegistry(registry, disabledIds);
+  const getMenuCatalog = () => buildMenuCatalogFromRegistry(registry, disabledIds, typeof getCfg === 'function' ? getCfg() : null);
   const hasMatchingMenuConsumer = (field, name, selected = null) => hasMatchingMenuConsumerInRegistry(registry, disabledIds, field, name, selected);
 
   function purgeState(id) {
@@ -1041,7 +1042,7 @@ export function createExtensionManager({
             handled: true,
             extensionId: res.extensionId || res.pluginId,
             reply: typeof res.reply === 'string' ? res.reply : '',
-            ...(recordToHistory ? { recordToHistory: true } : {}),
+            ...(recordToHistory ? { recordToHistory: true, ...(res.recordUserMessage === false ? { recordUserMessage: false } : {}) } : {}),
             ...(historySummary ? { historySummary } : {}),
           };
         }
@@ -1079,7 +1080,7 @@ export function createExtensionManager({
             handled: true,
             extensionId: rec.id,
             reply: typeof res.reply === 'string' ? res.reply : '',
-            ...(recordToHistory ? { recordToHistory: true } : {}),
+            ...(recordToHistory ? { recordToHistory: true, ...(res.recordUserMessage === false ? { recordUserMessage: false } : {}) } : {}),
             ...(historySummary ? { historySummary } : {}),
           };
         }
@@ -1128,12 +1129,13 @@ export function createExtensionManager({
     const collectMessageReplyAndHistory = (extensionId, out) => {
       const trimmedReply = typeof out.reply === 'string' ? out.reply.trim() : '';
       const recordToHistory = hookName === 'onMessage' && out.recordToHistory === true;
+      const recordUserMessage = out.recordUserMessage !== false;
       const historySummary = recordToHistory ? sanitizeExtensionHistoryText(out.historySummary) : '';
       if (trimmedReply) {
         replies.push({
           extensionId,
           reply: trimmedReply,
-          ...(recordToHistory ? { recordToHistory: true } : {}),
+          ...(recordToHistory ? { recordToHistory: true, ...(!recordUserMessage ? { recordUserMessage: false } : {}) } : {}),
           ...(historySummary ? { historySummary } : {}),
         });
       }
@@ -1141,6 +1143,7 @@ export function createExtensionManager({
         const replyText = sanitizeExtensionHistoryText(trimmedReply);
         historyRecords.push({
           extensionId,
+          ...(!recordUserMessage ? { recordUserMessage: false } : {}),
           ...(replyText ? { reply: replyText } : {}),
           ...(historySummary ? { historySummary } : {}),
         });

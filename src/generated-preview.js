@@ -72,8 +72,10 @@ export function authorizeGeneratedImageTask({
       fileSet.add(path.resolve(clean));
     }
   }
+  const generatedId = `imgtask_${now}_${nextTaskSeq++}`;
   const task = {
-    id: `imgtask_${now}_${nextTaskSeq++}`,
+    id: generatedId,
+    taskId: generatedId,
     key: normKey,
     requesterSet: new Set(reqIds),
     conversationId: String(conversationId ?? '').trim(),
@@ -86,6 +88,50 @@ export function authorizeGeneratedImageTask({
   list.push(task);
   authorizedTasks.set(normKey, list.slice(-16));
   return task;
+}
+
+export function bindGeneratedArtifactToTask(file, key, {
+  requesterUserId = '',
+  requesterUserIds = [],
+  taskId = '',
+  now = Date.now(),
+} = {}) {
+  const normKey = normalizeGeneratedTaskSessionKey(key);
+  const cleanFile = String(file ?? '').trim();
+  if (!normKey || !cleanFile) return null;
+  let realFile = cleanFile;
+  try {
+    if (fs.existsSync(cleanFile)) realFile = fs.realpathSync(cleanFile);
+  } catch {}
+  const list = authorizedTasks.get(normKey) || [];
+  if (list.length === 0) return null;
+  const existing = list.find((t) => t.files.has(realFile));
+  if (existing) return existing;
+  const activeList = list.filter((t) => now <= t.expiresAt && now + 1000 >= t.authorizedAt);
+  if (activeList.length === 0) return null;
+  const reqIds = [...new Set([requesterUserId, ...(Array.isArray(requesterUserIds) ? requesterUserIds : [])].map((u) => String(u ?? '').trim()).filter(Boolean))];
+  const cleanTid = String(taskId ?? '').trim();
+  let targetTask = cleanTid ? (activeList.find((t) => t.id === cleanTid || t.taskId === cleanTid) || null) : null;
+  if (!targetTask && reqIds.length > 0) {
+    targetTask = activeList.findLast((t) => reqIds.some((uid) => t.requesterSet.has(uid))) || null;
+  }
+  if (!targetTask) targetTask = activeList[activeList.length - 1];
+  targetTask.files.add(realFile);
+  const stat = regular(realFile, now, 16 * 1024 * 1024, lifetime);
+  if (stat && !receipts.has(realFile)) {
+    const effReq = reqIds.length > 0 ? new Set(reqIds) : (targetTask.requesterSet.size > 0 ? new Set(targetTask.requesterSet) : null);
+    receipts.set(realFile, {
+      key: normKey,
+      at: now,
+      ino: stat.ino,
+      mtime: stat.mtimeMs,
+      size: stat.size,
+      taskId: targetTask.id,
+      requesterSet: effReq,
+    });
+    if (receipts.size > 128) receipts.delete(receipts.keys().next().value);
+  }
+  return targetTask;
 }
 
 // Only the native generator's successful tool result may grant a workspace receipt.
@@ -274,19 +320,25 @@ export function verifyGeneratedImageResend({
       )
     ),
   );
-  const hasOtherRequesterActiveTask = Boolean(
-    isGroup && activeTasks.some((t) => t.requesterSet.size > 0 && !reqIds.some((uid) => t.requesterSet.has(uid))),
-  );
+  const explicitOwners = sessionTasks.filter((t) => t.files.has(realFile));
   const roots = Array.isArray(brainRoots) ? brainRoots : [];
-  const taskBound = requesterMatched.some((t) => {
-    if (t.files.has(realFile)) return true;
-    if (receiptStatMatches || (!isOwner && hasOtherRequesterActiveTask)) return false;
-    const conv = t.conversationId || conversationId;
-    if (conv && /^[\w-]+$/.test(conv) && roots.some((r) => path.dirname(realFile) === path.resolve(r, conv))) {
+  let taskBound = false;
+  if (explicitOwners.length > 0) {
+    taskBound = explicitOwners.some((t) => requesterMatched.includes(t));
+  } else if (!receiptStatMatches) {
+    const mtimeCandidates = activeTasks.filter((t) => {
+      const conv = t.conversationId || conversationId;
+      if (!conv || !/^[\w-]+$/.test(conv)) return false;
+      if (!roots.some((r) => path.dirname(realFile) === path.resolve(r, conv))) return false;
       return stat.mtimeMs >= t.authorizedAt - 2000 && stat.mtimeMs <= t.expiresAt;
+    });
+    if (mtimeCandidates.length > 0) {
+      const preceding = mtimeCandidates.filter((t) => t.authorizedAt <= stat.mtimeMs + 500);
+      const pool = preceding.length > 0 ? preceding : mtimeCandidates;
+      const closestTask = pool.reduce((best, cur) => (cur.authorizedAt >= best.authorizedAt ? cur : best), pool[0]);
+      taskBound = isOwner || requesterMatched.includes(closestTask);
     }
-    return false;
-  });
+  }
 
   if (!receiptBound && !taskBound) {
     return {

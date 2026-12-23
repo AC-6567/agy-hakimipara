@@ -16,6 +16,12 @@ import crypto from 'node:crypto';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { CODE_ROOT } from './runtime-paths.js';
 import { applySystemProxyToEnv, proxyAwareFetch } from './system-proxy.js';
+import {
+  ITEMS_TO_SYNC as MANIFEST_ITEMS_TO_SYNC,
+  MINIMAL_CORE_VERIFY_FILES,
+  REQUIRED_RUNTIME_FILES,
+  verifyPluginRuntimeFiles,
+} from './install-manifest.js';
 
 export const DEFAULT_GITHUB_REPO = 'LeisureLake/agy-hakimipara';
 export const DEFAULT_BRANCH = 'main';
@@ -253,37 +259,14 @@ const ITEMS_TO_SYNC = [
   'sidecars',
   'skills',
   'src',
+  'package-lock.json',
   // 将触发指纹变更的清单文件放在最后写入，避免外部巡检在代码同步半途中误判版本变更并强杀桥接（Issue #85）
   'package.json',
   'plugin.json',
 ];
 
-const REQUIRED_VERIFY_FILES = [
-  ['src', 'bridge.js'],
-  ['src', 'self-updater.js'],
-  ['src', 'bili-client.js'],
-  ['src', 'bili-qr.js'],
-  ['src', 'shared-memory.js'],
-  ['src', 'bm25-search.js'],
-  ['src', 'qq-card-parser.js'],
-  ['src', 'generic-adapter.js'],
-  ['src', 'group-enhancements.js'],
-  ['src', 'bot-permissions.js'],
-  ['src', 'silence-judge.js'],
-  ['src', 'memory-sqlite.js'],
-  ['src', 'codex-imagegen.js'],
-  ['src', 'mcp-onebot-safe.js'],
-  ['src', 'mcp-console-app.js'],
-  ['desktop', 'main.mjs'],
-  ['sidecars', 'cat_studio', 'main.mjs'],
-  ['sidecars', 'pet', 'main.mjs'],
-  ['public', 'console.html'],
-  ['public', 'views', 'core.js'],
-  ['public', 'views', 'external-reasoning.js'],
-  ['public', 'views', 'router.js'],
-  ['public', 'views', 'memory.js'],
-  ['public', 'views', 'liquid-glass.js'],
-];
+export const REQUIRED_VERIFY_FILES = REQUIRED_RUNTIME_FILES;
+export { MANIFEST_ITEMS_TO_SYNC, MINIMAL_CORE_VERIFY_FILES };
 
 /** 从 package.json 或显式配置解析 owner/repo */
 export function resolveRepoSlug(codeRoot = CODE_ROOT, explicitRepo = '') {
@@ -699,17 +682,21 @@ function assertSufficientDiskSpace(targetDir, minFreeMb = 150) {
   }
 }
 
-function verifyStagingIntegrity(stagingDir) {
-  for (const segs of REQUIRED_VERIFY_FILES) {
-    const f = path.join(stagingDir, ...segs);
-    // 兼容远端早期分支或离线模拟更新测试目录尚无新增模块时的回退校验：核心至少 bridge.js / console.html 必须非空
-    if (segs[1] === 'views') continue;
-    if (segs[0] === 'desktop' || (segs[0] === 'sidecars' && segs[1] === 'pet')) continue;
-    if (['self-updater.js', 'bili-client.js', 'bili-qr.js', 'shared-memory.js', 'bm25-search.js', 'qq-card-parser.js', 'generic-adapter.js', 'group-enhancements.js', 'bot-permissions.js', 'silence-judge.js', 'memory-sqlite.js'].includes(segs[1])) continue;
-    if (!fs.existsSync(f) || fs.statSync(f).size === 0) {
-      throw new Error(`下载的更新包不完整：缺失或空文件 ${segs.join('/')}`);
-    }
-  }
+export function verifyStagingIntegrity(stagingDir) {
+  let stagingVer = '0.0.0';
+  try {
+    const rawPkg = JSON.parse(fs.readFileSync(path.join(stagingDir, 'package.json'), 'utf8'));
+    stagingVer = String(rawPkg?.version || '0.0.0');
+  } catch {}
+  // v4.5.0+ 正式/Beta 完整包（或包含 public/partials 模块化骨架的目录）执行全量 120+ 运行期模块严格校验；
+  // 早期版本号（如离线回滚单测构建的 1.x / 2.x / 3.x 最小虚拟目录）回退校验最小核心入口集合。
+  const requireFull = compareVersions(stagingVer, '4.5.0') >= 0
+    || fs.existsSync(path.join(stagingDir, 'public', 'partials'));
+  verifyPluginRuntimeFiles(stagingDir, {
+    requireFull,
+    includeDeps: false,
+    errorPrefix: '下载的更新包不完整',
+  });
 }
 
 export function sameDependencies(oldPkgPath, newPkgPath) {

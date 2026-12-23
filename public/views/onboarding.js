@@ -2238,7 +2238,9 @@ async function renderV2WakeMonitor({ useCache = false } = {}) {
       return !searchQ || `${getName(c.key)} ${c.key}`.toLowerCase().includes(searchQ);
     });
     if (sumEl) {
-      const modeNote = r.accessMode === 'blacklist' ? '黑名单模式' : '白名单模式';
+      const gM = (r.groupAccessMode ?? r.accessMode) === 'blacklist' ? 'blacklist' : 'whitelist';
+      const pM = (r.privateAccessMode ?? r.accessMode) === 'blacklist' ? 'blacklist' : 'whitelist';
+      const modeNote = gM === pM ? (gM === 'blacklist' ? '黑名单模式' : '白名单模式') : `群${gM === 'blacklist' ? '黑名单' : '白名单'} / 私聊${pM === 'blacklist' ? '黑名单' : '白名单'}`;
       sumEl.textContent = `${modeNote} · 匹配 ${convs.length} / ${allConvs.length} 项 · 常规上限 ${maxHour ? `${maxHour} 次/时` : '不限'} · ${lim.lockAgentWakeOverride !== false ? '🔒 档位已锁定' : '🔓 允许猫自调'}`;
     }
     if (!convs.length) {

@@ -194,7 +194,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '4.5.5' });
+const server = new McpServer({ name: 'onebot-safe', version: '4.5.6' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -250,6 +250,7 @@ const TOOL_CONFIG_FLAGS = {
   qq_send_self_image: 'sendSelfImage',
   qq_send_generated_image: 'sendGeneratedImage',
   qq_send_web_image: 'sendWebImage',
+  qq_extract_and_send_video: 'sendExtractedVideo',
   qq_sticker_note: 'stickerNote',
   qq_set_sticker_remark: 'setStickerRemark',
   qq_roll_dice: 'trpgDice',
@@ -284,6 +285,7 @@ const TOOL_ARGUMENT_ALIASES = {
   wechat_pat: { key: ['target'], targetUserId: ['targetName', 'userId', 'uid', 'to'], throughSeq: ['readThroughSeq', 'seq'] },
   wechat_send_file: { key: ['target'], filePath: ['path', 'file'], throughSeq: ['readThroughSeq', 'seq'] },
   qq_get_message_video: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
+  qq_extract_and_send_video: { key: ['target'], url: ['videoUrl', 'link', 'targetUrl'], replyToMessageId: ['replyTo'], throughSeq: ['readThroughSeq', 'seq'] },
   qq_get_message_audio: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
   qq_react_emoji: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
   qq_recall_message: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
@@ -451,6 +453,7 @@ const GROUP_ACTION_TOOL_CATEGORY = new Map([
   ['qq_send_self_image', 'imageGen'],
   ['qq_send_generated_image', 'imageSend'],
   ['qq_send_web_image', 'imageGen'],
+  ['qq_extract_and_send_video', 'videoExtract'],
   ['qq_codex_generate_image', 'imageGen'],
   ['qq_share_music', 'music'],
   ['qq_compose_music', 'music'],
@@ -528,6 +531,7 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   qq_send_self_image: '发送猫猫自己的形象照（仅在对方明确要看自拍/长相时调用）。',
   qq_send_generated_image: '发送本会话刚生成的图片。previewOnly=true 仅预览，不发送。',
   qq_send_web_image: '将公网 http(s) 图片链接发到当前会话（支持 fallbackUrl 与 caption）。',
+  qq_extract_and_send_video: '解析微博/小红书/抖音/B站/X等外链视频并直发 MP4 到群聊（或 sendToChat=false 落盘供 read_file 观看）。',
   qq_codex_generate_image: '调用本机 Codex image_gen 生图或参考群消息改图并一步发到当前会话。',
   qq_send_poke: '发送 QQ 拍一拍（群聊传 targetUserId 填群友 QQ 号或群昵称，刚被拍也可省略回拍；传 throughSeq 可一步标已读收尾）。',
   qq_react_emoji: '对指定消息贴表情回应（如 76 赞、66 爱心、128077 👍）。',

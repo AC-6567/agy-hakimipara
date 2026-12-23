@@ -194,8 +194,24 @@ function draftSetHasSessionTarget(set, platform, kind, rawId) {
   return false;
 }
 
-function isBlacklistAccessModeUi() {
-  return document.getElementById('obAccessMode')?.value === 'blacklist';
+function getEffectiveAccessModeUi(kind = '') {
+  if (kind === 'group') {
+    const el = document.getElementById('obGroupAccessMode') || document.getElementById('obAccessMode');
+    return el?.value === 'blacklist' ? 'blacklist' : 'whitelist';
+  }
+  if (kind === 'private') {
+    const el = document.getElementById('obPrivateAccessMode') || document.getElementById('obAccessMode');
+    return el?.value === 'blacklist' ? 'blacklist' : 'whitelist';
+  }
+  const gMode = getEffectiveAccessModeUi('group');
+  const pMode = getEffectiveAccessModeUi('private');
+  if (sessUiKind === 'group') return gMode;
+  if (sessUiKind === 'private') return pMode;
+  return gMode === 'blacklist' && pMode === 'blacklist' ? 'blacklist' : 'whitelist';
+}
+
+function isBlacklistAccessModeUi(kind = '') {
+  return getEffectiveAccessModeUi(kind) === 'blacklist';
 }
 
 function toggleKeyInWhitelistDraft(key, nextChecked) {
@@ -204,7 +220,7 @@ function toggleKeyInWhitelistDraft(key, nextChecked) {
   if (parsed.platform !== 'qq' && parsed.platform !== 'wechat') return;
   const rawId = parsed.rawId;
   if (!/^\d+$/.test(rawId)) return;
-  const isBl = isBlacklistAccessModeUi();
+  const isBl = isBlacklistAccessModeUi(parsed.kind);
   const inputId = isBl
     ? (parsed.kind === 'group' ? 'obDenyGroups' : 'obDenyPrivate')
     : (parsed.kind === 'group' ? 'obAllowGroups' : 'obAllowPrivate');
@@ -267,7 +283,7 @@ function patchUnifiedSessionRowToggleInPlace(key, enable) {
   syncSessFilterTabsUi({ enabled: enabledCount, disabled: allRows.length - enabledCount, all: allRows.length }, kindCounts);
   tr.classList.toggle('is-disabled', !enable);
   const sw = tr.querySelector('label.v2-switch');
-  if (sw) sw.title = enable ? '白名单已开启（点击关闭）' : '未加入白名单（点击开启）';
+  if (sw) sw.title = isBlacklistAccessModeUi(target.kind) ? (enable ? '准入开启（点击拉黑拦截）' : '已拉黑拦截（点击解除拉黑）') : (enable ? '白名单已开启（点击关闭）' : '未加入白名单（点击开启）');
   const inp = tr.querySelector('[data-wl-toggle-key]');
   if (inp) {
     if (inp.checked !== enable) inp.checked = enable;
@@ -310,7 +326,8 @@ function buildUnifiedTargetRows() {
   const draftDenyPrivate = readDraftIdSetSafe('obDenyPrivate');
   const draftOwner = String(document.getElementById('obOwnerQQ')?.value || '').trim();
   const draftAdmins = readDraftIdSetSafe('obAdminQQs');
-  const isBlMode = isBlacklistAccessModeUi();
+  const isGroupBlMode = isBlacklistAccessModeUi('group');
+  const isPrivateBlMode = isBlacklistAccessModeUi('private');
   const map = new Map();
 
   const ensureRow = (rawKey) => {
@@ -408,7 +425,7 @@ function buildUnifiedTargetRows() {
       ? true
       : (isDenied
         ? false
-        : ((isPrimaryOwner || isSecondaryAdmin) ? true : (isBlMode ? true : draftSetHasSessionTarget(row.kind === 'group' ? draftGroups : draftPrivate, row.platform, row.kind, row.rawId))));
+        : ((isPrimaryOwner || isSecondaryAdmin) ? true : ((row.kind === 'group' ? isGroupBlMode : isPrivateBlMode) ? true : draftSetHasSessionTarget(row.kind === 'group' ? draftGroups : draftPrivate, row.platform, row.kind, row.rawId))));
     const inEnabledBucket = whitelisted || Boolean(s);
 
     let displayName = String(s?.displayName || '').trim();
@@ -897,8 +914,8 @@ function renderUnifiedSessionsTableCore() {
     return;
   }
 
-  const isBlHeader = isBlacklistAccessModeUi();
-  let html = `<table><tr><th style="width:68px">${isBlHeader ? '准入' : '白名单'}</th><th>会话 / 名称</th><th>上下文水位</th><th>唤醒状态</th><th>最近发言</th><th>操作</th></tr>`;
+  const useGenericAccessHeader = sessUiKind === 'group' ? isBlacklistAccessModeUi('group') : (sessUiKind === 'private' ? isBlacklistAccessModeUi('private') : (isBlacklistAccessModeUi('group') || isBlacklistAccessModeUi('private')));
+  let html = `<table><tr><th style="width:68px">${useGenericAccessHeader ? '准入' : '白名单'}</th><th>会话 / 名称</th><th>上下文水位</th><th>唤醒状态</th><th>最近发言</th><th>操作</th></tr>`;
   for (const x of filtered) {
     const s = x.session;
     const typeTag = x.isBili
@@ -929,7 +946,8 @@ function renderUnifiedSessionsTableCore() {
     const subHtml = subParts.join(' · ');
     const compactLabel = x.displayName ? `${x.displayName} (${x.key})` : x.key;
 
-    const wlTitle = isBlHeader
+    const rowIsBl = isBlacklistAccessModeUi(x.kind);
+    const wlTitle = rowIsBl
       ? (x.whitelisted ? '准入开启（点击拉黑拦截）' : '已拉黑拦截（点击解除拉黑）')
       : (x.whitelisted ? '白名单已开启（点击关闭）' : '未加入白名单（点击开启）');
     const wlCell = x.isBili
@@ -941,7 +959,7 @@ function renderUnifiedSessionsTableCore() {
       const ctx = s.context || {};
       const { enabled, tok, maxTok, maxTurns, pct, overTok, warnTok } = getSessionContextMeter(s, cg);
       const meterCls = overTok ? ' over' : (warnTok ? ' warn' : '');
-      const offNote = !x.whitelisted ? ` <span class="pill" style="font-size:11px;opacity:.8">${isBlHeader ? '已拉黑' : '白名单已关'}</span>` : '';
+      const offNote = !x.whitelisted ? ` <span class="pill" style="font-size:11px;opacity:.8">${rowIsBl ? '已拉黑' : '白名单已关'}</span>` : '';
       const overBadge = overTok ? ' <span class="pill r" style="font-size:11px;padding:1px 6px">超限</span>' : '';
       const limitLabel = enabled ? ` / ${esc(fmtCtxTokens(maxTok))}${overBadge}` : ' · 护栏未启用';
       const tokLine = `<span>${esc(fmtCtxTokens(tok))}${limitLabel}</span>`
@@ -1118,7 +1136,7 @@ function syncDrawerWhitelistButton() {
   btn.hidden = false;
   const isGroup = parsed.kind === 'group';
   const rawId = parsed.rawId;
-  const isBl = isBlacklistAccessModeUi();
+  const isBl = isBlacklistAccessModeUi(parsed.kind);
   const set = readDraftIdSetSafe(isBl ? (isGroup ? 'obDenyGroups' : 'obDenyPrivate') : (isGroup ? 'obAllowGroups' : 'obAllowPrivate'));
   const inSet = draftSetHasSessionTarget(set, parsed.platform, parsed.kind, rawId);
   const on = isBl ? !inSet : inSet;

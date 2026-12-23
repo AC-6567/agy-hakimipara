@@ -149,8 +149,6 @@ html.cat-window-idle .bg-decor::after {
   position:relative;
   border-radius:var(--radius-lg);
   background:var(--surface-sunken);
-  backdrop-filter:blur(14px);
-  -webkit-backdrop-filter:blur(14px);
   box-shadow:var(--jelly-well);
   overflow:hidden
 }

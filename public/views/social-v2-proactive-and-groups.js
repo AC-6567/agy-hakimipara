@@ -85,6 +85,10 @@ document.getElementById('v2HubBody')?.addEventListener('click', (ev) => {
   if (ev.target.closest('[data-open-proactive-groups]')) void openProactiveGroups();
   if (ev.target.closest('[data-open-proactive-owner]')) void openOwnerProactivePage();
   if (ev.target.closest('[data-open-music-config]') && typeof openMusicConfigPage === 'function') void openMusicConfigPage();
+  if (ev.target.closest('[data-open-tts-studio]') && typeof setConsolePage === 'function') {
+    setConsolePage('persona', { focus: true, target: 'section-voice-tts' });
+    if (typeof setPersonaMainTab === 'function') setPersonaMainTab('voice');
+  }
 });
 document.getElementById('v2GroupProactiveBack')?.addEventListener('click', () => closeProactiveGroups());
 
@@ -2027,6 +2031,15 @@ function syncTtsSliderLabels() {
     if (pitchVal) pitchVal.textContent = formatTtsPitch(pitchEl.value);
     if (typeof setLgSliderPct === 'function') setLgSliderPct(pitchEl);
   }
+  for (const [sid, vid] of [['v2TtsPrivAutoVoiceProb', 'v2TtsPrivAutoVoiceProbVal'], ['v2TtsGroupAutoVoiceProb', 'v2TtsGroupAutoVoiceProbVal']]) {
+    const sEl = document.getElementById(sid);
+    const vEl = document.getElementById(vid);
+    if (sEl) {
+      const pct = Math.min(100, Math.max(0, Math.round(Number(sEl.value) || 0)));
+      if (vEl) vEl.textContent = `${pct}%`;
+      if (typeof setLgSliderPct === 'function') setLgSliderPct(sEl);
+    }
+  }
 }
 
 let v2TtsRoleVoicesState = {};
@@ -2049,10 +2062,26 @@ function renderTtsRoleBindingsList() {
   }).join('');
 }
 
+function collectTtsAutoVoiceFromForm() {
+  const readPct = (id, fallbackId) => {
+    const el = document.getElementById(id) || (fallbackId ? document.getElementById(fallbackId) : null);
+    const raw = (el && el.value !== '' && Number.isFinite(Number(el.value))) ? Number(el.value) : 0;
+    return Math.min(1, Math.max(0, Math.round(raw) / 100));
+  };
+  const maxEl = document.getElementById('v2TtsAutoVoiceMaxChars') || document.getElementById('v2ScAutoVoiceMaxChars');
+  const maxRaw = (maxEl && maxEl.value !== '' && Number.isFinite(Number(maxEl.value))) ? Number(maxEl.value) : 60;
+  return {
+    privateAutoVoiceProb: readPct('v2TtsPrivAutoVoiceProb', 'v2ScPrivVoiceProb'),
+    groupAutoVoiceProb: readPct('v2TtsGroupAutoVoiceProb', 'v2ScGroupVoiceProb'),
+    autoVoiceMaxChars: Math.min(300, Math.max(5, Math.round(maxRaw))),
+  };
+}
+
 function collectTtsConfigFromForm() {
   const readTrim = (id) => document.getElementById(id)?.value?.trim() || '';
   return {
     enabled: document.getElementById('v2TtsEnabled')?.checked === true,
+    spontaneousSpeak: document.getElementById('v2TtsSpontaneousSpeak')?.checked === true,
     allowAiSpeakTool: document.getElementById('v2TtsAllowSpeakTool')?.checked === true,
     autoVoiceTimeoutMs: Math.min(20000, Math.max(500, Math.round(Number(document.getElementById('v2TtsAutoVoiceTimeoutMs')?.value) || 4800))),
     engine: document.getElementById('v2TtsEngine')?.value || 'edge',
@@ -2126,10 +2155,24 @@ function fillTtsConfigForm(cfg, extra = {}) {
       ? Boolean(cfg.allowAiSpeakTool)
       : Boolean(document.querySelector('#v2Tools [data-v2-tool="sendVoice"]')?.checked));
   setChk('v2TtsAllowSpeakTool', allowSpeak);
+  setChk('v2TtsSpontaneousSpeak', cfg.spontaneousSpeak === true);
   const toolChk = document.querySelector('#v2Tools [data-v2-tool="sendVoice"]');
   if (toolChk) {
     toolChk.checked = allowSpeak;
     if (typeof window !== 'undefined') window.__lgToggleEngine?.syncInput?.(toolChk);
+  }
+  const av = (extra.autoVoice && typeof extra.autoVoice === 'object') ? extra.autoVoice : null;
+  if (av) {
+    const privPct = Number.isFinite(Number(av.privateAutoVoiceProb)) ? Math.round(Math.min(1, Math.max(0, Number(av.privateAutoVoiceProb))) * 100) : 0;
+    const grpPct = Number.isFinite(Number(av.groupAutoVoiceProb)) ? Math.round(Math.min(1, Math.max(0, Number(av.groupAutoVoiceProb))) * 100) : 0;
+    const maxChars = Number.isFinite(Number(av.autoVoiceMaxChars)) ? Math.min(300, Math.max(5, Math.round(Number(av.autoVoiceMaxChars)))) : 60;
+    setVal('v2TtsPrivAutoVoiceProb', privPct);
+    setVal('v2TtsGroupAutoVoiceProb', grpPct);
+    setVal('v2TtsAutoVoiceMaxChars', maxChars);
+    setVal('v2ScPrivVoiceProb', privPct);
+    setVal('v2ScGroupVoiceProb', grpPct);
+    setVal('v2ScAutoVoiceMaxChars', maxChars);
+    if (typeof syncSmartChimeSliderLabels === 'function') syncSmartChimeSliderLabels();
   }
   const defaultTimeout = String(cfg.engine || '').toLowerCase() === 'gptsovits' ? 15000 : 4800;
   const rawTimeout = Number(cfg.autoVoiceTimeoutMs);
@@ -2250,6 +2293,48 @@ document.getElementById('v2TtsEngine')?.addEventListener('change', function () {
   }
   syncTtsEnginePanels();
 });
+document.getElementById('v2TtsSpontaneousSpeak')?.addEventListener('change', function () {
+  if (this.checked) {
+    for (const id of ['v2TtsEnabled', 'v2TtsAllowSpeakTool']) {
+      const el = document.getElementById(id);
+      if (el && !el.checked) {
+        el.checked = true;
+        if (typeof window !== 'undefined') window.__lgToggleEngine?.syncInput?.(el);
+      }
+    }
+    syncTtsEnginePanels();
+  }
+});
+document.getElementById('v2TtsPrivAutoVoiceProb')?.addEventListener('input', function () {
+  const scEl = document.getElementById('v2ScPrivVoiceProb');
+  if (scEl) { scEl.value = this.value; if (typeof syncSmartChimeSliderLabels === 'function') syncSmartChimeSliderLabels(); }
+  syncTtsSliderLabels();
+});
+document.getElementById('v2TtsGroupAutoVoiceProb')?.addEventListener('input', function () {
+  const scEl = document.getElementById('v2ScGroupVoiceProb');
+  if (scEl) { scEl.value = this.value; if (typeof syncSmartChimeSliderLabels === 'function') syncSmartChimeSliderLabels(); }
+  syncTtsSliderLabels();
+});
+document.getElementById('v2TtsAutoVoiceMaxChars')?.addEventListener('change', function () {
+  const scEl = document.getElementById('v2ScAutoVoiceMaxChars');
+  if (scEl) scEl.value = this.value;
+});
+document.getElementById('v2TtsQuickAutoVoiceBtn')?.addEventListener('click', () => {
+  for (const id of ['v2TtsEnabled', 'v2TtsAllowSpeakTool', 'v2TtsSpontaneousSpeak']) {
+    const el = document.getElementById(id);
+    if (el && !el.checked) {
+      el.checked = true;
+      if (typeof window !== 'undefined') window.__lgToggleEngine?.syncInput?.(el);
+    }
+  }
+  const privEl = document.getElementById('v2TtsPrivAutoVoiceProb');
+  if (privEl && !(Number(privEl.value) > 0)) privEl.value = '35';
+  const grpEl = document.getElementById('v2TtsGroupAutoVoiceProb');
+  if (grpEl && !(Number(grpEl.value) > 0)) grpEl.value = '15';
+  syncTtsEnginePanels();
+  syncTtsSliderLabels();
+  document.getElementById('v2TtsSaveBtn')?.click();
+});
 document.getElementById('v2TtsRate')?.addEventListener('input', syncTtsSliderLabels);
 document.getElementById('v2TtsPitch')?.addEventListener('input', syncTtsSliderLabels);
 if (typeof upgradeLgGlassSliders === 'function') upgradeLgGlassSliders();
@@ -2355,7 +2440,7 @@ document.getElementById('v2TtsSaveBtn')?.addEventListener('click', async functio
   this.disabled = true;
   const msgEl = document.getElementById('v2TtsMsg');
   try {
-    const r = await api('/api/voice/tts/config', 'POST', { config: collectTtsConfigFromForm() });
+    const r = await api('/api/voice/tts/config', 'POST', { config: collectTtsConfigFromForm(), autoVoice: collectTtsAutoVoiceFromForm() });
     if (r?.ok && r.config) {
       for (const kid of ['v2TtsDoubaoKey', 'v2TtsGeminiKey', 'v2TtsGcKey', 'v2TtsBreezeApiKey', 'v2TtsFishKey', 'v2TtsDashscopeKey', 'v2TtsOpenaiKey']) {
         const kel = document.getElementById(kid);

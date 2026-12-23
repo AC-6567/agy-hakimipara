@@ -4,6 +4,8 @@
 import path from 'node:path';
 import { normalizeNcmConfig } from '../ncm-together.js';
 import { renderQrDataUrl } from '../bili-qr.js';
+import { safeFetchBuffer } from '../safe-fetch.js';
+import { mimeFromBuffer } from '../bridge/media-pipeline.js';
 
 export function createNcmTogetherRoutes(ctx) {
   function refreshMcpCatalog() {
@@ -28,19 +30,54 @@ export function createNcmTogetherRoutes(ctx) {
     // ── 控制台接口 ──────────────────────────────────────────────────────────
     if (req.method === 'GET' && url.pathname === '/api/ncm/cover') {
       const rawUrl = String(url.searchParams.get('url') || '').trim();
+      let parsed;
       try {
-        const parsed = new URL(rawUrl);
-        if (!/^https?:$/.test(parsed.protocol) || !/\.music\.126\.net$/i.test(parsed.hostname)) {
-          res.writeHead(403); res.end('forbidden'); return true;
-        }
-        const imgRes = await fetch(parsed.toString(), { headers: { 'User-Agent': 'Mozilla/5.0', 'Referer': 'https://music.163.com/' } });
-        if (!imgRes.ok) { res.writeHead(404); res.end(); return true; }
-        const ct = imgRes.headers.get('content-type') || 'image/jpeg';
-        const buf = Buffer.from(await imgRes.arrayBuffer());
-        res.writeHead(200, { 'Content-Type': ct, 'Cache-Control': 'public, max-age=86400' });
-        res.end(buf);
+        parsed = new URL(rawUrl);
       } catch {
-        res.writeHead(400); res.end();
+        res.writeHead(400, { 'X-Content-Type-Options': 'nosniff' });
+        res.end();
+        return true;
+      }
+      if (!/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password || !/\.music\.126\.net$/i.test(parsed.hostname)) {
+        res.writeHead(403, { 'X-Content-Type-Options': 'nosniff' });
+        res.end('forbidden');
+        return true;
+      }
+      try {
+        const fetchCover = typeof ctx.safeFetchBuffer === 'function' ? ctx.safeFetchBuffer : safeFetchBuffer;
+        const fetched = await fetchCover(parsed.toString(), 4 * 1024 * 1024, {
+          requireImage: true,
+          allowPorts: [80, 443],
+          allowHostname: (host) => /\.music\.126\.net$/i.test(String(host || '')),
+        });
+        const buf = fetched?.buffer;
+        if (!Buffer.isBuffer(buf) || buf.length === 0) {
+          res.writeHead(404, { 'X-Content-Type-Options': 'nosniff' });
+          res.end();
+          return true;
+        }
+        const ct = mimeFromBuffer(buf) || 'image/jpeg';
+        res.writeHead(200, {
+          'Content-Type': ct,
+          'Cache-Control': 'public, max-age=86400',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(buf);
+      } catch (err) {
+        const msg = String(err?.message ?? err ?? '');
+        if (/域名不在允许列表|内网|保留地址|端口 .* 不在允许列表|凭据/.test(msg)) {
+          res.writeHead(403, { 'X-Content-Type-Options': 'nosniff' });
+          res.end('forbidden');
+        } else if (/HTTP\s+4\d\d|HTTP\s+5\d\d/.test(msg)) {
+          res.writeHead(404, { 'X-Content-Type-Options': 'nosniff' });
+          res.end();
+        } else if (/超过限制|过大|maxBytes/i.test(msg)) {
+          res.writeHead(413, { 'X-Content-Type-Options': 'nosniff' });
+          res.end();
+        } else {
+          res.writeHead(400, { 'X-Content-Type-Options': 'nosniff' });
+          res.end();
+        }
       }
       return true;
     }
@@ -155,8 +192,15 @@ export function createNcmTogetherRoutes(ctx) {
       }
       const body = req.method === 'POST' ? await readBody() : {};
       const key = String(body?.key || url.searchParams.get('key') || '').trim();
-      if (req.headers['x-agent-token'] && key && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) {
-        sendJson({ ok: false, error: 'agent token 无效' }, 403);
+      const rawAgentTok = req.headers['x-agent-token'];
+      if (rawAgentTok !== undefined) {
+        const tok = String(rawAgentTok).trim();
+        if (!tok || !key || typeof ctx.agentTokenOk !== 'function' || !ctx.agentTokenOk(key, tok)) {
+          sendJson({ ok: false, error: 'agent token 无效或缺少绑定会话 key' }, 403);
+          return true;
+        }
+      } else if (req.headers['x-agent-call'] !== undefined && key && !ctx.isCliProcessIdentityBound?.()) {
+        sendJson({ ok: false, error: '携带会话 key 的智能体调用必须提供有效 agent token' }, 403);
         return true;
       }
 

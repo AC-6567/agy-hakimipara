@@ -2,6 +2,56 @@
 import { z } from 'zod';
 
 export function registerExtendedMediaTools({ server, cfg, agentApi, agentApiLongPoll, errorText, serializeModelData }) {
+  if (cfg.socialV2?.tools?.sendExtractedVideo !== false) {
+    server.tool(
+      'qq_extract_and_send_video',
+      '解析微博（含 t.cn 短链、weibo.com/tv/show/1034:...、video.weibo.com、weibo.com/<uid>/<bid>、m.weibo.cn/detail/<id> 及自动访客凭证）、小红书（xiaohongshu.com / xhslink.com）、抖音分享链（v.douyin.com / iesdouyin.com）、B站（bilibili.com / b23.tv）、X/Twitter 或公网网页中的视频流，内置全链路 SSRF 防护与视频容器魔数校验，无需预装 yt-dlp 即可提取受控本地 MP4。默认 sendToChat=true 直接把提取出的 MP4 视频发到当前 QQ 群/私聊或微信会话（解决群友打不开微博等外链视频的问题，支持 caption 与 throughSeq 一步收尾）；若对方只是让你“看看这个微博视频讲了啥”而无需把视频发到群里，可传 sendToChat=false 仅落盘返回 filePath 供 read_file 原生观看。',
+      {
+        key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
+        token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+        url: z.string().describe('待提取视频的外链 URL（支持微博/t.cn、小红书/xhslink、抖音/v.douyin、B站/b23.tv、X/Twitter 或直链视频页）'),
+        sendToChat: z.boolean().optional().describe('可选，默认 true（提取后直接把 MP4 发到当前会话）；若仅需落盘供 read_file 观看而不发到群里，传 false'),
+        caption: z.string().optional().describe('可选，发送视频时顺带附上的简短配文（不超过 300 字）'),
+        replyToMessageId: z.union([z.string(), z.number()]).optional().describe('可选，引用/回复某条消息的 messageId 或 seq'),
+        atUserId: z.union([z.string(), z.number()]).optional().describe('可选，顺便 @ 某位群友的 QQ 号'),
+        throughSeq: z.number().optional().describe('可选，若发送视频即完成本轮回复，传入快照 readThroughSeq 一步标已读收尾'),
+      },
+      async ({ key, token, url, sendToChat, caption, replyToMessageId, atUserId, throughSeq }) => {
+        try {
+          const body = { key, url, sendToChat: sendToChat !== false };
+          if (caption) body.caption = caption;
+          if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
+            body.replyToMessageId = String(replyToMessageId).trim();
+          }
+          if (atUserId !== undefined && atUserId !== null && String(atUserId).trim() !== '') {
+            body.atUserId = String(atUserId).trim();
+          }
+          if (throughSeq !== undefined && throughSeq !== null) {
+            body.throughSeq = throughSeq;
+          }
+          const data = await agentApiLongPoll('/api/socialV2/extract-and-send-video', {
+            method: 'POST',
+            body: JSON.stringify(body),
+            headers: { 'x-agent-token': token },
+            timeoutMs: 120000,
+          });
+          if (data?.ok && data.sent === false && data.filePath) {
+            const kb = Math.max(1, Math.round((Number(data.sizeBytes) || 0) / 1024));
+            return {
+              content: [{
+                type: 'text',
+                text: `${serializeModelData(data)}\n[外链视频已提取落盘 (${data.platform || 'video'}, ${kb}KB)] 请立即调用 read_file(Path=${JSON.stringify(data.filePath)}) 原生观看画面与声音。`,
+              }],
+            };
+          }
+          return { content: [{ type: 'text', text: serializeModelData(data) }] };
+        } catch (error) {
+          return { content: [{ type: 'text', text: `外链视频提取或发送失败：${error?.message ?? error}` }], isError: true };
+        }
+      },
+    );
+  }
+
   if (cfg.socialV2?.tools?.sendWebImage !== false) {
   server.tool(
     'qq_send_web_image',

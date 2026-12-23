@@ -856,9 +856,14 @@ function renderOverviewCapabilitiesCard(cfg, slangCfg) {
 
   const ttsOn = c.voice?.tts?.enabled === true;
   const ttsEngine = String(c.voice?.tts?.engine || 'edge');
+  const ttsAuto = Boolean(
+    c.voice?.tts?.spontaneousSpeak === true
+    || (Number(c.smartChime?.privateAutoVoiceProb) || 0) > 0
+    || (Number(c.smartChime?.groupAutoVoiceProb) || 0) > 0,
+  );
   setOvCapSwitch('ovCapToggleTts', ttsOn);
   const ttsSub = document.getElementById('ovCapSubTts');
-  if (ttsSub) ttsSub.textContent = ttsOn ? `已开启 · ${ttsEngine}` : '已关闭';
+  if (ttsSub) ttsSub.textContent = ttsOn ? `已开启 · ${ttsEngine}${ttsAuto ? ' · 自主开口' : ''}` : '已关闭';
 
   const paOn = c.proactive?.enabled === true;
   const paMin = Math.max(1, Math.round((Number(c.proactive?.checkIntervalMinMs) || 1800000) / 60000));
@@ -892,7 +897,7 @@ function renderOverviewCapabilitiesCard(cfg, slangCfg) {
   const specs = [
     { id: 'ovCapToggleSticker', label: '表情包', syncEl: 'v2StickerEnabled', makeBody: (on) => ({ sticker: { enabled: on }, activePreset: '' }) },
     { id: 'ovCapToggleKaomoji', label: '颜文字', syncEl: 'kaomojiEnabled', makeBody: (on) => ({ kaomoji: { enabled: on }, activePreset: '' }) },
-    { id: 'ovCapToggleTts', label: '语音合成', syncEl: 'v2TtsEnabled', makeBody: (on) => ({ voice: { tts: { enabled: on } }, activePreset: '' }) },
+    { id: 'ovCapToggleTts', label: '语音合成', syncEl: 'v2TtsEnabled', makeBody: (on) => (on ? { voice: { enabled: true, tts: { enabled: true } }, tools: { sendVoice: true }, activePreset: '' } : { voice: { tts: { enabled: false } }, activePreset: '' }) },
     { id: 'ovCapToggleProactive', label: '群聊冒泡', syncEl: 'v2ProactiveEnabled', makeBody: (on) => ({ proactive: { enabled: on }, activePreset: '' }) },
     { id: 'ovCapToggleProactiveOwner', label: '私聊主动搭话', syncEl: 'v2ProactiveOwnerPrivate', makeBody: (on) => ({ proactive: { ownerPrivateEnabled: on }, activePreset: '' }) },
     { id: 'ovCapToggleFactCheck', label: '基米求真', syncEl: 'v2FcEnabled', makeBody: (on) => ({ factCheck: { enabled: on }, activePreset: '' }) },
@@ -912,6 +917,12 @@ function renderOverviewCapabilitiesCard(cfg, slangCfg) {
         if (r.config) __ovLastSocialV2Config = r.config;
         const formEl = document.getElementById(s.syncEl);
         if (formEl) formEl.checked = on;
+        if (s.id === 'ovCapToggleTts' && on) {
+          for (const sel of ['#v2TtsAllowSpeakTool', '#v2Tools [data-v2-tool="sendVoice"]']) {
+            const auxEl = document.querySelector(sel);
+            if (auxEl) { auxEl.checked = true; window.__lgToggleEngine?.syncInput?.(auxEl); }
+          }
+        }
         renderOverviewPresetTile(__ovLastSocialV2Config, Boolean(lastKnownStatus?.socialV2Paused), {
           slang: __ovLastSocialV2Slang,
           wakeHourly: __ovLastWakeHourly,
@@ -1075,6 +1086,7 @@ const OV_LIVE_TOOL_LABELS = Object.freeze({
   qq_send_self_image: '发自拍',
   qq_send_generated_image: '生成图片',
   qq_send_web_image: '搜图发送',
+  qq_extract_and_send_video: '提取视频',
   qq_codex_generate_image: '绘图',
   qq_set_wake_config: '调整潜水',
   qq_social_state: '查看群态',
@@ -1107,6 +1119,7 @@ const OV_LIVE_REPLY_TOOLS = new Set([
   'qq_send_self_image',
   'qq_send_generated_image',
   'qq_send_web_image',
+  'qq_extract_and_send_video',
 ]);
 
 function normalizeOvLiveToolName(toolName) {

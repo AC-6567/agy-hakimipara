@@ -338,6 +338,7 @@ const EXT_STICKER_INTENT_RE = /表情|贴纸|斗图|梗图|偷图/i;
 const EXT_STICKER_NOTE_RE = /备注|标签|用法|用途|打标/i;
 const EXT_STICKER_COLLECT_RE = /偷图|(?:收藏|收下|存下|存进|收录|保存).{0,14}(?:图|表情|贴纸|这张|那张)|(?:图|表情|贴纸).{0,14}(?:收藏|收下|存下|存进|收录|保存)|(?:把|将).{0,16}(?:这张|这图|这只|那张).{0,14}(?:收藏|收下|存下|存进|收录|保存)/i;
 const EXT_BILI_INTENT_RE = /bilibili\.com|b23\.tv|bili2233\.cn|\bBV[0-9A-Za-z]{10}\b|\bav\d{4,}\b|B站|哔哩哔哩|UP主|弹幕/i;
+const EXT_VIDEO_EXTRACT_INTENT_RE = /https?:\/\/(?:[\w-]+\.)?(?:weibo\.com|weibo\.cn|t\.cn|sinaurl\.cn|xiaohongshu\.com|xhslink\.com|douyin\.com|iesdouyin\.com|x\.com|twitter\.com)\/|(?:提取|解析|扒|搬).{0,10}视频|打不开.{0,14}(?:视频|微博)/i;
 const EXT_COMPOSE_INTENT_RE = /(?:编曲|作曲|写(?:一)?首(?:曲|歌|BGM|旋律|钢琴|音乐)|编(?:一)?首|弹(?:一)?首|配乐|伴奏|八音盒|\bmidi\b|hakimi_score)/i;
 
 export function sniffExternalToolIntents(promptText = '', { hasBridgeSessionAuth = false } = {}) {
@@ -370,6 +371,9 @@ export function sniffExternalToolIntents(promptText = '', { hasBridgeSessionAuth
   if (hasBridgeSessionAuth && sniffOptionalChatToolIntents(activeText).needsReminder) {
     matchedTools.add('qq_reminder_add');
     matchedTools.add('get_current_time');
+  }
+  if (hasBridgeSessionAuth && EXT_VIDEO_EXTRACT_INTENT_RE.test(activeText)) {
+    matchedTools.add('qq_extract_and_send_video');
   }
   if (hasBridgeSessionAuth && EXT_BILI_INTENT_RE.test(activeText)) {
     matchedTools.add('bili_read_video');
@@ -493,6 +497,18 @@ export function buildDefaultExternalChatToolset({
             caption: { type: 'string', description: '可选：随图附带的简短配文' },
           },
           required: ['imageUrl'],
+        },
+      },
+      {
+        name: 'qq_extract_and_send_video',
+        description: '解析微博（含 t.cn 短链）、小红书、抖音、B站、X 等外链视频并提取 MP4 直接发到当前聊天会话。',
+        parameters: {
+          type: 'object',
+          properties: {
+            url: { type: 'string', description: '微博/小红书/抖音/B站/X 等视频链接' },
+            caption: { type: 'string', description: '可选：随视频附带的简短配文' },
+          },
+          required: ['url'],
         },
       },
       ...(canReplyToIncomingBiliDm ? [{
@@ -718,6 +734,21 @@ export function buildDefaultExternalChatToolset({
       if (Number.isInteger(args.imageIndex) && args.imageIndex >= 0 && args.imageIndex <= 20) fields.imageIndex = args.imageIndex;
       if (cleanText(args.remark)) fields.remark = cleanText(args.remark);
       return callBridgeApi('/api/socialV2/collect-sticker', { method: 'POST', timeoutMs: 90_000, body: { key: cleanSessionKey, messageId, ...fields } });
+    }
+
+    if (toolName === 'qq_extract_and_send_video') {
+      const targetUrl = String(args?.url || args?.videoUrl || '').trim();
+      if (!targetUrl) return { ok: false, error: '缺少视频链接 url' };
+      return callBridgeApi('/api/socialV2/extract-and-send-video', {
+        method: 'POST',
+        body: {
+          key: cleanSessionKey,
+          url: targetUrl,
+          sendToChat: true,
+          ...(args?.caption ? { caption: String(args.caption).slice(0, 300) } : {}),
+        },
+        timeoutMs: 120_000,
+      });
     }
 
     if (toolName === 'qq_send_web_image') {

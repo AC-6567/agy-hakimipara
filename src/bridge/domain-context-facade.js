@@ -35,7 +35,7 @@ const DOMAIN_KEY_GROUPS = Object.freeze({
     'getStickerEntries', 'setStickerEntries', 'saveStickerStoreSafe', 'syncStickerLibrary',
     'sendStickerV2', 'collectStickerV2', 'sendVoiceForV2', 'speakVoiceV2', 'voiceCfg',
     'voiceLibrary', 'synthesizeSpeech', 'normalizeTtsConfig', 'maskTtsConfig',
-    'refImageStore', 'sendGeneratedImageV2', 'sendSelfImageV2', 'sendWebImageV2',
+    'refImageStore', 'sendGeneratedImageV2', 'sendSelfImageV2', 'sendWebImageV2', 'sendExtractedVideoV2',
     'musicClient', 'ncmTogether', 'shareMusicCardV2',
   ]),
   transports: Object.freeze([

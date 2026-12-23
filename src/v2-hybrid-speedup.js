@@ -817,6 +817,7 @@ const ROUTE_PATH_TO_MCP_TOOL = Object.freeze({
   '/api/socialV2/send-voice': 'qq_send_voice',
   '/api/socialV2/send-generated-image': 'qq_send_generated_image',
   '/api/socialV2/codex-generate-image': 'qq_codex_generate_image',
+  '/api/socialV2/extract-and-send-video': 'qq_extract_and_send_video',
   '/api/socialV2/send-self-image': 'qq_send_self_image',
   '/api/images/generate': 'codex_generate_image',
   '/api/socialV2/share-music': 'qq_share_music',
@@ -850,6 +851,7 @@ const ACTION_TOOL_TO_CATEGORY = new Map([
   ['qq_send_generated_image', 'imageSend'],
   ['qq_codex_generate_image', 'imageGen'],
   ['qq_send_self_image', 'imageGen'],
+  ['qq_extract_and_send_video', 'videoExtract'],
   ['codex_generate_image', 'imageGen'],
   ['qq_share_music', 'music'],
   ['qq_compose_music', 'music'],
@@ -899,6 +901,7 @@ export function resolveTurnReadOnlyPolicy({
   fastPathEnabled = true,
   preSleepWaitEnabled = false,
   scopedReadOnlyMcp = 'auto',
+  allowSpontaneousVoice = false,
   intentSniff = null,
 } = {}) {
   if (!fastPathEnabled || preSleepWaitEnabled || scopedReadOnlyMcp === false || isOwnerSession) {
@@ -913,10 +916,11 @@ export function resolveTurnReadOnlyPolicy({
   const allowedCategories = [];
   if (sniff.needsImageGen) allowedCategories.push('imageGen');
   if (sniff.needsImageGen || sniff.needsImageDelivery) allowedCategories.push('imageSend');
-  if (sniff.needsVoice) allowedCategories.push('voice');
+  if (sniff.needsVoice || allowSpontaneousVoice) allowedCategories.push('voice');
   if (sniff.needsMusic) allowedCategories.push('music');
   if (sniff.needsReminder) allowedCategories.push('reminder');
   if (sniff.needsBili) allowedCategories.push('bili');
+  if (sniff.needsVideoExtract) allowedCategories.push('videoExtract');
   if (sniff.needsPoke) allowedCategories.push('poke');
   if (sniff.needsStickerOp) allowedCategories.push('stickerOp');
   if (sniff.needsReactionOrRecall) allowedCategories.push('reactionOrRecall');
@@ -1413,12 +1417,14 @@ const IMAGE_GEN_INTENT_RE = /(?<![动插漫])画(?:一?[张幅个套篇部组下
 const IMAGE_DELIVERY_INTENT_RE = /(?:请|帮我|麻烦|快|赶紧)?(?:发|补发|重发|发一下|发出来)(?:刚才|刚刚|上面|之前|那张)?(?:生成|画好?|做好?)?的?(?:图|图片|成图|画)|(?:把|将)(?:刚才|刚刚|上面|之前)(?:生成|画好?|做好?|那张)?的?(?:图|图片|成图|画|四格|漫画|插画)发(?:出来|一下|来看看|群里|过来)?|(?:刚才|刚刚)(?:生成|画好?|画)的(?:图|图片|画|漫画)呢/i;
 export const COMPOSE_MUSIC_INTENT_RE = /(?:编曲|作曲|写(?:一)?首(?:曲|歌|BGM|旋律|钢琴|音乐)|编(?:一)?首|弹(?:一)?首|作(?:一)?首(?:曲|歌)|配乐|伴奏|八音盒|和弦|\bmidi\b|\blofi\b|hakimi_score|fluidsynth)/i;
 const TRPG_INTENT_RE = /(?:^|\s)[.。](?:r[a-z0-9]*|sc|st|en|ti|li|pc|sn|ds|ss|ww|dx|rsr|draw|log|init|find|team|buff|cast|longrest|shortrest|set(?:coc|copy)?|长休|短休|法术位|施法)\b|骰子|骰娘|跑团|检定|暗骰|先攻|人物卡|角色卡|车卡|牌堆|抽牌|法术位|\b(?:COC|DND|KP|DM|SAN|d20|d100)\b|投个骰/i;
-const VOICE_INTENT_RE = /(?:发|来|录|给|说|讲|回|整|搞)一?[个条句段声]?语音|用语音(?:说|讲|回|聊|念|读)?|语音(?:条|回复?|说|讲|聊|念|读)|说一?句话|讲一?句|念(?:一?[下句段]|出来|给我听)|读(?:出来|给我听)|朗读|听(?:一?听)?你(?:的)?(?:声音|说话)|开口说/i;
+const VOICE_INTENT_RE = /(?<!(?:别|不要|不用|不许|禁止)用?)(?:(?:发|来|录|给|说|讲|回|整|搞)(?:给我)?一?[个条句段声]?语音|用语音(?:说|讲|回|聊|念|读|发)?|语音(?:条|回复?|回我|说|讲|聊|念|读)|说一?句话|讲一?句|念(?:一?[下句段]|出来|给我听)|读(?:出来|给我听)|朗读|听(?:一?听)?你(?:的)?(?:声音|说话)|开口说)/i;
 const POKE_INTENT_RE = /(?:拍|戳)(?:一?(?:拍|戳|下)|拍|戳|我|你|他|她|它|群主|管理员|一下|回去?)|被(?:拍|戳)|回(?:拍|戳)|摸摸?头|摸摸|揉揉?头|揉揉|蹭蹭|\[拍一拍\]|\bpoke\b/i;
 const STICKER_OP_INTENT_RE = /偷图|收(?:下|藏)?这(?:张|个)?表情|存表情|表情备注/i;
 const REACTION_RECALL_INTENT_RE = /撤回|删掉刚才|贴个?表情|点个?赞/i;
 const FORWARD_INTENT_RE = /合并转发|打包转发|长文整理/i;
 const QZONE_INTENT_RE = /QQ空间|发(?:个|条|篇)?(?:空间|说说|动态)|看(?:看|一下)?(?:空间|说说)|空间说说|点赞说说|评论说说|删(?:除|掉)?说说|\bqzone\b/i;
+const SOCIAL_EXTERNAL_VIDEO_URL_RE = /https?:\/\/(?:[\w-]+\.)?(?:weibo\.com|weibo\.cn|t\.cn|sinaurl\.cn|xiaohongshu\.com|xhslink\.com|douyin\.com|iesdouyin\.com|x\.com|twitter\.com|fxtwitter\.com|vxtwitter\.com)\/[^\s"'<>]+/i;
+const VIDEO_EXTRACT_VERB_RE = /(?:提取|解析|扒|搬|转出|转发|下载)(?:一下|下|这个|这条|上面|那条)?视频|(?:把|将)[^\n]{0,28}?(?:视频|链接|微博|小红书|抖音)[^\n]{0,16}?(?:提取|扒|搬|发到?群里?|发出来|转出来)|打不开[^\n]{0,18}?(?:视频|微博|链接)|(?:视频|微博)[^\n]{0,14}?打不开/i;
 
 function hasDynamicRoleDrawIntent(corpus, selfNames = []) {
   if (!corpus || !Array.isArray(selfNames) || selfNames.length === 0) return false;
@@ -1479,6 +1485,7 @@ export function sniffWakePromptIntents({
   const imageIntentCorpus = currentToolParts.length > 0 ? currentToolParts.join('\n') : corpus;
 
   const needsBili = /^bili/i.test(reason) || BILI_INTENT_RE.test(corpus);
+  const needsVideoExtract = SOCIAL_EXTERNAL_VIDEO_URL_RE.test(corpus) || VIDEO_EXTRACT_VERB_RE.test(corpus);
   const needsImageGen = isBootstrap || IMAGE_GEN_INTENT_RE.test(imageIntentCorpus) || hasDynamicRoleDrawIntent(imageIntentCorpus, selfNames);
   const needsImageDelivery = isBootstrap || IMAGE_DELIVERY_INTENT_RE.test(imageIntentCorpus);
   const needsCompose = COMPOSE_MUSIC_INTENT_RE.test(corpus);
@@ -1494,7 +1501,7 @@ export function sniffWakePromptIntents({
   const needsReactionOrRecall = REACTION_RECALL_INTENT_RE.test(corpus);
   const needsForward = FORWARD_INTENT_RE.test(corpus);
   const needsQzone = /^qzone/i.test(reason) || QZONE_INTENT_RE.test(corpus);
-  const suspectedMeme = (!isBootstrap && !needsImageGen && !needsImageDelivery && !needsCompose && !needsTrpg && !needsReminder && !needsQzone)
+  const suspectedMeme = (!isBootstrap && !needsImageGen && !needsImageDelivery && !needsVideoExtract && !needsCompose && !needsTrpg && !needsReminder && !needsQzone)
     ? detectSuspectedMeme({ unreadMessages, recentMessages, wakeReason: reason, isPrivate, isOwner, directedWake, selfNames })
     : { suspected: false, category: '', candidate: '', abbrevHint: '', entityHint: '', plan: null };
   const needsMemeCheck = Boolean(suspectedMeme.suspected);
@@ -1503,6 +1510,7 @@ export function sniffWakePromptIntents({
     return {
       lazyActive: false,
       needsBili: true,
+      needsVideoExtract: true,
       needsImageGen: true,
       needsImageDelivery: true,
       imageGenUserIds,
@@ -1540,6 +1548,7 @@ export function sniffWakePromptIntents({
   return {
     lazyActive: true,
     needsBili,
+    needsVideoExtract,
     needsImageGen,
     needsImageDelivery,
     imageGenUserIds,
@@ -1559,7 +1568,7 @@ export function sniffWakePromptIntents({
     needsMemeCheck,
     suspectedMeme,
     hasSpecialWriteIntent: Boolean(
-      needsImageGen || needsImageDelivery || needsMusic || needsReminder || needsTrpg || needsVoice
+      needsImageGen || needsImageDelivery || needsVideoExtract || needsMusic || needsReminder || needsTrpg || needsVoice
       || needsPoke || needsStickerOp || needsReactionOrRecall || needsForward || needsQzone,
     ),
     compactLazyHint,

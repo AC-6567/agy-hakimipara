@@ -14,5 +14,15 @@ export function sanitizeTickDeliveries(input) {
       || (item.target !== undefined && item.target !== 'owner_private')
       || typeof item.text !== 'string' || item.imagePath) return [];
   const text = item.text.slice(0, 500).replace(/[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/gu, ' ').trim();
-  return text ? [{ target: 'owner_private', text }] : [];
+  if (!text) return [];
+  const recordToHistory = item.recordToHistory === true;
+  const historySummary = recordToHistory && typeof item.historySummary === 'string'
+    ? item.historySummary.slice(0, 200).replace(/[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/gu, ' ').trim()
+    : '';
+  return [{
+    target: 'owner_private',
+    text,
+    ...(recordToHistory ? { recordToHistory: true } : {}),
+    ...(historySummary ? { historySummary } : {}),
+  }];
 }

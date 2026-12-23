@@ -228,3 +228,14 @@ test('Issue #85: mcp-console-app guards hot-load and bridge lifecycle checks wit
   const guardHits = src.match(/if \(isCodeDirMutating\(CODE_ROOT\)\) return port;/g) || [];
   assert.ok(guardHits.length >= 6, `expected >= 6 ensureBridgeRunning mutation guards, got ${guardHits.length}`);
 });
+
+test('Issue #85+: install-manifest parity across install-local.mjs and self-updater.js', async () => {
+  const { ITEMS_TO_SYNC: manifestItems, PRE_MANIFEST_SYNC_ITEMS, REQUIRED_RUNTIME_FILES } = await import('../src/install-manifest.js');
+  const { MANIFEST_ITEMS_TO_SYNC, REQUIRED_VERIFY_FILES } = await import('../src/self-updater.js');
+  assert.deepEqual(MANIFEST_ITEMS_TO_SYNC, manifestItems);
+  assert.deepEqual(REQUIRED_VERIFY_FILES, REQUIRED_RUNTIME_FILES);
+  assert.equal(PRE_MANIFEST_SYNC_ITEMS.includes('package.json'), false);
+  assert.equal(PRE_MANIFEST_SYNC_ITEMS.includes('plugin.json'), false);
+  assert.equal(manifestItems.at(-2), 'package.json');
+  assert.equal(manifestItems.at(-1), 'plugin.json');
+});

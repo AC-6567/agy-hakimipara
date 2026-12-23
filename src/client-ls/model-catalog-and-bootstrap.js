@@ -279,7 +279,7 @@ export function resolveCompatibleClientLsModel(requestedModel, availableIds = []
 
   const hasGenericProAndFlash = pool.some((id) => /3\.1-pro/i.test(id)) && pool.some((id) => /3-flash/i.test(id));
   if (hasGenericProAndFlash) {
-    const wantHighTier = /(?:opus|sonnet|pro|neon|carbon|hydrogen|orchestrator)/i.test(lowReq) && !/flash/i.test(lowReq);
+    const wantHighTier = /(?:opus|sonnet|pro|neon|carbon|argon|hydrogen|helium|orchestrator)/i.test(lowReq) && !/flash/i.test(lowReq);
     return wantHighTier ? 'pro' : 'flash';
   }
 
@@ -295,9 +295,11 @@ export function resolveCompatibleClientLsModel(requestedModel, availableIds = []
       || pickWithEffort(/carbon/i)
       || pool[0];
   }
-  if (/hydrogen/i.test(lowReq)) return pickWithEffort(/hydrogen/i) || pickWithEffort(/gemini/i) || pool[0];
+  if (/helium/i.test(lowReq)) return pickWithEffort(/helium/i) || pickWithEffort(/hydrogen/i) || pickWithEffort(/gemini/i) || pool[0];
+  if (/hydrogen/i.test(lowReq)) return pickWithEffort(/hydrogen/i) || pickWithEffort(/helium/i) || pickWithEffort(/gemini/i) || pool[0];
   if (/neon/i.test(lowReq)) return pickWithEffort(/neon/i) || pickWithEffort(/hydrogen/i) || pickWithEffort(/gemini/i) || pool[0];
-  if (/carbon/i.test(lowReq)) return pickWithEffort(/carbon/i) || pickWithEffort(/hydrogen/i) || pickWithEffort(/gemini/i) || pool[0];
+  if (/argon/i.test(lowReq)) return pickWithEffort(/argon/i) || pickWithEffort(/carbon/i) || pickWithEffort(/gemini/i) || pool[0];
+  if (/carbon/i.test(lowReq)) return pickWithEffort(/carbon/i) || pickWithEffort(/argon/i) || pickWithEffort(/hydrogen/i) || pickWithEffort(/gemini/i) || pool[0];
   if (/opus/i.test(lowReq)) return pickWithEffort(/opus/i) || pickWithEffort(/sonnet/i) || pool[0];
   if (/sonnet/i.test(lowReq)) return pickWithEffort(/sonnet/i) || pickWithEffort(/opus/i) || pool[0];
 

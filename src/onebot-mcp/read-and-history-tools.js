@@ -87,7 +87,7 @@ export function registerOneBotReadAndHistoryTools({
         const a = getAccess();
         const data = await onebot('get_group_list');
         const list = (Array.isArray(data) ? data : (data?.data ?? []))
-            .filter((g) => isAllowed(a.allowGroups, a.denyGroups, g.group_id, a.allowAllWhenEmpty, a.accessMode))
+            .filter((g) => isAllowed(a.allowGroups, a.denyGroups, g.group_id, a.allowAllWhenEmpty, a.groupAccessMode || a.accessMode))
             .map((g) => ({ group_id: g.group_id, group_name: g.group_name }));
         return { content: [{ type: 'text', text: serializeModelData(list) }] };
       } catch (error) {
@@ -139,7 +139,7 @@ export function registerOneBotReadAndHistoryTools({
         return { content: [{ type: 'text', text: `无法确认当前模式，拒绝读取：${error?.message ?? error}` }], isError: true };
       }
       const a = getAccess();
-      if (!isAllowed(a.allowGroups, a.denyGroups, g, a.allowAllWhenEmpty, a.accessMode)) {
+      if (!isAllowed(a.allowGroups, a.denyGroups, g, a.allowAllWhenEmpty, a.groupAccessMode || a.accessMode)) {
         return { content: [{ type: 'text', text: `拒绝：群 ${g} 不在只读白名单中` }], isError: true };
       }
       try {

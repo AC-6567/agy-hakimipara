@@ -28,7 +28,7 @@ import { buildRefImagePromptHint } from '../ref-image-lib.js';
 import { createLorebookManager } from '../lorebook.js';
 import { buildTailPersonaAnchor, evaluateTurnMicroTactic } from '../turn-micro-tactics.js';
 import { boundedTimerDelay, convKey, sanitizeMediaSummary } from './bootstrap-fs-and-lock.js';
-import { WAKE_PRIORITY, wakePriorityV2, isDirectedWakeReason, isTimerWakeReason, buildWakeCrossSessionMemoryBlock, buildOwnerProactiveOrAlarmPromptV2, trimOverBudgetWakePromptV2, createWakeSchedulerRuntime } from './wake-scheduler-runtime.js';
+import { WAKE_PRIORITY, wakePriorityV2, isDirectedWakeReason, isTimerWakeReason, buildWakeCrossSessionMemoryBlock, buildOwnerProactiveOrAlarmPromptV2, trimOverBudgetWakePromptV2, createWakeSchedulerRuntime, createWakeTriggerAndDigestHelpers } from './wake-scheduler-runtime.js';
 
 export function createWakePromptAndScheduler(deps) {
   const {
@@ -277,113 +277,6 @@ export function createWakePromptAndScheduler(deps) {
     return appendSocialV2PokeImpl(key, opts);
   }
 
-  function evaluateWakeTriggerV2(key, st, event, kind, textContent, plainContent, quoteTargetIsSelf) {
-    if (kind === 'private') return 'private';
-    if (isGroupMutedNow(key)) return null;
-    const liveSelfUid = typeof getSelfUserId === 'function' ? getSelfUserId() : (typeof selfUserId !== 'undefined' ? selfUserId : '');
-    const effectiveSelfId = String(event?.self_id ?? liveSelfUid ?? '');
-    if (hasAtAllWithoutExplicitSelf(event?.message, effectiveSelfId)) {
-      return null;
-    }
-    const explicitAtSelf = Array.isArray(event?.message)
-      && event.message.some((seg) => seg?.type === 'at' && String(seg.data?.qq) === effectiveSelfId);
-    if (st.postMuteWaitExplicitAt) {
-      if (explicitAtSelf) {
-        st.postMuteWaitExplicitAt = false;
-        saveSocialV2State({ key });
-        log(`[mute-guard] ✨ ${key} 收到显式 @ 提及，解除解禁静默退避态`);
-        return 'atMention';
-      }
-      return null;
-    }
-    const sessionOv = resolveSessionWakeOverrideV2(key);
-    if (sessionOv?.preset === 'at_only') {
-      return (explicitAtSelf || quoteTargetIsSelf) ? 'atMention' : null;
-    }
-    const tr = st.wakeConfig?.triggers ?? {};
-    if (tr.atMention) {
-      if (explicitAtSelf || quoteTargetIsSelf) return 'atMention';
-    }
-    const scCfg = cfg.socialV2?.smartChime;
-    const hasSmartChime = Boolean(scCfg && typeof scCfg === 'object' && !Array.isArray(scCfg));
-    const nowMs = Date.now();
-    if (hasSmartChime && isInNightQuietHours(nowMs, scCfg)) {
-      return null;
-    }
-    const lowerPlain = String(plainContent ?? '').toLowerCase();
-    const activeNicks = getSelfNickCandidates(key);
-    const matchNameMention = () => Boolean(
-      tr.nameMention && activeNicks.length > 0
-      && activeNicks.some((nick) => lowerPlain.includes('@' + nick) || lowerPlain.includes(nick)),
-    );
-    const matchKeyword = () => {
-      if (!Array.isArray(tr.keywords) || !tr.keywords.length) return '';
-      for (const kw of tr.keywords) {
-        const kwStr = String(kw ?? '').toLowerCase();
-        if (!kwStr) continue;
-        if (/^[a-z0-9]+$/.test(kwStr) && kwStr.length <= 4) {
-          if (new RegExp(`\\b${kwStr}\\b`, 'i').test(lowerPlain)) return `keyword:${kw}`;
-        } else if (lowerPlain.includes(kwStr)) {
-          return `keyword:${kw}`;
-        }
-      }
-      return '';
-    };
-    if (tr.anyMessage) {
-      if (matchNameMention()) return 'nameMention';
-      const kwReason = matchKeyword();
-      if (kwReason) return kwReason;
-      return 'anyMessage';
-    }
-    const speakerUid = String(event?.user_id ?? event?.sender?.user_id ?? '');
-    const parsedGrp = parsePlatformKey(key);
-    const isOwnerSpeaker = typeof isOwnerUser === 'function'
-      ? Boolean(isOwnerUser(speakerUid, parsedGrp?.platform || 'qq'))
-      : (cfg.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' && speakerUid === String(cfg.ownerQQ).trim());
-    const rhythmGuard = hasSmartChime
-      ? evaluateGroupRhythmGuardrails({ st, config: scCfg, isOwner: isOwnerSpeaker, isChimeAttempt: false, now: nowMs })
-      : { allowed: true, blockedReason: null };
-    if (rhythmGuard.blockedReason !== 'burst_cap' && matchNameMention()) {
-      return 'nameMention';
-    }
-    if (!rhythmGuard.allowed) {
-      return null;
-    }
-    const kwReason = matchKeyword();
-    if (kwReason) return kwReason;
-    if (tr.question && isDirectedAtAi(plainContent)) return 'question';
-    if (Array.isArray(tr.speakerIds) && tr.speakerIds.length) {
-      if (speakerUid && tr.speakerIds.some((id) => String(id) === speakerUid)) {
-        const senderLabel = sanitizeDisplayName(event?.sender?.card || event?.sender?.nickname) || speakerUid;
-        return `speaker:${senderLabel}`;
-      }
-    }
-    if (hasSmartChime) {
-      const ecoZeroed = (sessionOv?.preset === 'eco' || cfg.socialV2?.activePreset === 'eco') && Number(tr.probability) <= 0;
-      const slangTerms = typeof confirmedSlangListV2 === 'function'
-        ? confirmedSlangListV2(key, { query: '', limit: 200 }).map((e) => e?.content).filter(Boolean)
-        : [];
-      const chimeRes = evaluateGroupSmartChime({
-        st,
-        config: scCfg,
-        isOwner: isOwnerSpeaker,
-        plainContent,
-        recentMessages: st.recentMessages,
-        keywords: tr.keywords,
-        slangTerms,
-        forceDisableRandom: ecoZeroed,
-        now: nowMs,
-      });
-      if (chimeRes.allowed) {
-        saveSocialV2State({ key });
-        return 'probability';
-      }
-      return null;
-    }
-    if (Number(tr.probability) > 0 && Math.random() < Number(tr.probability)) return 'probability';
-    return null;
-  }
-
   let schedulerRuntime = null;
   const compressPrivateSessionSummaryV2 = (...a) => schedulerRuntime.compressPrivateSessionSummaryV2(...a);
   const consumeSpeculativeWakeBundleV2 = (...a) => schedulerRuntime.consumeSpeculativeWakeBundleV2(...a);
@@ -394,16 +287,17 @@ export function createWakePromptAndScheduler(deps) {
   const cancelReplyCheckV2 = (...a) => schedulerRuntime.cancelReplyCheckV2(...a);
   const setupSleepTimerV2 = (...a) => schedulerRuntime.setupSleepTimerV2(...a);
 
-  function hashDietTextSig(str) {
-    const s = String(str || '');
-    if (!s) return '';
-    let h = 2166136261;
-    for (let i = 0; i < s.length; i += 1) {
-      h ^= s.charCodeAt(i);
-      h = Math.imul(h, 16777619);
-    }
-    return `${s.length}:${(h >>> 0).toString(36)}`;
-  }
+  const {
+    evaluateWakeTriggerV2, hashDietTextSig,
+    buildWakeReminderPromptV2, wakeRateLimitV2,
+  } = createWakeTriggerAndDigestHelpers({
+    cfg, ownerContext, isGroupMutedNow,
+    getSelfUserId: () => (typeof getSelfUserId === 'function' ? getSelfUserId() : (typeof selfUserId !== 'undefined' ? selfUserId : '')),
+    hasAtAllWithoutExplicitSelf, saveSocialV2State, resolveSessionWakeOverrideV2,
+    getSelfNickCandidates, isOwnerUser, isDirectedAtAi, confirmedSlangListV2,
+    buildV2TargetTokenHeader, resolveSessionRole, selfIdentityTextV2, getSocialV2State,
+    isOwnerPrivateSessionKey, checkOwnerChat, parsePlatformKey, isPrivateSessionKey, log,
+  });
 
   function buildV2TargetTokenHeader(key, agentToken) {
     const opts = arguments.length > 2 && arguments[2] && typeof arguments[2] === 'object' ? arguments[2] : {};
@@ -538,6 +432,8 @@ export function createWakePromptAndScheduler(deps) {
       resolveLinkedPeer,
       isOwnerMemorySession,
       activeOwnerInterop,
+      resolveSessionRole,
+      ownerContext,
       contextQuery,
       shortHistory,
     });
@@ -777,8 +673,12 @@ export function createWakePromptAndScheduler(deps) {
     const collectStickerHintLine = unreadImgIds.length > 0
       ? `【偷图小提醒】本轮群友发了图片/表情（messageId=${unreadImgIds.join(', ')}）：用 qq_get_message_images 看完后，如果觉得搞笑、魔性或有梗，非常鼓励顺手调一次 qq_collect_sticker(key, messageId, token, remark, tags) 偷进本群表情库，以后聊天直接拿群友的图用 qq_send_sticker 反杀/玩梗会超像活人（挑真正好玩的偷，普通截图/二维码/广告不偷，单轮最多偷 1 张）。\n\n`
       : '';
-    const ttsLine = (intentSniff.needsVoice && cfg.socialV2?.voice?.tts?.enabled === true && v2ToolEnabled('sendVoice'))
-      ? '【语音条回复】你可以调用 qq_speak(key, token, text, throughSeq) 把口语短句直接念成 QQ 语音条发出去并同步收尾（适合撒娇、晚安、玩梗或对方要求发语音时偶尔使用，每次 10~45 字口语，勿写括号动作与表情符号，不要每轮刷屏）。\n\n'
+    const ttsReadyForTurn = cfg.socialV2?.voice?.tts?.enabled === true && v2ToolEnabled('sendVoice');
+    const ttsSpontaneous = Boolean(!String(key || '').toLowerCase().startsWith('wechat:') && ttsReadyForTurn && cfg.socialV2?.voice?.tts?.spontaneousSpeak === true);
+    const ttsLine = ttsReadyForTurn
+      ? (intentSniff.needsVoice
+        ? '【语音条回复】你可以调用 qq_speak(key, token, text, throughSeq) 把口语短句直接念成 QQ 语音条发出去并同步收尾（适合撒娇、晚安、玩梗或对方要求发语音时偶尔使用，每次 10~45 字口语，勿写括号动作与表情符号，不要每轮刷屏）。\n\n'
+        : (ttsSpontaneous ? '【自主语音条表达】已开启自主开口发语音：当聊到撒娇、早晚安、哄人、吐槽玩梗或情绪到位时，即使对方没提“发语音”，你也可以自主调用 qq_speak(key, token, text, throughSeq) 直接用 QQ 语音条开口回复并一步收尾（调过 qq_speak 后切勿再输出 <cat-reply> 重复发文字，仅输出「。」即可；挑气氛自然的时机偶尔开口，每次 10~45 字纯口语，勿写括号动作与表情符号，不要每轮刷屏）。\n\n' : ''))
       : '';
     const reminderLine = (intentSniff.needsReminder && v2ToolEnabled('reminders'))
       ? '【持久化闹钟/定时提醒】当对方让你「每天/工作日/某天几点叫起床或提醒某事」时，调用 `qq_reminder_add(key, token, scheduleType="daily|weekdays|once", time="HH:MM", message)`（配套 `qq_reminder_list` / `qq_reminder_remove`），写入跨会话持久化闹钟（重启、换窗均不丢失）。\n\n'
@@ -802,6 +702,11 @@ export function createWakePromptAndScheduler(deps) {
         : '【B 站链接克制】本轮群内出现了 B 站链接或小程序卡片，但群友并未明确 @ 你或要求你看视频：**严禁主动调用 `bili_read_video` 下载或用 `read_file` 看视频**，也不要强行抢答评片；仅凭已有标题随口搭话或直接潜水即可。\n\n')
       : '');
     const localVideoLine = buildLocalVideoTurnPromptLine({ unreadMessages: st.unread, recentMessages: scopedSt.recentMessages, wakeReason: reason, key, isPrivate: isPrivateSessionKey(key), isOwner: checkOwnerChat(key), directedWake: isDirectedWakeReason(reason), selfNames: selfNameCandidates, getImagesEnabled: v2ToolEnabled('getImages'), cliBound: isCliProcessIdentityBound(), agentToken: st.agentToken });
+    const videoExtractLine = (intentSniff.needsVideoExtract && v2ToolEnabled('sendExtractedVideo'))
+      ? `【外链视频提取发群】本轮检出微博/小红书/抖音/X 等外链视频或提取请求：若对方表示打不开外链、或请你把视频提取/搬运发到群里，直接调用 \`qq_extract_and_send_video(key="${key}", url="外链URL"${biliTokArg}, caption="简短回复", throughSeq)\` 一步提取 MP4 直发群聊并收尾；若对方明确 @ 你仅让你看该外链视频内容而无需发视频到群里，传 \`sendToChat=false\` 落盘后再调 \`read_file(Path=filePath)\` 观看；若群友仅随手分享链接且未点名也未说打不开，切勿主动提取刷屏。
+
+`
+      : '';
     const lazyToolHintLine = providerActive ? '' : intentSniff.compactLazyHint || '';
     const preSleepEnabled = cfg.socialV2?.wake?.preSleepWaitEnabled === true && !isPrivateSessionKey(key);
     const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
@@ -822,6 +727,7 @@ export function createWakePromptAndScheduler(deps) {
       fastPathEnabled: fastTagEnabled,
       preSleepWaitEnabled: preSleepEnabled,
       scopedReadOnlyMcp: cfg.socialV2?.fastPath?.scopedReadOnlyMcp ?? 'auto',
+      allowSpontaneousVoice: ttsSpontaneous,
       intentSniff: { ...intentSniff, needsStickerOp: Boolean(intentSniff.needsStickerOp || unreadImgIds.length > 0) },
     });
     const waitToolCallable = Boolean(
@@ -843,10 +749,10 @@ export function createWakePromptAndScheduler(deps) {
     {
       const canonLeaseKey = canonicalV2Key(key) || key;
       hostLookupUsedKeys.delete(canonLeaseKey);
-      const imageTask = reason !== 'bootstrap' ? syncWakeImageTaskLease({ key: canonLeaseKey, intentSniff, imagegenAllowed: imagegenAllowedForSession, conversationId: st?.lastConversationId || '', triggerUserId: st?.lastWakeOwnerCtx?.triggerUserId || '' }) : null;
-      if (reason !== 'bootstrap') st._activeImageTask = imageTask ? { taskId: imageTask.id, requesterUserIds: [...imageTask.requesterSet], expiresAt: imageTask.expiresAt } : null;
+      const imgTask = (reason !== 'bootstrap') ? syncWakeImageTaskLease({ key: canonLeaseKey, intentSniff, imagegenAllowed: imagegenAllowedForSession, conversationId: st?.lastConversationId || '', triggerUserId: st?.lastWakeOwnerCtx?.triggerUserId || '' }) : null;
+      if (st) st._activeImageTask = imgTask ? { taskId: imgTask.id, requesterUserIds: [...imgTask.requesterSet], expiresAt: imgTask.expiresAt } : null;
       if (turnRoPolicy.enforceTextReadOnly || turnRoPolicy.enforceActionGate) {
-        activeTurnReadOnlyLeases.set(canonLeaseKey, { ...turnRoPolicy, ...(imageTask ? { imageTaskId: imageTask.id, imageGenUserIds: [...imageTask.requesterSet] } : {}), expiresAt: Date.now() + 120_000 });
+        activeTurnReadOnlyLeases.set(canonLeaseKey, { ...turnRoPolicy, ...(imgTask ? { imageTaskId: imgTask.id, imageGenUserIds: [...imgTask.requesterSet] } : {}), expiresAt: Date.now() + 120_000 });
       } else {
         activeTurnReadOnlyLeases.delete(canonLeaseKey);
       }
@@ -1036,7 +942,7 @@ export function createWakePromptAndScheduler(deps) {
     const loreLine = providerActive || loreSkipped ? '' : rawLoreLine;
     // 将固定不变的静态角色设定与行为契约严格置顶、易变秒级时间与未读状态后置，最大化免 CLI 云端 Prefix Cache 命中率
     const staticPrefixBlock = roleLine + identityLine + initialPromptLine + antiAiLine + chineseThinkingLine + proactiveLine + preSleepLine;
-    const dynamicTurnBlock = effectiveTokenLine + providerMemLine + effAffectionGuideLine + ownerProactiveGuideLine + effSharedMemLine + memoryLine + effGroupStyleLine + effCrossGroupLine + effScheduleLine + effCompanionLine + extExtraPromptLine + effWakeLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + biliLine + localVideoLine + composerLine + effLazyToolHintLine + loreLine + effSqliteMemLine + episodeLine + stickerLine + kaomojiLine + carryoverLine + collectStickerHintLine + effReplyLine + participationLine + statusLine + suspectedMemeLine + timeSenseLine;
+    const dynamicTurnBlock = effectiveTokenLine + providerMemLine + effAffectionGuideLine + ownerProactiveGuideLine + effSharedMemLine + memoryLine + effGroupStyleLine + effCrossGroupLine + effScheduleLine + effCompanionLine + extExtraPromptLine + effWakeLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + biliLine + localVideoLine + videoExtractLine + composerLine + effLazyToolHintLine + loreLine + effSqliteMemLine + episodeLine + stickerLine + kaomojiLine + carryoverLine + collectStickerHintLine + effReplyLine + participationLine + statusLine + suspectedMemeLine + timeSenseLine;
     const base = staticPrefixBlock + dynamicTurnBlock;
     const effBase = useDiet ? (roleLine + initialPromptLine + effPreSleepLine + dynamicTurnBlock) : base;
     const triggeredSeq = wakeReasonSeq(reason);
@@ -1190,7 +1096,7 @@ export function createWakePromptAndScheduler(deps) {
         v2ToolEnabled,
         episodeLine,
         roleLine,
-        optionalSections: [ttsLine, reminderLine, musicLine, biliLine, localVideoLine, initialPromptLine, effReplyLine, carryoverLine, loreLine, effSqliteMemLine, effSharedMemLine, timeSenseLine],
+        optionalSections: [ttsLine, reminderLine, musicLine, biliLine, localVideoLine, videoExtractLine, initialPromptLine, effReplyLine, carryoverLine, loreLine, effSqliteMemLine, effSharedMemLine, timeSenseLine],
         dietMeta,
         auditSections,
       });
@@ -1209,60 +1115,6 @@ export function createWakePromptAndScheduler(deps) {
       auditSections.systemGuide = guideParts;
     }
     return resultPrompt;
-  }
-
-  function buildWakeReminderPromptV2(key) {
-    const maskCtx = ownerContext?.isTargetKey?.(key) ? ownerContext.getLatestContext(key) : null;
-    const activeRole = maskCtx ? maskCtx.name : (ownerContext?.isTargetKey?.(key) ? '' : resolveSessionRole(key));
-    const roleLine = activeRole
-      ? `【当前角色】${activeRole}（继续按角色卡说话）\n\n`
-      : '';
-    const identityLine = selfIdentityTextV2();
-    const st = getSocialV2State(key);
-    const tokenLine = buildV2TargetTokenHeader(key, st.agentToken);
-    const preSleepEnabled = cfg.socialV2?.wake?.preSleepWaitEnabled === true && !isPrivateSessionKey(key);
-    const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
-    const waitNote = preSleepEnabled
-      ? `注意：设置潜水前先用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 完成沉睡前观察。`
-      : '收尾工具调用成功后请仅输出单个句号「。」结束本轮，不要输出任何总结文字。';
-    return `${roleLine}${identityLine}${tokenLine}【提醒】你还没有完成回合收尾。请直接调用 qq_mark_read（传入已读水位 throughSeq）或 qq_set_wake_config 完成收尾。${waitNote}`;
-  }
-
-  function wakeRateLimitV2(key, reason, st, now) {
-    const maxPerMinute = Number(cfg.socialV2?.wake?.maxWakePerMinute) || 0;
-    const groupMaxHour = Number(st.wakeConfig?.maxWakePerHour) || 0;
-    const maxPerHour = groupMaxHour > 0 ? groupMaxHour : (Number(cfg.socialV2?.wake?.maxWakePerHour) || 0);
-    const isPrivateWake = isPrivateSessionKey(key);
-    const isOwnerDirectWake = isPrivateWake && Boolean(
-      (typeof isOwnerPrivateSessionKey === 'function' && isOwnerPrivateSessionKey(key))
-      || (typeof checkOwnerChat === 'function' && checkOwnerChat(key)),
-    );
-    const isDirectWake = isPrivateWake
-      || isDirectedWakeReason(reason)
-      || /^(?:quote|bootstrap)\b/i.test(String(reason || ''));
-    const directMinuteFloor = isOwnerDirectWake ? 6 : 5;
-    const effMaxPerMinute = isDirectWake
-      ? (maxPerMinute > 0 ? Math.max(maxPerMinute, directMinuteFloor) : 0)
-      : maxPerMinute;
-    const effMaxPerHour = isDirectWake
-      ? (maxPerHour > 0 ? Math.max(maxPerHour * 3, 60) : 0)
-      : maxPerHour;
-    const recentMinute = (st.wakeTimes || []).filter((t) => now - t < 60000).length;
-    const recentHour = (st.wakeTimes || []).filter((t) => now - t < 3600000).length;
-    if ((effMaxPerMinute > 0 && recentMinute >= effMaxPerMinute) || (effMaxPerHour > 0 && recentHour >= effMaxPerHour)) {
-      let retryAfterMs = 0;
-      if (effMaxPerMinute > 0 && recentMinute >= effMaxPerMinute) {
-        const times = (st.wakeTimes || []).filter((t) => now - t < 60000).sort((a, b) => a - b);
-        if (times.length) retryAfterMs = Math.max(retryAfterMs, 60000 - (now - times[0]) + 500);
-      }
-      if (effMaxPerHour > 0 && recentHour >= effMaxPerHour) {
-        const times = (st.wakeTimes || []).filter((t) => now - t < 3600000).sort((a, b) => a - b);
-        if (times.length) retryAfterMs = Math.max(retryAfterMs, 3600000 - (now - times[0]) + 500);
-      }
-      const waitMs = Math.min(60000, Math.max(1000, Math.round(retryAfterMs) || 5000));
-      return { waitMs, isDirectWake };
-    }
-    return { waitMs: 0, isDirectWake };
   }
 
   async function sendWakePromptV2(key, reason, scheduledAt = 0, retry = null, prepTicket = null, triggerSeqArg = 0) {

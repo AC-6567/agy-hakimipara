@@ -24,7 +24,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { buildOwnerRecentCrossChannelDialog, DESKTOP_PET_SESSION_KEY, parsePetReplyEmotion } from '../desktop-pet.js';
+import { buildOwnerRecentCrossChannelDialog, DESKTOP_PET_SESSION_KEY, parsePetReplyEmotion, resolveOwnerChannelPersonaSignature } from '../desktop-pet.js';
 import { buildPrivateCrossGroupMemory } from '../bm25-search.js';
 import { isGroupSessionKey, parsePlatformKey } from '../platform-key.js';
 import { launchSystemBrowserUrl } from '../mcp-console-app.js';
@@ -619,9 +619,9 @@ export function createDesktopPetRoutes(ctx) {
       let persona = null;
       try {
         const roleName = String(
-          (typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(DESKTOP_PET_SESSION_KEY) : '')
-          || ctx.readRoleState?.()?.role
-          || '',
+          typeof ctx.resolveSessionRole === 'function'
+            ? (ctx.resolveSessionRole(DESKTOP_PET_SESSION_KEY) || '')
+            : (ctx.readRoleState?.()?.role || ''),
         ).trim();
         const rawHint = roleName
           ? String(
@@ -652,6 +652,14 @@ export function createDesktopPetRoutes(ctx) {
         ownerQq: snap?.interop?.ownerQq || String(ctx.cfg?.ownerQQ || '').trim(),
         ownerWechatId: snap?.interop?.ownerWechatId || String(ctx.cfg?.wechat?.ownerWechatId || '').trim(),
       };
+      const resolveChannelPersona = (typeof ctx.resolveSessionRole === 'function' || typeof ctx.readRoleState === 'function' || ctx.ownerContext)
+        ? (chKey) => resolveOwnerChannelPersonaSignature(chKey, {
+          resolveSessionRole: ctx.resolveSessionRole,
+          readRoleState: ctx.readRoleState,
+          ownerContext: ctx.ownerContext,
+        })
+        : null;
+      const petPersonaSig = resolveChannelPersona ? resolveChannelPersona(DESKTOP_PET_SESSION_KEY) : '';
       const lines = [];
       try {
         if (ctx.socialV2?.conversations instanceof Map) {
@@ -661,6 +669,7 @@ export function createDesktopPetRoutes(ctx) {
             ownerQq: ownerInterop.ownerQq,
             ownerWechatId: ownerInterop.ownerWechatId,
             isOwnerPrivateSessionKey: ctx.isOwnerPrivateSessionKey,
+            resolveChannelPersona,
             sanitize: typeof ctx.sanitizeUntrustedText === 'function' ? ctx.sanitizeUntrustedText : ((s) => String(s ?? '')),
             maxPerChannel: 5,
             maxTotal: 6,
@@ -723,7 +732,9 @@ export function createDesktopPetRoutes(ctx) {
               (ownerInterop.ownerQq && (gKey === `private:${ownerInterop.ownerQq}` || gKey === `qq:private:${ownerInterop.ownerQq}`))
               || (ownerInterop.ownerWechatId && gKey === `wechat:private:${ownerInterop.ownerWechatId}`)
             ) {
-              privateEntries.push({ key: gKey, state: gState, isOwner: true });
+              if (!petPersonaSig || !resolveChannelPersona || resolveChannelPersona(gKey) === petPersonaSig) {
+                privateEntries.push({ key: gKey, state: gState, isOwner: true });
+              }
             }
           }
           const cross = buildPrivateCrossGroupMemory({

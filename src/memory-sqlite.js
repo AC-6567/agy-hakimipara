@@ -1557,15 +1557,18 @@ export function createSqliteMemoryEngine({
     const fid = Number(factId);
     if (!Number.isSafeInteger(fid) || fid <= 0 || !Array.isArray(vector) || vector.length === 0) return false;
     const cleanVec = vector.map((n) => Number(Number(n).toFixed(6)) || 0);
+    const f32 = Float32Array.from(cleanVec);
+    const vecBlob = new Uint8Array(f32.buffer, f32.byteOffset, f32.byteLength);
     db.prepareCached(`
-      INSERT INTO memory_embeddings(fact_id, model, dim, vector_json, updated_at)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO memory_embeddings(fact_id, model, dim, vector_json, vector_blob, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(fact_id) DO UPDATE SET
         model = excluded.model,
         dim = excluded.dim,
         vector_json = excluded.vector_json,
+        vector_blob = excluded.vector_blob,
         updated_at = excluded.updated_at
-    `).run(fid, String(model || '').slice(0, 100), cleanVec.length, JSON.stringify(cleanVec), Number(nowMs) || Date.now());
+    `).run(fid, String(model || '').slice(0, 100), cleanVec.length, JSON.stringify(cleanVec), vecBlob, Number(nowMs) || Date.now());
     // Timestamps may repeat when multiple updates land in the same millisecond.
     factVectors.delete(fid);
     return true;
@@ -2170,22 +2173,46 @@ export function createSqliteMemoryEngine({
   const embedIds = new WeakMap();
   let nextEmbedId = 0;
 
+  const FACT_VECTOR_CACHE_MAX = 2048;
+
   function normalizedVector(raw) {
-    if (!Array.isArray(raw) || !raw.length) return null;
-    const values = Float64Array.from(raw, x => Number(x) || 0);
+    if ((!Array.isArray(raw) && !ArrayBuffer.isView(raw)) || !raw.length) return null;
+    const len = raw.length;
+    const values = new Float32Array(len);
     let sum = 0;
-    for (let i = 0; i < values.length; i++) sum += values[i] ** 2;
+    for (let i = 0; i < len; i++) {
+      const v = Number(raw[i]) || 0;
+      values[i] = v;
+      sum += v * v;
+    }
     const norm = Math.sqrt(sum);
     if (!Number.isFinite(norm) || !norm) return null;
-    for (let i = 0; i < values.length; i++) values[i] /= norm;
+    const inv = 1 / norm;
+    for (let i = 0; i < len; i++) values[i] *= inv;
     return values;
+  }
+
+  function decodeNormalizedVectorRow(blob, rawJson) {
+    if (blob instanceof Uint8Array && blob.byteLength >= 4 && (blob.byteLength & 3) === 0) {
+      const dim = blob.byteLength >>> 2;
+      const aligned = (blob.byteOffset & 3) === 0
+        ? new Float32Array(blob.buffer, blob.byteOffset, dim)
+        : new Float32Array(blob.slice().buffer, 0, dim);
+      const out = normalizedVector(aligned);
+      if (out) return out;
+    }
+    if (typeof rawJson === 'string' && rawJson.length > 0) {
+      try { return normalizedVector(JSON.parse(rawJson)); } catch {}
+    }
+    return null;
   }
 
   // Keep the visibility query independent of the vector cache. A warm lookup
   // should not transfer megabytes of JSON from SQLite just to compare strings.
   const readVersion = db.prepareCached('PRAGMA data_version');
   const readVectors = db.prepareCached(`
-    SELECT fact_id, vector_json FROM memory_embeddings
+    SELECT fact_id, vector_blob, CASE WHEN vector_blob IS NULL THEN vector_json ELSE NULL END AS vector_json
+    FROM memory_embeddings
     WHERE fact_id IN (SELECT value FROM json_each(?))
   `);
   const readMatchedFacts = db.prepareCached(`
@@ -2219,15 +2246,14 @@ export function createSqliteMemoryEngine({
       timing.vectorReads = missing.length;
     }
     if (missing.length) {
-      for (const { fact_id: id, vector_json: raw } of readVectors.all(JSON.stringify(missing))) {
-        let vector;
-        try { vector = normalizedVector(JSON.parse(raw)); } catch { continue; }
+      for (const { fact_id: id, vector_blob: blob, vector_json: raw } of readVectors.all(JSON.stringify(missing))) {
+        const vector = decodeNormalizedVectorRow(blob, raw);
         if (!vector) continue;
-        const hit = { raw, vector };
+        const hit = { vector };
         vectors.set(id, hit);
-        if (raw.length <= 131072) {
+        if (vector.byteLength <= 65536) {
           factVectors.set(id, hit);
-          if (factVectors.size > 384) factVectors.delete(factVectors.keys().next().value);
+          if (factVectors.size > FACT_VECTOR_CACHE_MAX) factVectors.delete(factVectors.keys().next().value);
         }
       }
     }
@@ -2460,7 +2486,7 @@ export function createSqliteMemoryEngine({
 
       if (embRows.length === vectorLimit && historyBudgetMs > 0) {
         historyJob = {
-          sql: `SELECT f.id,e.vector_json,e.updated_at AS stamp FROM memory_facts f
+          sql: `SELECT f.id,e.vector_blob,CASE WHEN e.vector_blob IS NULL THEN e.vector_json ELSE NULL END AS vector_json,e.updated_at AS stamp FROM memory_facts f
             JOIN memory_embeddings e ON e.fact_id=f.id
             WHERE ${filters} AND (f.scope IN (${placeholders}) ${ownerClause}) AND e.dim=?
               AND f.id NOT IN (SELECT value FROM json_each(?)) LIMIT 10000`,
@@ -2480,7 +2506,6 @@ export function createSqliteMemoryEngine({
       if (extraIds.length) {
         const facts = readMatchedFacts.all(JSON.stringify(extraIds));
         for (const row of facts) {
-          row.vector_json = vectors.get(row.id).raw;
           row.dim = unitQuery.length;
           candidateMap.set(row.id, row);
         }

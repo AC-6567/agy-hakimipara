@@ -92,13 +92,18 @@
         </div>
         <div class="setting-row">
           <div class="setting-row-info">
-            <span class="setting-row-title">群聊与好友准入模式</span>
-            <div class="setting-row-desc">白名单模式仅放行已开启的群与好友；黑名单模式默认放行全部，仅拦截下方黑名单或拨至关闭的群与好友。</div>
+            <span class="setting-row-title">群聊与私聊独立准入模式</span>
+            <div class="setting-row-desc">群聊与私聊好友可分别选择白名单或黑名单模式（例如：群聊白名单防刷额度 + 私聊黑名单放行全部好友）。</div>
           </div>
-          <div class="setting-row-ctrl">
-            <select id="obAccessMode" aria-label="准入控制模式" style="min-width:210px">
-              <option value="whitelist">白名单模式（默认：仅放行已开启项）</option>
-              <option value="blacklist">黑名单模式（放行全部，仅拦截黑名单）</option>
+          <div class="setting-row-ctrl" style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;align-items:center">
+            <input type="hidden" id="obAccessMode" value="whitelist">
+            <select id="obGroupAccessMode" aria-label="群聊准入控制模式" style="min-width:195px">
+              <option value="whitelist">群聊：白名单模式（仅放行已开启群）</option>
+              <option value="blacklist">群聊：黑名单模式（仅拦截拉黑群）</option>
+            </select>
+            <select id="obPrivateAccessMode" aria-label="私聊好友准入控制模式" style="min-width:195px">
+              <option value="whitelist">私聊：白名单模式（仅放行已开启好友）</option>
+              <option value="blacklist">私聊：黑名单模式（放行全部，仅拦截拉黑）</option>
             </select>
           </div>
         </div>

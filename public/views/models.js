@@ -1455,6 +1455,7 @@ function populateDshModelSelect(models, currentModel, { stagger = false } = {}) 
   window.smhAgyCatalog = isExternalEngineActive() || !Array.isArray(models) ? [] :
     models.filter(item => item?.id && familyIds.has(splitModelAndEffort(item.id, item.name).baseId));
   window.updateSmallModelCatalog?.();
+  window.updateRemoteTaskModelCatalog?.();
   const sp = splitModelAndEffort(currentModel, currentModel);
   const hasMatchedBase = Boolean(sp.baseId && msFamilies.some((f) => f.baseId === sp.baseId));
   msSelectedBaseId = hasMatchedBase ? sp.baseId : (msFamilies[0]?.baseId || '');

@@ -135,8 +135,17 @@ export function createMcpRuntimeHttp({
       if (!allowPrivate.includes(adm)) allowPrivate.push(adm);
     }
     if (ownerWx && !allowPrivate.includes(`wechat:private:${ownerWx}`)) allowPrivate.push(`wechat:private:${ownerWx}`);
+    const baseAccessMode = String(c.accessMode ?? '').trim().toLowerCase() === 'blacklist' ? 'blacklist' : 'whitelist';
+    const groupAccessMode = c.groupAccessMode !== undefined
+      ? (String(c.groupAccessMode ?? '').trim().toLowerCase() === 'blacklist' ? 'blacklist' : 'whitelist')
+      : baseAccessMode;
+    const privateAccessMode = c.privateAccessMode !== undefined
+      ? (String(c.privateAccessMode ?? '').trim().toLowerCase() === 'blacklist' ? 'blacklist' : 'whitelist')
+      : baseAccessMode;
     return {
-      accessMode: String(c.accessMode ?? '').trim().toLowerCase() === 'blacklist' ? 'blacklist' : 'whitelist',
+      accessMode: baseAccessMode,
+      groupAccessMode,
+      privateAccessMode,
       allowGroups: (c.allow?.groups ?? []).map(String),
       allowPrivate,
       denyGroups: (c.deny?.groups ?? []).map(String),

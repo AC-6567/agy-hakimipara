@@ -216,7 +216,7 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
       }
       // tools：只接受布尔开关（setStickerRemark 与 sendVoice 默认必须为 false）
       const defaultOffTools = new Set(['setStickerRemark', 'sendVoice']);
-      const toolFlags = ['getPrompt', 'getUnread', 'getRecent', 'socialState', 'sendGroup', 'sendPrivate', 'reply', 'sendBurst', 'sendMessage', 'waitMessages', 'feedback', 'getMyRecent', 'getMessageDetail', 'getActiveMembers', 'setWakeConfig', 'markRead', 'memory', 'slangQuery', 'slangSubmit', 'getImages', 'getForwardMsg', 'sendPoke', 'reactEmoji', 'recallMessage', 'listStickers', 'getStickerImage', 'sendSticker', 'setStickerRemark', 'stickerNote', 'collectSticker', 'getSelfImage', 'sendSelfImage', 'sendGeneratedImage', 'sendWebImage', 'sendVoice', 'trpgDice', 'reminders', 'music'];
+      const toolFlags = ['getPrompt', 'getUnread', 'getRecent', 'socialState', 'sendGroup', 'sendPrivate', 'reply', 'sendBurst', 'sendMessage', 'waitMessages', 'feedback', 'getMyRecent', 'getMessageDetail', 'getActiveMembers', 'setWakeConfig', 'markRead', 'memory', 'slangQuery', 'slangSubmit', 'getImages', 'getForwardMsg', 'sendPoke', 'reactEmoji', 'recallMessage', 'listStickers', 'getStickerImage', 'sendSticker', 'setStickerRemark', 'stickerNote', 'collectSticker', 'getSelfImage', 'sendSelfImage', 'sendGeneratedImage', 'sendWebImage', 'sendExtractedVideo', 'sendVoice', 'trpgDice', 'reminders', 'music'];
       if (isPlainObj(body.tools)) {
         merged.tools = { ...(current.tools ?? {}), ...body.tools };
         for (const k of toolFlags) {
@@ -1441,7 +1441,7 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
         if (/^(?:qq|wechat):group:/i.test(cand)) return cand;
         return `qq:group:${bareId}`;
       };
-      if (ctx.cfg?.accessMode === 'blacklist') {
+      if ((ctx.cfg?.groupAccessMode ?? ctx.cfg?.accessMode) === 'blacklist') {
         const cachedGroups = typeof ctx.getMemContactsCached === 'function' ? (ctx.getMemContactsCached()?.groups || []) : [];
         for (const g of cachedGroups) {
           const gid = String(g?.group_id ?? g?.id ?? '').trim();
@@ -1501,6 +1501,8 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
       sendJson({
         ok: true,
         accessMode: ctx.cfg?.accessMode === 'blacklist' ? 'blacklist' : 'whitelist',
+        groupAccessMode: (ctx.cfg?.groupAccessMode ?? ctx.cfg?.accessMode) === 'blacklist' ? 'blacklist' : 'whitelist',
+        privateAccessMode: (ctx.cfg?.privateAccessMode ?? ctx.cfg?.accessMode) === 'blacklist' ? 'blacklist' : 'whitelist',
         conversations: list,
         sessionWakeOverrides: ctx.cfg.socialV2?.wake?.sessionWakeOverrides || {},
         sessionModelOverrides,

@@ -123,7 +123,7 @@ export function isSilentMarker(text) {
   return /^\s*\[SILENT\]\s*$/i.test(String(text ?? '').trim());
 }
 
-const SEND_TOOL_RE = /^mcp__(?:onebot|onebot-safe)__(?:qq_(?:send_group_message|send_private_message|reply|send_burst|send_message|send_sticker|send_self_image|send_generated_image|send_web_image|codex_generate_image|speak|send_voice|share_music)|wechat_(?:pat|send_file))$/;
+const SEND_TOOL_RE = /^mcp__(?:onebot|onebot-safe)__(?:qq_(?:send_group_message|send_private_message|reply|send_burst|send_message|send_sticker|send_self_image|send_generated_image|send_web_image|extract_and_send_video|codex_generate_image|speak|send_voice|share_music)|wechat_(?:pat|send_file))$/;
 export function isSendToolName(name) {
   return SEND_TOOL_RE.test(String(name ?? ''));
 }
@@ -516,11 +516,26 @@ export function createBootstrapFsAndLockManager({
   BRIDGE_LOG,
   getRolesDir,
   canonicalV2Key,
+  getOwnerRoleFallbackContext = null,
   redactSensitiveText,
   setStateDirHardened,
   getState,
   setState,
 }) {
+  const BUILTIN_HAKIMI_SENTINEL = '__builtin_hakimi__';
+  function normalizeRoleOverrideKey(rawKey) {
+    const s = String(rawKey ?? '').trim();
+    if (!s) return null;
+    if (/^desktop:pet$/i.test(s)) return 'desktop:pet';
+    return canonicalV2Key(s);
+  }
+  function sanitizeOverrideRoleValue(rawVal, canonKey = '') {
+    const v = String(rawVal ?? '').trim();
+    if (canonKey === 'desktop:pet' && (v === BUILTIN_HAKIMI_SENTINEL || v === 'builtin:hakimi')) {
+      return BUILTIN_HAKIMI_SENTINEL;
+    }
+    return sanitizeRoleName(v);
+  }
   let cachedConsoleAssetVer = null;
   let cachedConsoleAssetVerAt = 0;
 
@@ -689,8 +704,8 @@ export function createBootstrapFsAndLockManager({
     const overrides = {};
     if (raw?.overrides && typeof raw.overrides === 'object' && !Array.isArray(raw.overrides)) {
       for (const [k, v] of Object.entries(raw.overrides)) {
-        const ck = canonicalV2Key(k);
-        const rn = sanitizeRoleName(v);
+        const ck = normalizeRoleOverrideKey(k);
+        const rn = ck ? sanitizeOverrideRoleValue(v, ck) : '';
         if (ck && rn) overrides[ck] = rn;
       }
     }
@@ -709,8 +724,8 @@ export function createBootstrapFsAndLockManager({
     const cleanOverrides = {};
     if (prev && typeof prev === 'object' && !Array.isArray(prev)) {
       for (const [k, v] of Object.entries(prev)) {
-        const ck = canonicalV2Key(k);
-        const rn = sanitizeRoleName(v);
+        const ck = normalizeRoleOverrideKey(k);
+        const rn = ck ? sanitizeOverrideRoleValue(v, ck) : '';
         if (ck && rn) cleanOverrides[ck] = rn;
       }
     }
@@ -729,22 +744,47 @@ export function createBootstrapFsAndLockManager({
     }
   }
 
+  function resolveExistingRoleCardName(rawName, rolesDir) {
+    const safeOv = sanitizeRoleName(rawName);
+    if (safeOv && !safeOv.includes('..') && fs.existsSync(path.join(rolesDir, safeOv + '.md'))) {
+      return safeOv;
+    }
+    return '';
+  }
+
   function resolveSessionRole(key) {
     const rs = readRoleState();
-    const ck = key ? canonicalV2Key(key) : '';
+    const ck = key ? normalizeRoleOverrideKey(key) : '';
+    const rolesDir = getRolesDir();
     const ov = ck ? rs.overrides?.[ck] : '';
+    if (ov === BUILTIN_HAKIMI_SENTINEL) return null;
     if (ov) {
-      const safeOv = sanitizeRoleName(ov);
-      const rolesDir = getRolesDir();
-      if (safeOv && !safeOv.includes('..') && fs.existsSync(path.join(rolesDir, safeOv + '.md'))) {
-        return safeOv;
+      const validOv = resolveExistingRoleCardName(ov, rolesDir);
+      if (validOv) return validOv;
+    }
+    // 桌宠在未单独指定 desktop:pet 覆盖且开启“自动对齐主人私聊角色卡”时，优先继承主人 QQ / 微信私聊独立角色卡，消除默认回退哈基米导致的跨端精分串台
+    if (ck === 'desktop:pet' && typeof getOwnerRoleFallbackContext === 'function') {
+      const fb = getOwnerRoleFallbackContext();
+      if (fb && fb.syncMemoryWithChat !== false && fb.followOwnerPrivateRole !== false) {
+        const ownerCandidates = [
+          fb.ownerQq ? `qq:private:${fb.ownerQq}` : '',
+          fb.ownerQq ? `private:${fb.ownerQq}` : '',
+          fb.ownerWechatId ? `wechat:private:${fb.ownerWechatId}` : '',
+        ].filter(Boolean);
+        for (const ownerKey of ownerCandidates) {
+          if (typeof fb.isMaskTarget === 'function' && fb.isMaskTarget(ownerKey)) continue;
+          const ownerOv = rs.overrides?.[ownerKey];
+          if (!ownerOv) continue;
+          const validOwnerRole = resolveExistingRoleCardName(ownerOv, rolesDir);
+          if (validOwnerRole) return validOwnerRole;
+        }
       }
     }
     return rs.role ?? null;
   }
 
   function setSessionRoleOverride(key, rawRoleName) {
-    const ck = canonicalV2Key(key);
+    const ck = normalizeRoleOverrideKey(key);
     if (!ck) throw new Error('无效会话 key');
     const rs = readRoleState();
     const nextOverrides = { ...(rs.overrides || {}) };
@@ -752,7 +792,12 @@ export function createBootstrapFsAndLockManager({
     if (!rawStr || rawStr === '__default__' || rawStr === 'default') {
       delete nextOverrides[ck];
       writeRoleState(rs.role, rs.mode, nextOverrides);
-      return { key: ck, role: null, effectiveRole: rs.role ?? null, overrides: nextOverrides };
+      return { key: ck, role: null, effectiveRole: resolveSessionRole(ck), overrides: nextOverrides };
+    }
+    if (ck === 'desktop:pet' && (rawStr === BUILTIN_HAKIMI_SENTINEL || rawStr === 'builtin:hakimi')) {
+      nextOverrides[ck] = BUILTIN_HAKIMI_SENTINEL;
+      writeRoleState(rs.role, rs.mode, nextOverrides);
+      return { key: ck, role: BUILTIN_HAKIMI_SENTINEL, effectiveRole: null, overrides: nextOverrides };
     }
     const cleanName = sanitizeRoleName(rawStr);
     const rolesDir = getRolesDir();

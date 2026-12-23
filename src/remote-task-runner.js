@@ -47,6 +47,8 @@ const MAX_TAINT_REASONS = 16;
 const MAX_RECENT_TASKS_HISTORY = 30;
 const MAX_PERSISTED_HISTORY_AGE_MS = 24 * 60 * 60_000;
 const VALID_TASK_MODELS = new Set(['pro', 'flash', 'flash_lite']);
+const RESERVED_TASK_MODEL_TOKENS = new Set(['help', 'new', 'resume', 'status', 'list', 'cancel', 'stop', 'model', 'm']);
+const CONCRETE_CLIENT_MODEL_RE = /^[a-z0-9][a-z0-9._-]{1,79}$/i;
 
 export const DEFAULT_REMOTE_TASK_CONFIG = Object.freeze({
   enabled: false,
@@ -128,11 +130,19 @@ export function detectPlatformFromKey(key) {
   return String(key ?? '').trim().toLowerCase().startsWith('wechat:') ? 'wechat' : 'qq';
 }
 
-function normalizeModelFlag(rawFlag) {
-  const clean = String(rawFlag ?? '').trim().toLowerCase().replace(/-/g, '_');
-  if (VALID_TASK_MODELS.has(clean)) return clean;
+export function normalizeRemoteTaskModel(rawFlag) {
+  const raw = String(rawFlag ?? '').trim().toLowerCase();
+  if (!raw) return '';
+  const tierKey = raw.replace(/-/g, '_');
+  if (VALID_TASK_MODELS.has(tierKey)) return tierKey;
+  if (RESERVED_TASK_MODEL_TOKENS.has(raw)) return '';
+  if (CONCRETE_CLIENT_MODEL_RE.test(raw) && /[a-z]/i.test(raw) && (raw.includes('-') || raw.includes('.') || raw.includes('_'))) {
+    return raw;
+  }
   return '';
 }
+
+const normalizeModelFlag = normalizeRemoteTaskModel;
 
 /**
  * 解析入站文本是否命中远程派活或拍板指令。
@@ -197,9 +207,16 @@ export function parseRemoteTaskCommand(rawText) {
     }
     let modelOverride = '';
     const extractModelPrefix = (s) => {
-      const m = /^--(pro|flash|flash[-_]lite)(?:\s+([\s\S]*)|$)/i.exec(s);
+      const explicitOpt = /^(?:--model(?:=|\s+)|-m\s+)([A-Za-z0-9._-]{2,80})(?:\s+([\s\S]*)|$)/i.exec(s);
+      if (explicitOpt) {
+        const norm = normalizeModelFlag(explicitOpt[1]);
+        if (norm) return { flag: norm, next: String(explicitOpt[2] ?? '').trim() };
+      }
+      const m = /^--([A-Za-z0-9][A-Za-z0-9._-]{1,79})(?:\s+([\s\S]*)|$)/i.exec(s);
       if (!m) return { flag: '', next: s };
-      return { flag: normalizeModelFlag(m[1]), next: String(m[2] ?? '').trim() };
+      const norm = normalizeModelFlag(m[1]);
+      if (!norm) return { flag: '', next: s };
+      return { flag: norm, next: String(m[2] ?? '').trim() };
     };
     const firstFlag = extractModelPrefix(rest);
     if (firstFlag.flag) {

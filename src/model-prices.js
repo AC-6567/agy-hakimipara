@@ -199,6 +199,11 @@ export const DEFAULT_PRICE_TABLE = {
       noPeak: true,
       off: { cacheHit: 0.54, cacheMiss: 10.88, cacheWrite: 10.88, output: 54.38 }
     },
+    'gemini-helium': {
+      label: 'Gemini Helium (折算 CNY)',
+      noPeak: true,
+      off: { cacheHit: 0.54, cacheMiss: 10.88, cacheWrite: 10.88, output: 54.38 }
+    },
     'gemini-3.8-flash': {
       label: 'Gemini 3.8 Flash (折算 CNY)',
       noPeak: true,
@@ -270,6 +275,10 @@ export const GOOGLE_OFFICIAL_PRICE_TABLE = {
     },
     'gemini-4-hydrogen': {
       label: 'Gemini 4 Hydrogen（全思考档位统一）',
+      off: { cacheHit: 0.075, cacheMiss: 1.5, cacheWrite: 1.5, output: 7.5 }
+    },
+    'gemini-helium': {
+      label: 'Gemini Helium（全思考档位统一）',
       off: { cacheHit: 0.075, cacheMiss: 1.5, cacheWrite: 1.5, output: 7.5 }
     },
     'gemini-3.8-flash': {
@@ -364,6 +373,9 @@ const MODEL_BASE_ALIAS_MAP = Object.freeze({
   'orchestrator-argon': 'gemini-4-argon',
   'gemini-pro-orchestrator-hydrogen': 'gemini-4-hydrogen',
   'orchestrator-hydrogen': 'gemini-4-hydrogen',
+  'gemini-4-helium': 'gemini-helium',
+  'gemini-pro-orchestrator-helium': 'gemini-helium',
+  'orchestrator-helium': 'gemini-helium',
   'gemini-pro-orchestrator': 'gemini-4-carbon',
   'gemini-pro-orchestrator-carbon': 'gemini-4-carbon',
   'orchestrator-carbon': 'gemini-4-carbon',

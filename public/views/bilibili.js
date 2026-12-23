@@ -735,9 +735,23 @@ document.getElementById('biliPreviewBtn')?.addEventListener('click', async funct
   }
 });
 window.__allViewsBootstrapped = true;
-refresh(); refreshDshModel();
-if (typeof ensurePageBootLoaded === 'function') ensurePageBootLoaded(currentConsolePage);
-if (currentConsolePage === 'sessions' && typeof hydrateSessionsSettingsTab === 'function') hydrateSessionsSettingsTab();
+(function scheduleInitialConsoleBoot() {
+  if (window.__initialConsoleBootScheduled) return;
+  window.__initialConsoleBootScheduled = true;
+  const runInitialConsoleBoot = () => {
+    refresh();
+    refreshDshModel();
+    if (typeof ensurePageBootLoaded === 'function') ensurePageBootLoaded(currentConsolePage);
+    if (currentConsolePage === 'sessions' && typeof hydrateSessionsSettingsTab === 'function') hydrateSessionsSettingsTab();
+  };
+  if (typeof document !== 'undefined' && document.readyState === 'loading' && typeof document.addEventListener === 'function') {
+    document.addEventListener('DOMContentLoaded', runInitialConsoleBoot, { once: true });
+  } else if (typeof queueMicrotask === 'function') {
+    queueMicrotask(runInitialConsoleBoot);
+  } else {
+    Promise.resolve().then(runInitialConsoleBoot);
+  }
+})();
 var periodicPollTimer = null;
 var usagePollTimer = null;
 var __catPeriodicConsolePollBusy = false;

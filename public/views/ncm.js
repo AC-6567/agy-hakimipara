@@ -191,11 +191,16 @@
   window.refreshNcmAdmin = refreshNcmAdmin;
 
   // 本地平滑进度条推进（仅在 ncm 页可见时）
-  ncmTickTimer = setInterval(() => {
+  const runNcmStageTick = () => {
     if (!document.hidden && typeof currentConsolePage !== 'undefined' && currentConsolePage === 'ncm' && ncmLastSnap?.room?.playing) {
       renderNcmStage(ncmLastSnap);
     }
-  }, 1000);
+  };
+  if (typeof window !== 'undefined' && window.HakimiPollScheduler?.register) {
+    window.HakimiPollScheduler.register('ncm-stage-tick', runNcmStageTick, { intervalMs: 1000, pages: ['ncm'] });
+  } else {
+    ncmTickTimer = setInterval(runNcmStageTick, 1000);
+  }
 
   document.getElementById('ncmRefreshBtn')?.addEventListener('click', () => {
     void refreshNcmAdmin({ fillForm: true });
@@ -216,8 +221,11 @@
       if (title) title.textContent = '请使用网易云小号手机 App 扫码';
       if (hint) hint.textContent = '扫码后在手机点击确认，页面会自动完成绑定。';
       if (stage) stage.hidden = false;
+      let ncmQrPollBusy = false;
       ncmQrPollTimer = setInterval(async () => {
-        if (!ncmActiveUnikey) return;
+        if (!ncmActiveUnikey || ncmQrPollBusy) return;
+        if (document.hidden || (typeof currentConsolePage !== 'undefined' && currentConsolePage !== 'ncm')) return;
+        ncmQrPollBusy = true;
         try {
           const p = await api('/api/ncm/qr/check', 'POST', { unikey: ncmActiveUnikey });
           if (p?.loggedIn) {
@@ -232,7 +240,9 @@
           } else if (p?.code === 802 && title) {
             title.textContent = '已扫码，请在手机端点击确认登录…';
           }
-        } catch {}
+        } catch {} finally {
+          ncmQrPollBusy = false;
+        }
       }, 2500);
     } catch (err) {
       showConsoleToast('❌ 生成扫码二维码失败：' + (err?.message ?? err));

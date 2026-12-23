@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { parseTestSuiteList, runTestSuitePool } from './run-tests.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -175,39 +176,17 @@ let res = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'privacy-scan.
 });
 if (res.status !== 0) process.exit(res.status || 1);
 
-console.log(`[check-all] 3/4 全量单元测试 (npm test, 并发=${TEST_CONCURRENCY})...`);
+console.log(`[check-all] 3/4 全量单元测试 (npm test, 并发=${serialMode ? 1 : TEST_CONCURRENCY})...`);
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-const testCmd = String(pkg.scripts?.test || '');
-const testFiles = testCmd.split('&&').map((s) => s.trim()).filter(Boolean);
-
-if (serialMode) {
-  for (const cmd of testFiles) {
-    const parts = cmd.split(/\s+/);
-    const args = parts[0] === 'node' ? parts.slice(1) : parts;
-    const r = spawnSync(process.execPath, args, { cwd: ROOT, stdio: 'inherit', windowsHide: true });
-    if (r.status !== 0) process.exit(r.status || 1);
-  }
-} else {
-  let doneCount = 0;
-  const testT0 = performance.now();
-  const allTestsOk = await runPool(testFiles, TEST_CONCURRENCY, async (cmd) => {
-    const parts = cmd.split(/\s+/);
-    const args = parts[0] === 'node' ? parts.slice(1) : parts;
-    const label = args[args.length - 1] || cmd;
-    const r = await runNodeAsync(args);
-    doneCount += 1;
-    if (r.code !== 0) {
-      console.error(`\n[check-all] ❌ 测试失败 [${doneCount}/${testFiles.length}] ${label} (${r.elapsedMs}ms):`);
-      if (r.stdout) process.stdout.write(r.stdout);
-      if (r.stderr) process.stderr.write(r.stderr);
-      return false;
-    }
-    console.log(`[check-all]    ✔ [${doneCount}/${testFiles.length}] ${label} (${r.elapsedMs}ms)`);
-    return true;
-  });
-  if (!allTestsOk) process.exit(1);
-  console.log(`[check-all]    全部 ${testFiles.length} 组测试通过（总耗时 ${(Math.round((performance.now() - testT0) / 100) / 10)}s）`);
-}
+const testFiles = parseTestSuiteList(String(pkg.scripts?.test || ''));
+const poolRes = await runTestSuitePool(testFiles, {
+  rootDir: ROOT,
+  concurrency: TEST_CONCURRENCY,
+  serial: serialMode,
+  logPrefix: '[check-all]',
+});
+if (!poolRes.ok) process.exit(1);
+console.log(`[check-all]    全部 ${poolRes.total} 组测试通过（总耗时 ${(poolRes.elapsedMs / 1000).toFixed(1)}s）`);
 
 console.log('[check-all] 4/4 离线回放评测 (eval:replay)...');
 res = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'prompt-replay-eval.mjs')], {

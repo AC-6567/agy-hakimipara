@@ -836,6 +836,49 @@ function renderRemoteTaskStatus(cfg, st) {
   });
 }
 
+let __rtCachedAvailableModels = [];
+
+function populateRemoteTaskModelSelect(selectedModel = '', incomingModels = null) {
+  const modelEl = document.getElementById('rtModel');
+  if (!modelEl) return;
+  if (Array.isArray(incomingModels) && incomingModels.length > 0) {
+    __rtCachedAvailableModels = incomingModels;
+  }
+  const catalog = (__rtCachedAvailableModels.length > 0 ? __rtCachedAvailableModels : null)
+    || (Array.isArray(window.smhAgyCatalog) ? window.smhAgyCatalog : []);
+  const targetVal = String(selectedModel || modelEl.value || 'pro').trim() || 'pro';
+  const tierSet = new Set(['pro', 'flash', 'flash_lite']);
+  const seen = new Set(tierSet);
+  const directItems = [];
+  for (const item of catalog) {
+    const id = String(item?.id || '').trim();
+    if (!id || seen.has(id.toLowerCase())) continue;
+    seen.add(id.toLowerCase());
+    const name = String(item?.name || item?.label || id).trim();
+    directItems.push({ id, label: name && name !== id ? `${name} (${id})` : id });
+  }
+  let html = '<optgroup label="通用预设档位">'
+    + '<option value="pro">pro（强推理，推荐改代码与排查）</option>'
+    + '<option value="flash">flash（极速响应、省额度）</option>'
+    + '<option value="flash_lite">flash_lite（最省额度轻量任务）</option>'
+    + '</optgroup>';
+  const hasSavedDirect = !tierSet.has(targetVal) && !directItems.some((x) => x.id.toLowerCase() === targetVal.toLowerCase());
+  if (directItems.length > 0 || hasSavedDirect) {
+    html += '<optgroup label="客户端直选模型">';
+    if (hasSavedDirect) {
+      html += `<option value="${esc(targetVal)}">${esc(targetVal)}（当前已保存）</option>`;
+    }
+    for (const m of directItems) {
+      html += `<option value="${esc(m.id)}">${esc(m.label)}</option>`;
+    }
+    html += '</optgroup>';
+  }
+  modelEl.innerHTML = html;
+  const matchedOpt = Array.from(modelEl.options).find((o) => o.value.toLowerCase() === targetVal.toLowerCase());
+  modelEl.value = matchedOpt ? matchedOpt.value : 'pro';
+}
+window.updateRemoteTaskModelCatalog = () => populateRemoteTaskModelSelect();
+
 async function loadRemoteTaskPanel({ fillForm = true } = {}) {
   const enabledEl = document.getElementById('rtEnabled');
   if (!enabledEl) return;
@@ -843,10 +886,12 @@ async function loadRemoteTaskPanel({ fillForm = true } = {}) {
     const r = await api('/api/remote-task/config');
     if (!r || !r.ok) return;
     const cfg = r.config || {};
+    if (Array.isArray(r.availableModels) && r.availableModels.length > 0) {
+      __rtCachedAvailableModels = r.availableModels;
+    }
     if (fillForm) {
       enabledEl.checked = cfg.enabled === true;
-      const modelEl = document.getElementById('rtModel');
-      if (modelEl) modelEl.value = ['pro', 'flash', 'flash_lite'].includes(cfg.model) ? cfg.model : 'pro';
+      populateRemoteTaskModelSelect(cfg.model || 'pro', r.availableModels);
       const extraEl = document.getElementById('rtExtraAllowedIds');
       if (extraEl) extraEl.value = cfg.extraAllowedIds || '';
       const ackEl = document.getElementById('rtAckText');

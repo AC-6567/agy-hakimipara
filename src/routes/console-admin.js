@@ -752,12 +752,15 @@ export function createConsoleAdminRoutes(ctx) {
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/whitelist') {
+      const baseMode = cfg.accessMode === 'blacklist' ? 'blacklist' : 'whitelist';
       sendJson({
         allow: cfg.allow ?? { private: [], groups: [] },
         deny: cfg.deny ?? { private: [], groups: [] },
         ownerQQ: cfg.ownerQQ ?? null,
         adminQQs: Array.isArray(cfg.adminQQs) ? cfg.adminQQs : [],
-        accessMode: cfg.accessMode === 'blacklist' ? 'blacklist' : 'whitelist',
+        accessMode: baseMode,
+        groupAccessMode: (cfg.groupAccessMode ?? baseMode) === 'blacklist' ? 'blacklist' : 'whitelist',
+        privateAccessMode: (cfg.privateAccessMode ?? baseMode) === 'blacklist' ? 'blacklist' : 'whitelist',
       });
       return true;
     }
@@ -828,18 +831,23 @@ export function createConsoleAdminRoutes(ctx) {
       } else if (ownerQQ != null) {
         adminQQs = adminQQs.filter((x) => String(x) !== String(ownerQQ));
       }
-      const accessMode = body.accessMode !== undefined
-        ? (String(body.accessMode).trim().toLowerCase() === 'blacklist' ? 'blacklist' : 'whitelist')
-        : (cfg.accessMode === 'blacklist' ? 'blacklist' : 'whitelist');
-      const nextAccessCfg = { ...cfg, allow, deny, ownerQQ, adminQQs, accessMode };
+      const normMode = (v, fb) => (v !== undefined ? (String(v).trim().toLowerCase() === 'blacklist' ? 'blacklist' : 'whitelist') : fb);
+      const prevBase = cfg.accessMode === 'blacklist' ? 'blacklist' : 'whitelist';
+      const baseFallback = normMode(body.accessMode, prevBase);
+      const groupAccessMode = normMode(body.groupAccessMode, body.accessMode !== undefined ? baseFallback : normMode(cfg.groupAccessMode, prevBase));
+      const privateAccessMode = normMode(body.privateAccessMode, body.accessMode !== undefined ? baseFallback : normMode(cfg.privateAccessMode, prevBase));
+      const accessMode = body.accessMode !== undefined ? baseFallback : (groupAccessMode === privateAccessMode ? groupAccessMode : prevBase);
+      const nextAccessCfg = { ...cfg, allow, deny, ownerQQ, adminQQs, accessMode, groupAccessMode, privateAccessMode };
       file.allow = allow;
       file.deny = deny;
       file.ownerQQ = ownerQQ;
       file.adminQQs = adminQQs;
       file.accessMode = accessMode;
+      file.groupAccessMode = groupAccessMode;
+      file.privateAccessMode = privateAccessMode;
       const allowedGroups = new Set(allow.groups.map(String));
       const isProactiveGroupAllowed = (id) => {
-        if (accessMode === 'blacklist' && typeof ctx.allowed === 'function') {
+        if (groupAccessMode === 'blacklist' && typeof ctx.allowed === 'function') {
           const bare = String(id || '').replace(/^(?:qq|wechat):(?:group:)?/i, '');
           const plat = /^wechat:/i.test(String(id || '')) ? 'wechat' : 'qq';
           return Boolean(bare && ctx.allowed('group', bare, nextAccessCfg, plat));
@@ -875,10 +883,12 @@ export function createConsoleAdminRoutes(ctx) {
       cfg.ownerQQ = ownerQQ;
       cfg.adminQQs = adminQQs;
       cfg.accessMode = accessMode;
+      cfg.groupAccessMode = groupAccessMode;
+      cfg.privateAccessMode = privateAccessMode;
       ctx.reconcileSessionPolicies();
       try { ctx.sqliteMemory?.mergeOwnerAffectionNow?.(); } catch {}
-      log(`控制台：准入设置已更新（模式: ${accessMode}，群白: ${allow.groups.join(',') || '无'}，群黑: ${deny.groups.join(',') || '无'}，主管理员: ${ownerQQ ?? '未设置'}，副管理员: ${adminQQs.join(',') || '无'}）`);
-      sendJson({ ok: true, allow, deny, ownerQQ, adminQQs, accessMode });
+      log(`控制台：准入设置已更新（群模式: ${groupAccessMode}，私聊模式: ${privateAccessMode}，群白: ${allow.groups.join(',') || '无'}，群黑: ${deny.groups.join(',') || '无'}，主管理员: ${ownerQQ ?? '未设置'}，副管理员: ${adminQQs.join(',') || '无'}）`);
+      sendJson({ ok: true, allow, deny, ownerQQ, adminQQs, accessMode, groupAccessMode, privateAccessMode });
       return true;
     }
 

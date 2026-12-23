@@ -69,6 +69,7 @@ export const GPTSOVITS_SPLIT_METHODS = Object.freeze(['cut0', 'cut1', 'cut2', 'c
 
 export const DEFAULT_TTS_CONFIG = Object.freeze({
   enabled: false,
+  spontaneousSpeak: false,
   engine: 'edge',
   voice: 'zh-CN-XiaoyiNeural',
   rate: '+0%',
@@ -506,6 +507,7 @@ export function normalizeTtsConfig(raw = {}, prev = null) {
 
   return {
     enabled: merged.enabled === true,
+    spontaneousSpeak: merged.spontaneousSpeak === true,
     engine,
     voice: safeVoice,
     rate: normalizeRate(merged.rate),

@@ -303,12 +303,13 @@ function classifySinglePhraseAsSuspectedMeme(rawMsgText, {
   return null;
 }
 
-const SYSTEM_NOTICE_PREFIX_RE = /^\[(?:拍一拍|新人入群|海龟汤汤主指令|系统通知)\]/i;
+const SYSTEM_NOTICE_PREFIX_RE = /^\s*\[(?:拍一拍|新人入群|海龟汤汤主指令|系统通知|群通知|群公告|系统提示|系统消息)\]/i;
 
-function isSystemNoticeMessage(m) {
-  if (!m) return true;
+export function isSystemNoticeMessage(m) {
+  if (!m || typeof m !== 'object') return true;
+  if (m.isSystemEvent === true) return true;
   const kind = String(m.kind || '').trim().toLowerCase();
-  if (kind === 'poke' || kind === 'system' || kind === 'notice') return true;
+  if (kind === 'poke' || kind === 'welcome' || kind === 'system' || kind === 'notice') return true;
   if (String(m.sender || '').trim() === '系统') return true;
   const plain = String(m.plain || '').trim();
   const text = String(m.text || '').trim();
@@ -470,3 +471,5 @@ export function buildSuspectedMemeTurnHint(memeSniff, {
 
   return `【疑似梗先查后接】对方刚发的「${cand}」疑似网络梗/台词/圈内黑话（本地黑话库未收录），**严禁未经查梗直接按字面意思回复**！请优先单轮输出 \`<lookup type="slang" query="${cand}"/>\`（宿主会自动按「本地黑话 → "${cand}" 是什么梗 → 原话/缩写${abbrev} → 人名/实体」逐级代查；若调用工具则先 \`qq_slang_query\` 再 \`web_search\` 按同一顺序查${entityClause}）。命中梗直接顺着接，勿按字面解释；查不到就正常回或自然问一句，不要装懂。\n\n`;
 }
+
+export const isSystemNoticeMessageForMeme = isSystemNoticeMessage;

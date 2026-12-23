@@ -322,6 +322,8 @@ export function createConfigAndTokenGuard({
       ownerQQ: normalizeOwnerQQ(file.ownerQQ),
       adminQQs: normalizeAdminQQs(file.adminQQs, normalizeOwnerQQ(file.ownerQQ)),
       accessMode: normalizeAccessMode(file.accessMode),
+      groupAccessMode: file.groupAccessMode !== undefined ? normalizeAccessMode(file.groupAccessMode) : normalizeAccessMode(file.accessMode),
+      privateAccessMode: file.privateAccessMode !== undefined ? normalizeAccessMode(file.privateAccessMode) : normalizeAccessMode(file.accessMode),
       proactiveGroupIds: normalizeIdList(file.proactiveGroupIds),
       allow: {
         private: normalizeIdList(file.allow?.private ?? file.allow?.privates ?? []),
@@ -434,6 +436,7 @@ export function createConfigAndTokenGuard({
           sendSelfImage: true,
           sendGeneratedImage: true,
           sendWebImage: true,
+          sendExtractedVideo: true,
           trpgDice: true,
           reminders: true,
           music: true,
@@ -651,6 +654,7 @@ export function createConfigAndTokenGuard({
       sendSelfImage: true,
       sendGeneratedImage: true,
       sendWebImage: true,
+      sendExtractedVideo: true,
       trpgDice: true,
       reminders: true,
       music: true,
@@ -1004,7 +1008,10 @@ export function createConfigAndTokenGuard({
         || (() => { const raw = cleanWechatAccountRef(cfg?.wechat?.ownerWechatId ?? ''); return /^\d+$/.test(raw) ? raw : ''; })();
       if (ownerWx && s === ownerWx) return true;
     }
-    if (normalizeAccessMode(cfg?.accessMode) === 'blacklist') return true;
+    const effAccessMode = kind === 'group'
+      ? (cfg?.groupAccessMode !== undefined ? normalizeAccessMode(cfg.groupAccessMode) : normalizeAccessMode(cfg?.accessMode))
+      : (cfg?.privateAccessMode !== undefined ? normalizeAccessMode(cfg.privateAccessMode) : normalizeAccessMode(cfg?.accessMode));
+    if (effAccessMode === 'blacklist') return true;
     const allowList = cfg?.allow?.[kind] ?? cfg?.allow?.[kind + 's'] ?? [];
     if (allowList.length > 0) return matchesPlatformScopedList(allowList, kind, s, normPlat);
     return Boolean(cfg?.allowAllWhenEmpty);

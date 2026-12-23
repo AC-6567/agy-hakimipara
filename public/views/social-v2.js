@@ -545,7 +545,7 @@ async function loadV2Config(options = {}) {
     const ttsEl = document.getElementById('v2TtsEnabled');
   if (ttsEl) ttsEl.checked = c.voice?.tts?.enabled === true;
   if (typeof fillTtsConfigForm === 'function' && c.voice?.tts) {
-    fillTtsConfigForm(c.voice.tts);
+    fillTtsConfigForm(c.voice.tts, { allowAiSpeakTool: c.tools?.sendVoice === true, autoVoice: c.smartChime });
   }
   if (typeof fillTrpgConfigForm === 'function' && c.trpg) {
     fillTrpgConfigForm(c.trpg);
@@ -1202,7 +1202,8 @@ const V2_HUB_FEATURES = [
   { id: 'recs', cat: 'memory', name: '唤醒推荐值引导', cost: 'mid', short: '在提示词附带潜水与唤醒参考', desc: '在提示词里附带推荐的潜水/唤醒参数；关闭后猫猫完全自主判断。', el: 'v2ProvideRecommendations', body: (on) => ({ provideRecommendations: on }) },
   { id: 'sticker', cat: 'media', name: '表情包体系', cost: 'mid', short: '识别并发送群聊表情包', desc: '同步 QQ 收藏表情，让猫猫能看懂并发送表情包。', el: 'v2StickerEnabled', body: (on) => ({ sticker: { enabled: on } }) },
   { id: 'stickerBuiltin', cat: 'media', name: '启用内置表情包', cost: 'low', short: '附带插件内置三套表情包', desc: '启用插件自带内置表情（哈基米 / Gemini猫娘 / Flash）；关闭后仅用自定义目录与 QQ 收藏。', el: 'v2StickerIncludeBuiltin', body: (on) => ({ sticker: { includeBuiltinStickers: on } }) },
-  { id: 'voiceTts', cat: 'media', name: 'AI 语音条合成 (TTS)', cost: 'low', short: '把回复合成为 QQ 语音条', desc: '默认内置免费 Edge-TTS，让猫猫把口语念成 QQ 语音条发出（支持豆包 / Fish Audio Drama 3 / Gemini / BreezeBlue / GPT-SoVITS）。', el: 'v2TtsEnabled', body: (on) => ({ voice: { tts: { enabled: on } } }) },
+  { id: 'voiceTts', cat: 'media', name: 'AI 语音条合成 (TTS)', cost: 'low', short: '把回复合成为 QQ 语音条（点齿轮调音色与自动概率）', desc: '默认内置免费 Edge-TTS，开启时同步激活发语音权限，让猫猫把口语念成 QQ 语音条发出（支持豆包 / Fish Audio Drama 3 / Gemini / BreezeBlue / GPT-SoVITS）。', el: 'v2TtsEnabled', body: (on) => (on ? { voice: { enabled: true, tts: { enabled: true } }, tools: { sendVoice: true } } : { voice: { tts: { enabled: false } } }) },
+  { id: 'voiceSpontaneous', cat: 'media', name: 'AI 自主按气氛发语音', cost: 'low', short: '免喊“发语音”，聊到撒娇/早晚安/玩梗自己开口', desc: '默认关闭（你不叫她发语音时不会主动调语音工具）；开启后无需提醒，猫猫会根据聊天情绪与气氛自主调 qq_speak 开口发语音条。', el: 'v2TtsSpontaneousSpeak', body: (on) => (on ? { voice: { enabled: true, tts: { enabled: true, spontaneousSpeak: true } }, tools: { sendVoice: true } } : { voice: { tts: { spontaneousSpeak: false } } }) },
   { id: 'music', cat: 'media', name: '网易云 / QQ 音乐听歌与点歌', cost: 'low', short: '原生听歌识旋律歌词，也能搜歌发音乐卡片', desc: '解析网易云音乐与 QQ 音乐长短链/分享卡片，截取精华音轨供猫猫原生多模态收听旋律唱腔（附双语歌词与热评），同时支持猫猫主动搜歌发音乐卡片。点右侧齿轮配置试听参数与可选 VIP Cookie。', el: 'v2MusicEnabled', body: (on) => ({ tools: { music: on } }) },
   { id: 'factCheck', cat: 'media', name: '基米求真（辟谣检测）', cost: 'low', short: '联网核验消息/图片真伪', desc: '引用消息/图片/合并转发说「基米求真」自动联网核验辟谣，支持可选自动嗅探与 24h 零 Token 缓存。', el: 'v2FcEnabled', body: (on) => ({ factCheck: { enabled: on } }) },
   { id: 'trpgDice', cat: 'media', name: 'TRPG 跑团骰娘 & AI KP', cost: 'low', short: '支持骰点指令与 AI 带团', desc: '零 Token 真随机指令（.r/.ra/.sc/.st/.coc/.dnd/.jrrp）+ 大成功/大失败人设吐槽 + AI 带团工具。', el: 'v2TrpgEnabled', body: (on) => ({ trpg: { enabled: on } }) },
@@ -1290,6 +1291,7 @@ function v2HubCardHtml(f) {
     + (f.id === 'proactive' ? '<button type="button" class="v2-group-gear" data-open-proactive-groups aria-label="分群主动冒泡设置" title="按群独立设置主动冒泡" aria-controls="v2GroupProactivePage"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m10 2-.5 2.4-2 .9-2.2-.8-2 3.5L5 9.6v2.8L3.3 14l2 3.5 2.2-.8 2 .9.5 2.4h4l.5-2.4 2-.9 2.2.8 2-3.5-1.7-1.6V9.6L20.7 8l-2-3.5-2.2.8-2-.9L14 2z"/><circle cx="12" cy="11" r="3"/></svg></button>' : '')
     + (f.id === 'proactiveOwner' ? '<button type="button" class="v2-group-gear" data-open-proactive-owner aria-label="管理员私聊主动搭话调试" title="打开作息权重与事件闹钟调试页" aria-controls="v2OwnerProactivePage"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m10 2-.5 2.4-2 .9-2.2-.8-2 3.5L5 9.6v2.8L3.3 14l2 3.5 2.2-.8 2 .9.5 2.4h4l.5-2.4 2-.9 2.2.8 2-3.5-1.7-1.6V9.6L20.7 8l-2-3.5-2.2.8-2-.9L14 2z"/><circle cx="12" cy="11" r="3"/></svg></button>' : '')
     + (f.id === 'music' ? '<button type="button" class="v2-group-gear" data-open-music-config aria-label="网易云与 QQ 音乐设置" title="配置试听截取时长、可选 VIP Cookie 与链接测试" aria-controls="v2MusicConfigPage"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m10 2-.5 2.4-2 .9-2.2-.8-2 3.5L5 9.6v2.8L3.3 14l2 3.5 2.2-.8 2 .9.5 2.4h4l.5-2.4 2-.9 2.2.8 2-3.5-1.7-1.6V9.6L20.7 8l-2-3.5-2.2.8-2-.9L14 2z"/><circle cx="12" cy="11" r="3"/></svg></button>' : '')
+    + ((f.id === 'voiceTts' || f.id === 'voiceSpontaneous') ? '<button type="button" class="v2-group-gear" data-open-tts-studio aria-label="前往声线与语音设置" title="前往人格工坊配置声线、自主开口与自动发语音概率"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m10 2-.5 2.4-2 .9-2.2-.8-2 3.5L5 9.6v2.8L3.3 14l2 3.5 2.2-.8 2 .9.5 2.4h4l.5-2.4 2-.9 2.2.8 2-3.5-1.7-1.6V9.6L20.7 8l-2-3.5-2.2.8-2-.9L14 2z"/><circle cx="12" cy="11" r="3"/></svg></button>' : '')
     + `<label class="v2-switch" title="${on ? '点击关闭' : '点击开启'}"><input type="checkbox" role="switch" aria-checked="${on ? 'true' : 'false'}" data-feat-toggle="${esc(f.id)}"${on ? ' checked' : ''} aria-label="${esc(f.name)}"><span></span></label>`
     + '</div>';
 }
@@ -1682,6 +1684,13 @@ async function v2HubToggle(f, input) {
     } else {
       const src = f.input || document.getElementById(f.el);
       if (src) src.checked = on;
+      if (on && (f.id === 'voiceTts' || f.id === 'voiceSpontaneous')) {
+        for (const sel of ['#v2TtsEnabled', '#v2TtsAllowSpeakTool', '#v2Tools [data-v2-tool="sendVoice"]']) {
+          const auxEl = document.querySelector(sel);
+          if (auxEl) { auxEl.checked = true; window.__lgToggleEngine?.syncInput?.(auxEl); }
+        }
+        if (typeof syncTtsEnginePanels === 'function') syncTtsEnginePanels();
+      }
     }
     updateV2PromptOverheadCard();
     renderV2FeatureHub();

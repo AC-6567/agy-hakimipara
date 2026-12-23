@@ -174,6 +174,7 @@ const LIVE_TOOL_LABELS = Object.freeze({
   qq_send_self_image: '📸 发送自拍图',
   qq_send_generated_image: '🎨 发送生成图',
   qq_send_web_image: '🖼️ 发送网络图',
+  qq_extract_and_send_video: '🎬 提取外链视频',
   qq_codex_generate_image: '🎨 绘制图片',
   qq_list_stickers: '🗂️ 查看可用表情',
   qq_collect_sticker: '⭐ 收藏群友表情',
@@ -454,6 +455,10 @@ function extractLiveSpokenEntries(toolName, rawArgs) {
   ) {
     const desc = String(args.caption || args.text || args.prompt || args.query || args.scene || '').trim();
     return [desc ? `🎨 发送图片：${desc}` : '🎨 发送图片'];
+  }
+  if (name === 'qq_extract_and_send_video') {
+    const desc = String(args.caption || args.url || '').trim();
+    return [desc ? `🎬 提取并发送视频：${desc}` : '🎬 提取并发送外链视频'];
   }
   if (name === 'qq_send_poke') {
     return ['👉 戳了戳对方'];

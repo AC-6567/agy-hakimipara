@@ -79,7 +79,13 @@ const COMPANION_MODULES = Object.freeze({
   },
   'src/routes/social-v2-media.js': {
     after: [
+      'src/routes/social-v2-wechat-file.js',
       'src/routes/social-v2-wait-and-inspect.js',
+    ],
+  },
+  'scripts/install-local.mjs': {
+    before: [
+      'src/install-manifest.js',
     ],
   },
   'public/views/liquid-glass.js': {

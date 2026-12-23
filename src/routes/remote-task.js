@@ -53,9 +53,21 @@ export function createRemoteTaskRoutes(ctx) {
 
     if (req.method === 'GET' && url.pathname === '/api/remote-task/config') {
       const liveCfg = typeof ctx.getCfg === 'function' ? ctx.getCfg() : (ctx.cfg || {});
+      let availableModels = [];
+      if (typeof ctx.api?.fetchAvailableModels === 'function') {
+        try {
+          const fetched = await ctx.api.fetchAvailableModels({ force: false });
+          if (Array.isArray(fetched?.models)) {
+            availableModels = fetched.models
+              .filter((m) => m && typeof m.id === 'string' && m.id.trim())
+              .map((m) => ({ id: m.id.trim(), name: String(m.name || m.label || m.id).trim() }));
+          }
+        } catch {}
+      }
       sendJson({
         ok: true,
         config: normalizeRemoteTaskConfig(liveCfg?.remoteTask),
+        availableModels,
         status: runner.getStatusSnapshot(),
       });
       return true;

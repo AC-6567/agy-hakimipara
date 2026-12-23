@@ -846,7 +846,7 @@ test('8. [二期架构模块化拆分 & 前端注册表/分片组装器 & 11 核
     assert.ok(lines < maxExcl, `${rel} exceeded budget: ${lines} >= ${maxExcl}`);
   }
 
-  const installSrc = fs.readFileSync(path.join(ROOT, 'scripts/install-local.mjs'), 'utf8');
+  const installSrc = fs.readFileSync(path.join(ROOT, 'scripts/install-local.mjs'), 'utf8') + '\n' + fs.readFileSync(path.join(ROOT, 'src/install-manifest.js'), 'utf8');
   for (const requiredMod of [
     'cli-turn-executor.js',
     'client-ls-and-external-turns.js',

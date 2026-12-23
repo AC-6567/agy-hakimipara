@@ -583,11 +583,49 @@
         </label>
         <label class="setting-row u-pointer">
           <div class="setting-row-info">
-            <span class="setting-row-title">允许猫猫主动调用发语音工具（<code>qq_speak</code>）</span>
-            <div class="setting-row-desc">开启后联动勾选「AI 主动发语音」工具权限，主人让猫猫发语音条时可直接开口说话。</div>
+            <span class="setting-row-title">允许猫猫调用发语音工具（<code>qq_speak</code>）</span>
+            <div class="setting-row-desc">开启后联动激活发语音工具权限，主人或群友让猫猫发语音条时可直接开口说话。</div>
           </div>
           <div class="setting-row-ctrl"><input type="checkbox" id="v2TtsAllowSpeakTool"></div>
         </label>
+        <label class="setting-row u-pointer">
+          <div class="setting-row-info">
+            <span class="setting-row-title">允许猫猫按气氛自主开口发语音（免喊“发语音”）</span>
+            <div class="setting-row-desc">默认关闭（你不叫她发时不会主动调语音工具）；开启后聊到撒娇、早晚安、哄人或玩梗时，猫猫会自己看气氛发语音条。</div>
+          </div>
+          <div class="setting-row-ctrl"><input type="checkbox" id="v2TtsSpontaneousSpeak"></div>
+        </label>
+      </div>
+      <div class="lg-inset-box u-mt-8" id="v2TtsAutoVoiceBox">
+        <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <div>
+            <strong style="font-size:13px">日常短句按概率自动转语音（免工具自动念出短回复）</strong>
+            <div class="meta">短文字回复（不超过字数上限）按概率直接转为 QQ 语音条发出，与「发言模式」自动发语音滑块实时同步。</div>
+          </div>
+          <button type="button" class="small" id="v2TtsQuickAutoVoiceBtn" title="一键开启语音合成、自主开口开关，并设为私聊 35% / 群聊 15% 自动发语音"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.8a9 9 0 0 1 0 12.4"/></svg>一键开启日常主动发语音</button>
+        </div>
+        <div class="wake-slider-bar" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:12px 18px;margin-top:8px">
+          <div class="wake-slider-item">
+            <div class="wake-slider-head">
+              <label class="u-m-0-bold" for="v2TtsPrivAutoVoiceProb">私聊自动发语音概率</label>
+              <strong class="u-accent" id="v2TtsPrivAutoVoiceProbVal">0%</strong>
+            </div>
+            <input type="range" id="v2TtsPrivAutoVoiceProb" class="lg-slider" min="0" max="100" step="5" value="0">
+          </div>
+          <div class="wake-slider-item">
+            <div class="wake-slider-head">
+              <label class="u-m-0-bold" for="v2TtsGroupAutoVoiceProb">群聊自动发语音概率</label>
+              <strong class="u-accent" id="v2TtsGroupAutoVoiceProbVal">0%</strong>
+            </div>
+            <input type="range" id="v2TtsGroupAutoVoiceProb" class="lg-slider" min="0" max="100" step="5" value="0">
+          </div>
+          <div class="wake-slider-item">
+            <div class="wake-slider-head">
+              <label class="u-m-0-bold" for="v2TtsAutoVoiceMaxChars">自动转语音字数上限</label>
+            </div>
+            <input type="number" id="v2TtsAutoVoiceMaxChars" min="5" max="300" step="1" value="60" style="width:100%;margin-top:2px">
+          </div>
+        </div>
       </div>
       <div class="row u-mt-8">
         <label class="u-flex-1" for="v2TtsAutoVoiceTimeoutMs">自动转语音合成超时（毫秒）</label>
@@ -1284,7 +1322,14 @@
               <input type="checkbox" id="petSyncMemoryCheckbox" checked>
               <div>
                 <strong><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>悬浮桌宠 ↔ QQ ↔ 微信主人私聊三端互通猫的记忆</strong>
-                <div class="meta">桌面悬浮聊天（含截屏看屏）与手机 QQ / 微信私聊双向无缝承接记忆。</div>
+                <div class="meta">桌面悬浮聊天（含截屏看屏）与手机 QQ / 微信私聊双向共享记忆；若两端人设不同会自动隔离近期台词防串台。</div>
+              </div>
+            </label>
+            <label class="bili-switch-item">
+              <input type="checkbox" id="petFollowOwnerRoleCheckbox" checked>
+              <div>
+                <strong><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><polyline points="16 11 18 13 22 9"/></svg>自动对齐主人私聊独立角色卡（防精分串台）</strong>
+                <div class="meta">开启后，当主人 QQ / 微信私聊单独绑定了专属角色卡时，桌宠自动沿用同一人设，不再回退内置哈基米；关闭则桌宠保持全局/默认哈基米且自动隔离两边对话台词。</div>
               </div>
             </label>
             <label class="bili-switch-item">

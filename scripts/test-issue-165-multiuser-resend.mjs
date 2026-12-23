@@ -24,7 +24,7 @@ const TINY_PNG = Buffer.from([
 ]);
 
 function makeTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 }
 
 function writePng(filePath, mtimeMs) {

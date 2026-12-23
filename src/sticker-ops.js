@@ -9,11 +9,16 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { resolveFfmpeg } from './voice-core.js';
 import { sanitizeStickerText } from './sticker-lib.js';
+import {
+  tryDecodePngTo9x8Gray,
+  tryDecodePureJsTo9x8Gray,
+  tryDecodeWithSystemToolSync,
+  tryDecodeWithSystemToolAsync,
+} from './image-dhash-decoder.js';
 
 const MAX_IMPORT_FILES = 30;
 const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
@@ -34,104 +39,6 @@ export function detectImageExtension(buf) {
     return '.webp';
   }
   return '';
-}
-
-function paethPredictor(a, b, c) {
-  const p = a + b - c;
-  const pa = Math.abs(p - a);
-  const pb = Math.abs(p - b);
-  const pc = Math.abs(p - c);
-  if (pa <= pb && pa <= pc) return a;
-  if (pb <= pc) return b;
-  return c;
-}
-
-/**
- * 纯 Node 内置标准 8-bit PNG 无损解码为 9x8 灰度矩阵（无第三方 sharp/canvas 依赖时的精准降级）。
- */
-function tryDecodePngTo9x8Gray(buf) {
-  if (!Buffer.isBuffer(buf) || buf.length < 33) return null;
-  if (detectImageExtension(buf) !== '.png') return null;
-  try {
-    let pos = 8;
-    let width = 0;
-    let height = 0;
-    let bitDepth = 0;
-    let colorType = 0;
-    let interlace = 0;
-    const idatChunks = [];
-
-    while (pos + 8 <= buf.length) {
-      const len = buf.readUInt32BE(pos);
-      const type = buf.toString('ascii', pos + 4, pos + 8);
-      const dataStart = pos + 8;
-      const dataEnd = dataStart + len;
-      if (dataEnd + 4 > buf.length) break;
-      if (type === 'IHDR' && len >= 13) {
-        width = buf.readUInt32BE(dataStart);
-        height = buf.readUInt32BE(dataStart + 4);
-        bitDepth = buf[dataStart + 8];
-        colorType = buf[dataStart + 9];
-        interlace = buf[dataStart + 12];
-      } else if (type === 'IDAT') {
-        idatChunks.push(buf.subarray(dataStart, dataEnd));
-      } else if (type === 'IEND') {
-        break;
-      }
-      pos = dataEnd + 4;
-    }
-
-    if (!width || !height || width > 8192 || height > 8192 || bitDepth !== 8 || interlace !== 0 || idatChunks.length === 0) {
-      return null;
-    }
-    const channelsMap = { 0: 1, 2: 3, 4: 2, 6: 4 };
-    const bpp = channelsMap[colorType];
-    if (!bpp) return null;
-
-    const raw = zlib.inflateSync(Buffer.concat(idatChunks), { maxOutputLength: 32 * 1024 * 1024 });
-    const stride = width * bpp;
-    if (raw.length < (stride + 1) * height) return null;
-
-    const pixels = new Uint8Array(width * height);
-    let prevRow = new Uint8Array(stride);
-    for (let y = 0; y < height; y += 1) {
-      const rowOffset = y * (stride + 1);
-      const filter = raw[rowOffset];
-      const curRow = new Uint8Array(stride);
-      for (let x = 0; x < stride; x += 1) {
-        const val = raw[rowOffset + 1 + x];
-        const a = x >= bpp ? curRow[x - bpp] : 0;
-        const b = prevRow[x];
-        const c = x >= bpp ? prevRow[x - bpp] : 0;
-        if (filter === 0) curRow[x] = val;
-        else if (filter === 1) curRow[x] = (val + a) & 0xff;
-        else if (filter === 2) curRow[x] = (val + b) & 0xff;
-        else if (filter === 3) curRow[x] = (val + ((a + b) >> 1)) & 0xff;
-        else if (filter === 4) curRow[x] = (val + paethPredictor(a, b, c)) & 0xff;
-        else return null;
-      }
-      for (let px = 0; px < width; px += 1) {
-        const idx = px * bpp;
-        let lum = 0;
-        if (bpp === 1 || bpp === 2) lum = curRow[idx];
-        else lum = Math.round(0.299 * curRow[idx] + 0.587 * curRow[idx + 1] + 0.114 * curRow[idx + 2]);
-        pixels[y * width + px] = lum;
-      }
-      prevRow = curRow;
-    }
-
-    const out = new Uint8Array(9 * 8);
-    for (let gy = 0; gy < 8; gy += 1) {
-      const sy = Math.min(height - 1, Math.floor(((gy + 0.5) * height) / 8));
-      for (let gx = 0; gx < 9; gx += 1) {
-        const sx = Math.min(width - 1, Math.floor(((gx + 0.5) * width) / 9));
-        out[gy * 9 + gx] = pixels[sy * width + sx];
-      }
-    }
-    return out;
-  } catch {
-    return null;
-  }
 }
 
 function buildFfmpegSpawnSpec(ffmpegPath, args) {
@@ -272,31 +179,65 @@ function fallbackByteGrid72(buf) {
  * 计算图片 64-bit 感知差值哈希 (16 位小写 hex)。
  * 优先走标准 PNG 解码 / ffmpeg 9x8 灰度采样；无可用解码器时回退字节均值分桶。
  */
-export function computeImageDHash(buffer, { ffmpegPath = '' } = {}) {
-  if (!Buffer.isBuffer(buffer) || buffer.length === 0) return '';
-  const pngGray = tryDecodePngTo9x8Gray(buffer);
-  if (pngGray) return dhashHexFromGray72(pngGray);
+export function computeImageDHashDetailed(buffer, { ffmpegPath = '' } = {}) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) return { hash: '', pixelDecoded: false };
+  const pngGray = tryDecodePngTo9x8Gray(buffer, { maxOutputLength: 32 * 1024 * 1024 });
+  if (pngGray) return { hash: dhashHexFromGray72(pngGray), pixelDecoded: true };
 
-  const ff = ffmpegPath || resolveFfmpeg();
-  const ffGray = ff ? tryDecodeWithFfmpeg(buffer, ff) : null;
-  if (ffGray) return dhashHexFromGray72(ffGray);
+  if (ffmpegPath) {
+    const ffGray = tryDecodeWithFfmpeg(buffer, ffmpegPath);
+    if (ffGray) return { hash: dhashHexFromGray72(ffGray), pixelDecoded: true };
+  }
 
-  return dhashHexFromGray72(fallbackByteGrid72(buffer));
+  const pureGray = tryDecodePureJsTo9x8Gray(buffer);
+  if (pureGray) return { hash: dhashHexFromGray72(pureGray), pixelDecoded: true };
+
+  const ff = !ffmpegPath ? resolveFfmpeg() : '';
+  if (ff) {
+    const ffGray = tryDecodeWithFfmpeg(buffer, ff);
+    if (ffGray) return { hash: dhashHexFromGray72(ffGray), pixelDecoded: true };
+  }
+
+  const sysGray = tryDecodeWithSystemToolSync(buffer, detectImageExtension(buffer) || '.webp');
+  if (sysGray) return { hash: dhashHexFromGray72(sysGray), pixelDecoded: true };
+
+  return { hash: dhashHexFromGray72(fallbackByteGrid72(buffer)), pixelDecoded: false };
+}
+
+export async function computeImageDHashDetailedAsync(buffer, { ffmpegPath = '' } = {}) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) return { hash: '', pixelDecoded: false };
+  const pngGray = tryDecodePngTo9x8Gray(buffer, { maxOutputLength: 32 * 1024 * 1024 });
+  if (pngGray) return { hash: dhashHexFromGray72(pngGray), pixelDecoded: true };
+
+  if (ffmpegPath) {
+    const ffGray = await tryDecodeWithFfmpegAsync(buffer, ffmpegPath);
+    if (ffGray) return { hash: dhashHexFromGray72(ffGray), pixelDecoded: true };
+  }
+
+  const pureGray = tryDecodePureJsTo9x8Gray(buffer);
+  if (pureGray) return { hash: dhashHexFromGray72(pureGray), pixelDecoded: true };
+
+  const ff = !ffmpegPath ? resolveFfmpeg() : '';
+  if (ff) {
+    const ffGray = await tryDecodeWithFfmpegAsync(buffer, ff);
+    if (ffGray) return { hash: dhashHexFromGray72(ffGray), pixelDecoded: true };
+  }
+
+  const sysGray = await tryDecodeWithSystemToolAsync(buffer, detectImageExtension(buffer) || '.webp');
+  if (sysGray) return { hash: dhashHexFromGray72(sysGray), pixelDecoded: true };
+
+  return { hash: dhashHexFromGray72(fallbackByteGrid72(buffer)), pixelDecoded: false };
+}
+
+export function computeImageDHash(buffer, opts = {}) {
+  return computeImageDHashDetailed(buffer, opts).hash;
 }
 
 /**
- * 异步非阻塞版 64-bit 感知差值哈希计算（使用 execFile 避免阻塞主事件循环）。
+ * 异步非阻塞版 64-bit 感知差值哈希计算（优先纯内存解码 PNG/JPEG/GIF/BMP，WebP 按需异步走 ffmpeg/sips）。
  */
-export async function computeImageDHashAsync(buffer, { ffmpegPath = '' } = {}) {
-  if (!Buffer.isBuffer(buffer) || buffer.length === 0) return '';
-  const pngGray = tryDecodePngTo9x8Gray(buffer);
-  if (pngGray) return dhashHexFromGray72(pngGray);
-
-  const ff = ffmpegPath || resolveFfmpeg();
-  const ffGray = ff ? await tryDecodeWithFfmpegAsync(buffer, ff) : null;
-  if (ffGray) return dhashHexFromGray72(ffGray);
-
-  return dhashHexFromGray72(fallbackByteGrid72(buffer));
+export async function computeImageDHashAsync(buffer, opts = {}) {
+  return (await computeImageDHashDetailedAsync(buffer, opts)).hash;
 }
 
 export function hammingDistanceHex(a, b) {
@@ -450,7 +391,8 @@ export function importStickerBatch({
     }
 
     const md5 = crypto.createHash('md5').update(buf).digest('hex').toUpperCase();
-    const dhash = computeImageDHash(buf, { ffmpegPath });
+    const dhashInfo = computeImageDHashDetailed(buf, { ffmpegPath });
+    const dhash = dhashInfo.hash;
 
     const dup = pool.find((e) => {
       if (e?.md5 && String(e.md5).toUpperCase() === md5) return true;
@@ -478,6 +420,7 @@ export function importStickerBatch({
       url: `local://${rel}`,
       md5,
       dhash,
+      ...(dhashInfo.pixelDecoded ? { dhashVer: 2 } : {}),
       desc: sanitizeStickerText(`${safePack} ${stem.replace(/[_-]+/g, ' ')}`, 120),
       tags: [safePack, ...stem.split(/[_-]+/).filter((t) => t && t.length <= 20)].slice(0, 8),
       source: 'manual',
@@ -545,7 +488,8 @@ export async function importStickerBatchAsync({
     }
 
     const md5 = crypto.createHash('md5').update(buf).digest('hex').toUpperCase();
-    const dhash = await computeImageDHashAsync(buf, { ffmpegPath });
+    const dhashInfo = await computeImageDHashDetailedAsync(buf, { ffmpegPath });
+    const dhash = dhashInfo.hash;
 
     const dup = pool.find((e) => {
       if (e?.md5 && String(e.md5).toUpperCase() === md5) return true;
@@ -574,6 +518,7 @@ export async function importStickerBatchAsync({
       url: `local://${rel}`,
       md5,
       dhash,
+      ...(dhashInfo.pixelDecoded ? { dhashVer: 2 } : {}),
       desc: sanitizeStickerText(`${safePack} ${stem.replace(/[_-]+/g, ' ')}`, 120),
       tags: [safePack, ...stem.split(/[_-]+/).filter((t) => t && t.length <= 20)].slice(0, 8),
       source: 'manual',

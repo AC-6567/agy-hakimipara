@@ -274,7 +274,7 @@ export function createWhaleWeChatBridgeInstance({
     getOwnerInteropContext,
     onOwnerCrossChannelBubble: (k, dir, txt) => {
       if (isOwnerWechatSessionKey(k)) {
-        desktopPetRuntime?.notifyCrossChannelOwnerMessage?.({ channel: 'wechat', direction: dir, text: txt });
+        desktopPetRuntime?.notifyCrossChannelOwnerMessage?.({ channel: 'wechat', sourceKey: k, direction: dir, text: txt });
       }
     },
     resolveSessionRole,
@@ -474,6 +474,7 @@ export function launchBridgeConsoleServer(ctx) {
     currentRoleHintV2,
     resolveSessionRole,
     readRoleState,
+    ownerContext,
     getSelfUserId,
     getSelfDisplayName,
     allowed,
@@ -661,5 +662,111 @@ export function createGracefulShutdownController({
   return {
     gracefulStopAllSubsystems,
     exitBridgeGracefully,
+  };
+}
+
+export const SESSION_WAKE_PRESETS = Object.freeze({
+  at_only: Object.freeze({ label: '仅@唤醒', mode: 'diving', atMention: true, nameMention: false, keywordsFromGlobal: false, question: false, poke: false, anyMessage: false, probability: 0, proactiveDisabled: true }),
+  eco: Object.freeze({ label: '极简省流', mode: 'diving', atMention: true, nameMention: true, keywordsFromGlobal: false, question: false, poke: false, anyMessage: false, probability: 0.02, proactiveDisabled: true }),
+  balanced: Object.freeze({ label: '日常均衡', mode: 'diving', atMention: true, nameMention: true, keywordsFromGlobal: true, question: false, poke: true, anyMessage: false, probability: 0.05, proactiveDisabled: false }),
+  lively: Object.freeze({ label: '活跃群聊', mode: 'diving', atMention: true, nameMention: true, keywordsFromGlobal: true, question: true, poke: true, anyMessage: false, probability: 0.3, proactiveDisabled: false }),
+});
+
+export function createModelCatalogAndWakeGuards({
+  getApi,
+  getCfg,
+  getSocialV2,
+  getBot,
+  getWechatBot,
+  resolveSessionPlatform,
+  isPrivateSessionKey,
+  hasExplicitEndV2,
+  normalizeSpeakerIdsV2,
+  defaultWakeConfigV2,
+  refreshDefaultWakeConfigV2,
+  saveSocialV2State,
+  setupSleepTimerV2,
+  log,
+}) {
+  async function fetchModelCatalog() {
+    const api = getApi();
+    try {
+      return await api.callUnary('session.modelCatalog', {});
+    } catch (error) {
+      const message = String(error?.message ?? error);
+      if (!/not.?found|unknown|unsupported|404|invalid server-response/i.test(message)) throw error;
+      return api.callUnary('session.models', {});
+    }
+  }
+
+  function resolveBotForMedia(media, opts) {
+    const fileRef = String(media?.file || '');
+    const hasSessionKey = Boolean(opts?.sessionKey && String(opts.sessionKey).trim());
+    let resolved = null;
+    if (hasSessionKey) {
+      resolved = resolveSessionPlatform(opts.sessionKey);
+      if (!resolved.ok) return null;
+    }
+    if (fileRef.startsWith('wximg_')) {
+      if (resolved && resolved.platform !== 'wechat') return null;
+      return getWechatBot() || null;
+    }
+    if (resolved) return resolved.platform === 'wechat' ? (getWechatBot() || null) : getBot();
+    return getBot();
+  }
+
+  function refreshAllDefaultWakeConfigsV2() {
+    let changed = false;
+    for (const [key, st] of getSocialV2().conversations.entries()) {
+      if (refreshDefaultWakeConfigV2(st, key)) changed = true;
+    }
+    if (changed) saveSocialV2State();
+    return changed;
+  }
+
+  function preSleepWaitBlockedV2(st, key = '') {
+    if (!st) return false;
+    const effectiveKey = String(key || st?.key || '').trim();
+    if (effectiveKey && isPrivateSessionKey(effectiveKey)) return false;
+    const w = getCfg().socialV2?.wake ?? {};
+    if (w.preSleepWaitEnabled === false) return false;
+    if (hasExplicitEndV2(st)) return false;
+    const waitMs = Math.max(0, Number(w.preSleepWaitMs) || 300000);
+    const now = Date.now();
+    if ((st.lastIncomingAt || 0) && now - st.lastIncomingAt >= waitMs) return false;
+    if (st.preSleepWaitSatisfiedAt && (!st.lastIncomingAt || st.lastIncomingAt <= st.preSleepWaitSatisfiedAt)) return false;
+    if (st.preSleepWaitObservedAt && (!st.lastIncomingAt || st.lastIncomingAt <= st.preSleepWaitObservedAt)) return false;
+    return true;
+  }
+
+  function ensureWakeableV2(st, opts = {}) {
+    if (!st || !st.wakeConfig) return;
+    const key = opts.key || st.key;
+    const wc = st.wakeConfig;
+    if (!wc.triggers || typeof wc.triggers !== 'object') wc.triggers = {};
+    const tr = wc.triggers;
+    tr.speakerIds = normalizeSpeakerIdsV2(tr.speakerIds);
+    const timed = !wc.infinite && wc.sleepUntil && Number.isFinite(Date.parse(wc.sleepUntil)) && Date.parse(wc.sleepUntil) > Date.now();
+    const wakeable = wc.mode === 'active' || tr.anyMessage || tr.atMention || tr.nameMention || tr.poke
+      || (Array.isArray(tr.keywords) && tr.keywords.length > 0) || tr.question || Number(tr.probability) > 0
+      || tr.speakerIds.length > 0 || timed;
+    if (!wakeable) {
+      if (st.sleepTimer) {
+        clearTimeout(st.sleepTimer);
+        st.sleepTimer = null;
+      }
+      st.wakeConfig = defaultWakeConfigV2(key);
+      if (!opts.skipSave) saveSocialV2State(key ? { key } : undefined);
+      if (key) setupSleepTimerV2(key);
+      log('[reserved2] 唤醒配置无任何触发条件，已重置为默认配置，避免永眠');
+    }
+  }
+
+  return {
+    fetchModelCatalog,
+    resolveBotForMedia,
+    refreshAllDefaultWakeConfigsV2,
+    preSleepWaitBlockedV2,
+    ensureWakeableV2,
   };
 }

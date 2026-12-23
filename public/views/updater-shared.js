@@ -756,6 +756,8 @@ function fillSmartChimeForm(scRaw) {
   setSliderPctVal('v2ScChimeProb', sc.chimeProbability, 20);
   setSliderPctVal('v2ScPrivVoiceProb', sc.privateAutoVoiceProb, 0);
   setSliderPctVal('v2ScGroupVoiceProb', sc.groupAutoVoiceProb, 0);
+  setSliderPctVal('v2TtsPrivAutoVoiceProb', sc.privateAutoVoiceProb, 0);
+  setSliderPctVal('v2TtsGroupAutoVoiceProb', sc.groupAutoVoiceProb, 0);
   setSliderPctVal('v2ScPrivStickerProb', sc.privateAutoStickerProb, 25);
   setSliderPctVal('v2ScGroupStickerProb', sc.groupAutoStickerProb, 20);
   const thEl = document.getElementById('v2ScTopicThreshold');
@@ -778,9 +780,11 @@ function fillSmartChimeForm(scRaw) {
   setNumVal('v2ScBurstWindowSec', sc.burstWindowSec, 120);
   setNumVal('v2ScNoOwnerBrake', sc.noOwnerStreakBrake, 6);
   setNumVal('v2ScAutoVoiceMaxChars', sc.autoVoiceMaxChars, 60);
+  setNumVal('v2TtsAutoVoiceMaxChars', sc.autoVoiceMaxChars, 60);
   setNumVal('v2ScNightStart', sc.nightQuietStartHour, 1);
   setNumVal('v2ScNightEnd', sc.nightQuietEndHour, 8);
   syncSmartChimeSliderLabels();
+  if (typeof syncTtsSliderLabels === 'function') syncTtsSliderLabels();
 }
 
 function collectWakeSlidersPayload(forceSyncMode = true) {
@@ -1023,6 +1027,8 @@ function applySavedWhitelistSnapshot(w) {
   const ownerStr = w.ownerQQ != null ? String(w.ownerQQ).trim() : '';
   const admArr = (Array.isArray(w.adminQQs) ? w.adminQQs : []).map((x) => String(x).trim()).filter((x) => x && x !== ownerStr);
   const accessMode = w.accessMode === 'blacklist' ? 'blacklist' : 'whitelist';
+  const groupAccessMode = (w.groupAccessMode ?? accessMode) === 'blacklist' ? 'blacklist' : 'whitelist';
+  const privateAccessMode = (w.privateAccessMode ?? accessMode) === 'blacklist' ? 'blacklist' : 'whitelist';
   const gArr = (w.allow?.groups || []).map((x) => String(x).trim()).filter(Boolean);
   const pArr = (w.allow?.private || []).map((x) => String(x).trim()).filter(Boolean);
   const dgArr = (w.deny?.groups ?? wlSavedState.denyGroups ?? []).map ? (w.deny?.groups || []).map((x) => String(x).trim()).filter(Boolean) : [...(wlSavedState.denyGroups || [])];
@@ -1031,6 +1037,8 @@ function applySavedWhitelistSnapshot(w) {
     ownerQQ: ownerStr,
     adminQQs: new Set(admArr),
     accessMode,
+    groupAccessMode,
+    privateAccessMode,
     groups: new Set(gArr),
     privates: new Set(pArr),
     denyGroups: new Set(dgArr),
@@ -1041,13 +1049,17 @@ function applySavedWhitelistSnapshot(w) {
     const ownerEl = document.getElementById('obOwnerQQ');
     const admEl = document.getElementById('obAdminQQs');
     const modeEl = document.getElementById('obAccessMode');
+    const gModeEl = document.getElementById('obGroupAccessMode');
+    const pModeEl = document.getElementById('obPrivateAccessMode');
     const gEl = document.getElementById('obAllowGroups');
     const pEl = document.getElementById('obAllowPrivate');
     const dgEl = document.getElementById('obDenyGroups');
     const dpEl = document.getElementById('obDenyPrivate');
     if (ownerEl && document.activeElement !== ownerEl) ownerEl.value = ownerStr;
     if (admEl && document.activeElement !== admEl) admEl.value = admArr.join(', ');
-    if (modeEl && document.activeElement !== modeEl) modeEl.value = accessMode;
+    if (modeEl) modeEl.value = accessMode;
+    if (gModeEl && document.activeElement !== gModeEl) gModeEl.value = groupAccessMode;
+    if (pModeEl && document.activeElement !== pModeEl) pModeEl.value = privateAccessMode;
     if (gEl && document.activeElement !== gEl) gEl.value = gArr.join(', ');
     if (pEl && document.activeElement !== pEl) pEl.value = pArr.join(', ');
     if (dgEl && document.activeElement !== dgEl) dgEl.value = dgArr.join(', ');
@@ -1067,13 +1079,15 @@ function computeWlDirty() {
   if (!wlSavedState.loaded) return false;
   const curOwner = String(document.getElementById('obOwnerQQ')?.value || '').trim();
   const curAdmins = new Set([...parseCsvIdSet('obAdminQQs')].filter((x) => x !== curOwner));
-  const curMode = document.getElementById('obAccessMode')?.value === 'blacklist' ? 'blacklist' : 'whitelist';
+  const curGroupMode = (document.getElementById('obGroupAccessMode') || document.getElementById('obAccessMode'))?.value === 'blacklist' ? 'blacklist' : 'whitelist';
+  const curPrivateMode = (document.getElementById('obPrivateAccessMode') || document.getElementById('obAccessMode'))?.value === 'blacklist' ? 'blacklist' : 'whitelist';
   const curGroups = parseCsvIdSet('obAllowGroups');
   const curPrivates = parseCsvIdSet('obAllowPrivate');
   const curDenyGroups = parseCsvIdSet('obDenyGroups');
   const curDenyPrivates = parseCsvIdSet('obDenyPrivate');
   return curOwner !== wlSavedState.ownerQQ
-    || curMode !== (wlSavedState.accessMode || 'whitelist')
+    || curGroupMode !== (wlSavedState.groupAccessMode || wlSavedState.accessMode || 'whitelist')
+    || curPrivateMode !== (wlSavedState.privateAccessMode || wlSavedState.accessMode || 'whitelist')
     || !setsEqual(curAdmins, wlSavedState.adminQQs || new Set())
     || !setsEqual(curGroups, wlSavedState.groups)
     || !setsEqual(curPrivates, wlSavedState.privates)
@@ -1093,14 +1107,15 @@ function syncWlSaveBar() {
     bar.classList.toggle('is-dirty', dirty);
   }
   if (dirty && hint) {
-    const isBl = document.getElementById('obAccessMode')?.value === 'blacklist';
-    const gCnt = parseCsvIdSet(isBl ? 'obDenyGroups' : 'obAllowGroups').size;
-    const pCnt = parseCsvIdSet(isBl ? 'obDenyPrivate' : 'obAllowPrivate').size;
+    const gBl = (document.getElementById('obGroupAccessMode') || document.getElementById('obAccessMode'))?.value === 'blacklist';
+    const pBl = (document.getElementById('obPrivateAccessMode') || document.getElementById('obAccessMode'))?.value === 'blacklist';
+    const gCnt = parseCsvIdSet(gBl ? 'obDenyGroups' : 'obAllowGroups').size;
+    const pCnt = parseCsvIdSet(pBl ? 'obDenyPrivate' : 'obAllowPrivate').size;
     const curOwner = String(document.getElementById('obOwnerQQ')?.value || '').trim();
     const admCnt = [...parseCsvIdSet('obAdminQQs')].filter((x) => x !== curOwner).length;
-    hint.textContent = isBl
-      ? `准入设置有未保存修改（黑名单模式 · 已拉黑 ${gCnt} 个群、${pCnt} 位好友${curOwner ? ` · 主管 ${curOwner}` : ''}${admCnt ? ` · 副管 ${admCnt} 人` : ''}）`
-      : `准入设置有未保存修改（白名单模式 · 已启用 ${gCnt} 个群、${pCnt} 位好友${curOwner ? ` · 主管 ${curOwner}` : ''}${admCnt ? ` · 副管 ${admCnt} 人` : ''}）`;
+    const gText = gBl ? `群黑名单（拉黑 ${gCnt} 群）` : `群白名单（启用 ${gCnt} 群）`;
+    const pText = pBl ? `私聊黑名单（拉黑 ${pCnt} 人）` : `私聊白名单（启用 ${pCnt} 人）`;
+    hint.textContent = `准入设置有未保存修改（${gText} · ${pText}${curOwner ? ` · 主管 ${curOwner}` : ''}${admCnt ? ` · 副管 ${admCnt} 人` : ''}）`;
   }
 }
 
@@ -1108,6 +1123,8 @@ function revertWhitelistDraft() {
   const ownerEl = document.getElementById('obOwnerQQ');
   const admEl = document.getElementById('obAdminQQs');
   const modeEl = document.getElementById('obAccessMode');
+  const gModeEl = document.getElementById('obGroupAccessMode');
+  const pModeEl = document.getElementById('obPrivateAccessMode');
   const gEl = document.getElementById('obAllowGroups');
   const pEl = document.getElementById('obAllowPrivate');
   const dgEl = document.getElementById('obDenyGroups');
@@ -1115,6 +1132,8 @@ function revertWhitelistDraft() {
   if (ownerEl) ownerEl.value = wlSavedState.ownerQQ || '';
   if (admEl) admEl.value = [...(wlSavedState.adminQQs || [])].join(', ');
   if (modeEl) modeEl.value = wlSavedState.accessMode || 'whitelist';
+  if (gModeEl) gModeEl.value = wlSavedState.groupAccessMode || wlSavedState.accessMode || 'whitelist';
+  if (pModeEl) pModeEl.value = wlSavedState.privateAccessMode || wlSavedState.accessMode || 'whitelist';
   if (gEl) gEl.value = [...wlSavedState.groups].join(', ');
   if (pEl) pEl.value = [...wlSavedState.privates].join(', ');
   if (dgEl) dgEl.value = [...(wlSavedState.denyGroups || [])].join(', ');
@@ -1281,7 +1300,9 @@ async function saveWhitelistChanges() {
   const splitIds = (v) => String(v || '').split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
   const ownerRaw = String(document.getElementById('obOwnerQQ')?.value || '').trim();
   const adminQQsList = splitIds(document.getElementById('obAdminQQs')?.value);
-  const accessMode = document.getElementById('obAccessMode')?.value === 'blacklist' ? 'blacklist' : 'whitelist';
+  const groupAccessMode = (document.getElementById('obGroupAccessMode') || document.getElementById('obAccessMode'))?.value === 'blacklist' ? 'blacklist' : 'whitelist';
+  const privateAccessMode = (document.getElementById('obPrivateAccessMode') || document.getElementById('obAccessMode'))?.value === 'blacklist' ? 'blacklist' : 'whitelist';
+  const accessMode = groupAccessMode === privateAccessMode ? groupAccessMode : (wlSavedState.accessMode || 'whitelist');
   const groupsList = splitIds(document.getElementById('obAllowGroups')?.value);
   const privateList = splitIds(document.getElementById('obAllowPrivate')?.value);
   const denyGroupsList = splitIds(document.getElementById('obDenyGroups')?.value);
@@ -1290,6 +1311,8 @@ async function saveWhitelistChanges() {
     ownerQQ: ownerRaw || null,
     adminQQs: adminQQsList,
     accessMode,
+    groupAccessMode,
+    privateAccessMode,
     allow: { groups: groupsList, private: privateList },
     deny: { groups: denyGroupsList, private: denyPrivateList },
   };
@@ -1301,6 +1324,8 @@ async function saveWhitelistChanges() {
         ownerQQ: r.ownerQQ !== undefined ? r.ownerQQ : (ownerRaw || null),
         adminQQs: r.adminQQs || adminQQsList,
         accessMode: r.accessMode || accessMode,
+        groupAccessMode: r.groupAccessMode || groupAccessMode,
+        privateAccessMode: r.privateAccessMode || privateAccessMode,
         allow: r.allow || { groups: groupsList, private: privateList },
         deny: r.deny || { groups: denyGroupsList, private: denyPrivateList },
       });
@@ -1350,7 +1375,7 @@ document.getElementById('obLoadContactsBtn')?.addEventListener('click', () => vo
 document.getElementById('obSaveWhitelistBtn')?.addEventListener('click', () => void saveWhitelistChanges());
 document.getElementById('wlSaveBtn')?.addEventListener('click', () => void saveWhitelistChanges());
 document.getElementById('wlRevertBtn')?.addEventListener('click', revertWhitelistDraft);
-['obOwnerQQ', 'obAdminQQs', 'obAllowGroups', 'obAllowPrivate', 'obDenyGroups', 'obDenyPrivate', 'obAccessMode'].forEach((inputId) => {
+['obOwnerQQ', 'obAdminQQs', 'obAllowGroups', 'obAllowPrivate', 'obDenyGroups', 'obDenyPrivate', 'obAccessMode', 'obGroupAccessMode', 'obPrivateAccessMode'].forEach((inputId) => {
   const el = document.getElementById(inputId);
   if (!el) return;
   const evtName = el.tagName === 'SELECT' ? 'change' : 'input';
@@ -1855,8 +1880,10 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
     statusMsgEl.textContent = `⏳ 正在从 GitHub (${targetApplyBranch}) 下载最新代码、校验完整性并同步插件目录（约需 5~25 秒，请勿关闭）…`;
     statusMsgEl.className = 'meta';
     let pollStopped = false;
+    let progressPollInFlight = false;
     const progressPollTimer = setInterval(async () => {
-      if (pollStopped) return;
+      if (pollStopped || progressPollInFlight || document.hidden) return;
+      progressPollInFlight = true;
       try {
         const pr = await api('/api/system/update-progress');
         const p = pr?.progress;

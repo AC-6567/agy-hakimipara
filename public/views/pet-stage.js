@@ -562,21 +562,66 @@
     }
   });
 
-  // ── 启动加载与 SSE 实时订阅 ──
+  // ── 启动加载与 SSE 实时订阅（带指数退避、后台标签页暂停与卸载清理） ──
+  const SSE_BASE_RETRY_MS = 3500;
+  const SSE_MAX_RETRY_MS = 30000;
+  let sseRetryMs = SSE_BASE_RETRY_MS;
+  let activeSse = null;
+  let sseReconnectTimer = null;
+
+  function teardownSse() {
+    if (sseReconnectTimer) {
+      clearTimeout(sseReconnectTimer);
+      sseReconnectTimer = null;
+    }
+    if (activeSse) {
+      try { activeSse.close(); } catch {}
+      activeSse = null;
+    }
+  }
+
+  function scheduleSseReconnect() {
+    if (sseReconnectTimer || document.hidden) return;
+    const delay = sseRetryMs;
+    sseRetryMs = Math.min(SSE_MAX_RETRY_MS, sseRetryMs * 2);
+    sseReconnectTimer = setTimeout(() => {
+      sseReconnectTimer = null;
+      connectSse();
+    }, delay);
+  }
+
   function connectSse() {
+    if (document.hidden) return;
+    teardownSse();
     const u = attachAuthParams(new URL('/api/pet/events', window.location.origin));
     const es = new EventSource(u.toString());
+    activeSse = es;
+    es.onopen = () => {
+      sseRetryMs = SSE_BASE_RETRY_MS;
+    };
     es.addEventListener('state', (ev) => {
+      sseRetryMs = SSE_BASE_RETRY_MS;
       try { applyStatusSnapshot(JSON.parse(ev.data)); } catch {}
     });
     es.addEventListener('bubble', (ev) => {
+      sseRetryMs = SSE_BASE_RETRY_MS;
       try { showBubble(JSON.parse(ev.data)); } catch {}
     });
     es.onerror = () => {
-      es.close();
-      setTimeout(connectSse, 3500);
+      if (activeSse === es) activeSse = null;
+      try { es.close(); } catch {}
+      scheduleSseReconnect();
     };
   }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !activeSse && !sseReconnectTimer) {
+      sseRetryMs = SSE_BASE_RETRY_MS;
+      connectSse();
+    }
+  });
+  window.addEventListener('pagehide', teardownSse);
+  window.addEventListener('beforeunload', teardownSse);
 
   void petApi('/api/pet/status').then((snap) => {
     if (snap?.ok) {

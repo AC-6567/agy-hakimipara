@@ -17,6 +17,62 @@ const STATIC_ASSET_GZIP_CACHE = new Map();
 const MAX_STATIC_GZIP_ENTRIES = 64;
 const STATIC_ASSET_STAT_TTL_MS = 1500;
 
+const CONSOLE_INDEX_PAYLOAD_CACHE = new Map();
+const MAX_CONSOLE_INDEX_CACHE_ENTRIES = 8;
+
+export function getCachedConsoleIndexPayload(htmlString, cacheKey = '') {
+  const htmlStr = String(htmlString ?? '');
+  const contentHash = crypto.createHash('sha1').update(htmlStr, 'utf8').digest('hex').slice(0, 16);
+  const fullKey = `${cacheKey}|${contentHash}`;
+  const hit = CONSOLE_INDEX_PAYLOAD_CACHE.get(fullKey);
+  if (hit) return hit;
+  const raw = Buffer.from(htmlStr, 'utf8');
+  const gz = raw.length >= 1024 ? zlib.gzipSync(raw, { level: 6 }) : null;
+  let br = null;
+  if (raw.length >= 1024 && typeof zlib.brotliCompressSync === 'function') {
+    try {
+      br = zlib.brotliCompressSync(raw, {
+        params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
+      });
+    } catch {}
+  }
+  const entry = {
+    etag: `W/"${contentHash}"`,
+    hash: contentHash,
+    raw,
+    gz,
+    br,
+  };
+  if (CONSOLE_INDEX_PAYLOAD_CACHE.size >= MAX_CONSOLE_INDEX_CACHE_ENTRIES) {
+    const oldest = CONSOLE_INDEX_PAYLOAD_CACHE.keys().next().value;
+    if (oldest !== undefined) CONSOLE_INDEX_PAYLOAD_CACHE.delete(oldest);
+  }
+  CONSOLE_INDEX_PAYLOAD_CACHE.set(fullKey, entry);
+  return entry;
+}
+
+export function ifNoneMatchHit(ifNoneMatchHeader, entry) {
+  if (!ifNoneMatchHeader || !entry?.hash) return false;
+  const raw = String(ifNoneMatchHeader).trim();
+  if (!raw) return false;
+  if (raw === '*') return true;
+  return raw.split(',').some((part) => {
+    const clean = part.trim().replace(/^W\//i, '').replace(/^"|"$/g, '');
+    return clean === entry.hash;
+  });
+}
+
+export function selectPrecompressedConsolePayload(req, entry) {
+  const acceptEnc = String(req?.headers?.['accept-encoding'] || '');
+  if (entry?.br && /\bbr\b/i.test(acceptEnc) && !/\bbr\s*;\s*q=0(?:\.0+)?\b/i.test(acceptEnc)) {
+    return { body: entry.br, encoding: 'br' };
+  }
+  if (entry?.gz && /\bgzip\b/i.test(acceptEnc) && !/\bgzip\s*;\s*q=0(?:\.0+)?\b/i.test(acceptEnc)) {
+    return { body: entry.gz, encoding: 'gzip' };
+  }
+  return { body: entry.raw, encoding: '' };
+}
+
 export function negotiateGzipPayload(req, rawPayload, minBytes = 1024) {
   const buf = Buffer.isBuffer(rawPayload) ? rawPayload : Buffer.from(String(rawPayload ?? ''), 'utf8');
   const acceptEnc = String(req?.headers?.['accept-encoding'] || '');
@@ -451,6 +507,7 @@ export function startConsoleServerRuntime(deps) {
     normalizeOwnerProactiveSchedule,
     stripHiddenProactiveTags,
     sendWebImageV2,
+    sendExtractedVideoV2,
     resolveSessionRole,
     setSessionRoleOverride,
     setInitialPrompt,
@@ -1002,6 +1059,7 @@ export function startConsoleServerRuntime(deps) {
     normalizeOwnerProactiveSchedule,
     stripHiddenProactiveTags,
     sendWebImageV2,
+    sendExtractedVideoV2,
     resolveSessionRole,
     setSessionRoleOverride,
     get sessionEpoch() { return getSessionEpoch(); },
@@ -1653,8 +1711,18 @@ export function startConsoleServerRuntime(deps) {
               pageHeaders['set-cookie'] = `__cat_sidecar_tok=${encodeURIComponent(runtimeSidecarToken)}; HttpOnly; SameSite=Strict; Path=/`;
             }
           }
-          const { body: htmlOut, gzipped: htmlGz } = negotiateGzipPayload(req, html, 1024);
-          res.writeHead(200, { ...pageHeaders, vary: 'Accept-Encoding', ...(htmlGz ? { 'content-encoding': 'gzip' } : {}) });
+          const entry = getCachedConsoleIndexPayload(html, `${verSuffix}:${isSidecarReq ? 1 : 0}:${boundBridgePort}`);
+          const hasSetCookie = Boolean(pageHeaders['set-cookie']);
+          const cacheHeaders = hasSetCookie
+            ? pageHeaders
+            : { ...pageHeaders, 'cache-control': 'no-cache, must-revalidate', etag: entry.etag };
+          if (!hasSetCookie && ifNoneMatchHit(req.headers['if-none-match'], entry)) {
+            res.writeHead(304, { ...cacheHeaders, vary: 'Accept-Encoding' });
+            res.end();
+            return;
+          }
+          const { body: htmlOut, encoding } = selectPrecompressedConsolePayload(req, entry);
+          res.writeHead(200, { ...cacheHeaders, vary: 'Accept-Encoding', ...(encoding ? { 'content-encoding': encoding } : {}) });
           res.end(htmlOut);
         } catch {
           res.writeHead(500, pageHeaders);
@@ -1716,6 +1784,8 @@ export function startConsoleServerRuntime(deps) {
           ownerQQ: cfg.ownerQQ ?? null,
           adminQQs: cfg.adminQQs ?? [],
           accessMode: cfg.accessMode === 'blacklist' ? 'blacklist' : 'whitelist',
+          groupAccessMode: (cfg.groupAccessMode ?? cfg.accessMode) === 'blacklist' ? 'blacklist' : 'whitelist',
+          privateAccessMode: (cfg.privateAccessMode ?? cfg.accessMode) === 'blacklist' ? 'blacklist' : 'whitelist',
           allowGroups: cfg.allow?.groups ?? [],
           allowPrivate: cfg.allow?.private ?? [],
           denyGroups: cfg.deny?.groups ?? [],

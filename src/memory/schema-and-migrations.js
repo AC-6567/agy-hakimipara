@@ -230,6 +230,15 @@ export function initSqliteMemorySchema(db, log = () => {}) {
 
   // Old records have no trustworthy direct-vs-quoted provenance.
   ensureColumns('raw_events', [['habit_evidence', 'INTEGER NOT NULL DEFAULT 0']]);
+  ensureColumns('memory_embeddings', [['vector_blob', 'BLOB']]);
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS trg_mem_emb_json_sync
+    AFTER UPDATE OF vector_json ON memory_embeddings
+    WHEN OLD.vector_blob IS NOT NULL AND NEW.vector_blob IS OLD.vector_blob AND NEW.vector_json <> OLD.vector_json
+    BEGIN
+      UPDATE memory_embeddings SET vector_blob = NULL WHERE fact_id = NEW.fact_id;
+    END;
+  `);
 
   ensureColumns('memory_facts', [
     ['category', "TEXT NOT NULL DEFAULT '其他'"],

@@ -6,6 +6,7 @@ const DAY = 24 * HOUR;
 export function createExtensionScheduler({
   extensionManager, getCfg, getSocialV2, isOwnerQqSessionKey, allowed,
   isSessionAllowedInCurrentMode, hasKnownTokenFragment, sendToQQ,
+  recordExtensionHistoryV2 = null, appendActivity = null,
   log = () => {}, nowFn = () => Date.now(),
   intervalMs = 60_000, initialDelayMs = 15_000,
 }) {
@@ -54,7 +55,7 @@ export function createExtensionScheduler({
         if (!selected.includes(id) || seen.has(id)) continue;
         seen.add(id);
         const [safe] = sanitizeTickDeliveries([item]);
-        if (!safe || hasKnownTokenFragment(safe.text)) continue;
+        if (!safe || hasKnownTokenFragment(safe.text) || (safe.historySummary && hasKnownTokenFragment(safe.historySummary))) continue;
         // Checked twice, including at actual transport dispatch after queuing.
         const checkCurrentTarget = () => {
           const liveCfg = getCfg();
@@ -72,7 +73,16 @@ export function createExtensionScheduler({
           if (await sendToQQ(owner, '', {
             ai: false, checkCurrentTarget,
             segments: [{ type: 'text', data: { text: safe.text } }],
-          })) sent++;
+          })) {
+            sent++;
+            if (safe.recordToHistory === true && typeof recordExtensionHistoryV2 === 'function') {
+              recordExtensionHistoryV2(owner, {
+                userMessage: null,
+                replies: [{ extensionId: id, reply: safe.text, ...(safe.historySummary ? { historySummary: safe.historySummary } : {}) }],
+              });
+            }
+            appendActivity?.(`${owner} [ext:${id}:tick] 定时主动投递：${(safe.historySummary || safe.text).slice(0, 60)}`);
+          }
         } catch { log('[extensions:scheduler] 定时消息投递未确认'); }
       }
       return sent;

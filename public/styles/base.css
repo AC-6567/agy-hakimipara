@@ -2514,11 +2514,11 @@ section[data-page].card {
   pointer-events: none;
   opacity: 0;
   visibility: hidden;
-  will-change: opacity;
   contain: strict;
 }
 .theme-fade-veil.is-active {
   visibility: visible;
+  will-change: opacity;
 }
 html.theme-switching,
 html.theme-switching *,
@@ -2589,7 +2589,6 @@ html[data-has-custom-bg="1"] .custom-bg-layer {
   object-position: center center;
   filter: blur(var(--custom-bg-blur, 0px));
   transform: translateZ(0);
-  will-change: filter;
   z-index: 0;
 }
 html[data-custom-bg-fit="contain"] .custom-bg-img {
@@ -3058,7 +3057,6 @@ button.bg-slider-inline-reset:hover:not(:disabled) {
   object-position: center center;
   filter: blur(var(--custom-bg-blur, 0px));
   transform: translateZ(0);
-  will-change: filter;
   border: 0;
   z-index: 0;
   background: transparent;

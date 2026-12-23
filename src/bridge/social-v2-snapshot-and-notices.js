@@ -180,6 +180,7 @@ export function createSnapshotAndNoticesRuntime({
       st.unread = st.unread.filter((m) => !Number.isSafeInteger(m.seq) || m.seq > throughSeq);
       st.lastReadThroughSeq = Math.max(st.lastReadThroughSeq || 0, throughSeq);
     }
+    st.lastDeliveredExtSeq = Math.max(Number(st.lastDeliveredExtSeq) || 0, Number(st.lastReadThroughSeq) || 0);
     noteModelMessagesV2(st, []);
     return before - st.unread.length;
   }
@@ -238,6 +239,7 @@ export function createSnapshotAndNoticesRuntime({
           hasMedia: false,
           forwardIds: [],
           hasForward: false,
+          extensionEvent: true,
           time: msgTime,
         });
         if (shouldRecordSqlite) {
@@ -250,6 +252,7 @@ export function createSnapshotAndNoticesRuntime({
             isSelf: false,
             isDirectToBot: Boolean(userMessage.quoteTargetIsSelf),
             habitEvidence: false,
+            ...(msgId ? { messageId: msgId } : {}),
             ts: msgTime,
           });
         }
@@ -276,6 +279,7 @@ export function createSnapshotAndNoticesRuntime({
         isOwner: false,
         ownerLabel: '',
         isSelf: true,
+        extensionEvent: true,
         time: replyTime,
       });
       if (shouldRecordSqlite) {
@@ -1070,7 +1074,16 @@ export function createSnapshotAndNoticesRuntime({
         const anchorSet = new Set(seenAnchors);
         recentCandidates = recentCandidates.filter((m) => !Number.isSafeInteger(m?.seq) || !deltaSeen.has(m.seq) || anchorSet.has(m));
       }
-      const recent = recentCandidates.slice(-maxRecent);
+      const extWatermark = Math.max(Number(st.lastDeliveredExtSeq) || 0, minRecentAfterSeq);
+      const unseenExt = recentCandidates.filter((m) => m?.extensionEvent === true && Number.isSafeInteger(m.seq) && m.seq > extWatermark);
+      let recent = recentCandidates.slice(-maxRecent);
+      if (unseenExt.length > 0) {
+        const tailSet = new Set(recent);
+        const merged = [...unseenExt.filter((m) => !tailSet.has(m)), ...recent]
+          .sort((a, b) => (Number(a?.seq) || 0) - (Number(b?.seq) || 0))
+          .slice(-Math.max(maxRecent, 20));
+        recent = merged;
+      }
       for (const msg of recent.reverse()) if (!tryAdd('recent', msg)) break;
       packet.recent.reverse();
     }

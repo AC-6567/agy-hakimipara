@@ -3302,6 +3302,7 @@ async function loadDesktopPetConsolePanel() {
     setChk('petFocusCheckbox', cfg.focusMode === true);
     setChk('petVoiceCheckbox', cfg.voiceEnabled === true);
     setChk('petSyncMemoryCheckbox', cfg.syncMemoryWithChat !== false);
+    setChk('petFollowOwnerRoleCheckbox', cfg.followOwnerPrivateRole !== false);
     setChk('petMirrorBubbleCheckbox', cfg.mirrorCrossChannelBubble !== false);
 
     const mcpTitle = document.getElementById('petMcpInlineTitle');
@@ -3708,6 +3709,7 @@ async function loadDesktopPetConsolePanel() {
         focusMode: document.getElementById('petFocusCheckbox')?.checked === true,
         voiceEnabled: document.getElementById('petVoiceCheckbox')?.checked === true,
         syncMemoryWithChat: document.getElementById('petSyncMemoryCheckbox')?.checked !== false,
+        followOwnerPrivateRole: document.getElementById('petFollowOwnerRoleCheckbox')?.checked !== false,
         mirrorCrossChannelBubble: document.getElementById('petMirrorBubbleCheckbox')?.checked !== false,
       };
       const r = await api('/api/pet/config', 'POST', { config: payload });

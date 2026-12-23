@@ -26,6 +26,10 @@ import {
 } from '../idiom-analyzer.js';
 import { extractForwardIds } from '../forward.js';
 import {
+  extractVideoFromSocialUrl,
+  parseDirectVideoExtractCommand,
+} from '../social-video-extractor.js';
+import {
   parseIncomingMessageSegments,
   segmentsToText as defaultSegmentsToText,
 } from './bootstrap-fs-and-lock.js';
@@ -59,6 +63,7 @@ async function readBefore(stage, deadline, current, commits, read) {
 export function createIncomingCommandAndChatHandler({
   sessionRegistry = null,
   ROOT,
+  STATE_DIR = '',
   MAX_MEDIA_COUNT,
   MAX_MEDIA_STORE_PER_KEY,
   DSH_CONTROL_TIMEOUT_MS,
@@ -70,6 +75,7 @@ export function createIncomingCommandAndChatHandler({
   getApi,
   getBot,
   getWechatBot,
+  getWhaleWechatAdapter = null,
   getDshReady,
   getCurrentMode,
   getSelfUserId,
@@ -152,6 +158,9 @@ export function createIncomingCommandAndChatHandler({
   saveState,
   withTimeout,
   sendToQQ,
+  sendExtractedVideoV2 = null,
+  socialVideoFetchFn = null,
+  socialVideoLookupFn = null,
   lastSendSucceeded,
   recordSentMessagesV2,
   recordExtensionHistoryV2 = null,
@@ -1114,7 +1123,9 @@ export function createIncomingCommandAndChatHandler({
     const isBuiltinIdiomSlash = idiomCfgEarly.enabled
       && /^\/(?:成语|idiom)(?:\s|$|[\u4e00-\u9fff])/iu.test(strippedIdiomText)
       && !/^\/成语(?:加白|移白|白名单)(?:\s|$)/u.test(strippedIdiomText);
-    if (extensionManager && !isBuiltinIdiomSlash) {
+    const isBuiltinVideoSlash = cfg.socialV2?.tools?.sendExtractedVideo !== false
+      && Boolean(parseDirectVideoExtractCommand(strippedIdiomText));
+    if (extensionManager && !isBuiltinIdiomSlash && !isBuiltinVideoSlash) {
       const extCtx = { sessionKey: key, kind, id, userId: event.user_id, isOwner, text: plainContent, rawText: textContent };
       const formatExtActivity = (raw, maxLen = 60) => truncateText(
         String(raw ?? '').replace(/\s*\r?\n\s*/g, ' ').trim(),
@@ -1209,7 +1220,7 @@ export function createIncomingCommandAndChatHandler({
           if (cmdRes.recordToHistory === true) {
             writeExtensionHistory(
               [{ extensionId: cmdRes.extensionId, reply: cmdRes.reply, historySummary: cmdRes.historySummary }],
-              { includeUserMessage: true },
+              { includeUserMessage: cmdRes.recordUserMessage !== false },
             );
           }
           const cmdSummary = formatExtActivity(cmdRes.historySummary || cmdRes.reply, 60);
@@ -1227,7 +1238,7 @@ export function createIncomingCommandAndChatHandler({
             repliedEntries.push(r);
           }
           if (r?.recordToHistory === true) {
-            fallbackHistoryRecords.push({ extensionId: r.extensionId, reply: r.reply, historySummary: r.historySummary });
+            fallbackHistoryRecords.push({ extensionId: r.extensionId, reply: r.reply, historySummary: r.historySummary, ...(r.recordUserMessage === false ? { recordUserMessage: false } : {}) });
           }
         }
       }
@@ -1236,7 +1247,8 @@ export function createIncomingCommandAndChatHandler({
         ? msgHook.historyRecords
         : fallbackHistoryRecords;
       if (effectiveHistoryRecords.length > 0) {
-        writeExtensionHistory(effectiveHistoryRecords, { includeUserMessage: isBlockedByExt });
+        const wantUserMsg = isBlockedByExt && effectiveHistoryRecords.some((r) => r?.recordUserMessage !== false);
+        writeExtensionHistory(effectiveHistoryRecords, { includeUserMessage: wantUserMsg });
       }
       if (isBlockedByExt || repliedEntries.length > 0 || effectiveHistoryRecords.length > 0) {
         const extIds = [...new Set(
@@ -1536,6 +1548,60 @@ export function createIncomingCommandAndChatHandler({
         }
         return null;
       };
+      if (cfg.socialV2?.tools?.sendExtractedVideo !== false) {
+        const earlyQuotedVid = replySegIds.length > 0 ? findLocalMsgByMessageIdEarly(replySegIds[0]) : null;
+        const vidQuotedBlob = [quotedMetaList[0]?.text, earlyQuotedVid?.text, earlyQuotedVid?.plain, textContent].filter(Boolean).join('\n');
+        const directVideoCmd = parseDirectVideoExtractCommand(stripLeadingAtMentions(plainContent), vidQuotedBlob);
+        if (directVideoCmd?.matched) {
+          const vidSnapSeq = readThroughSeqV2(st);
+          if (!directVideoCmd.url) {
+            const helpMsg = '🎬 外链视频提取用法：发送「.提取视频 <微博/小红书/抖音/B站/X链接>」，或引用一条带视频链接/卡片的消息回复「.提取视频」，即可免唤醒 0-Token 提取 MP4 视频直发群里。';
+            const sentHelp = await sendToQQ(key, helpMsg, { ai: false }).catch(() => false);
+            if (sentHelp && lastSendSucceeded(key)) {
+              recordSentMessagesV2(key, [helpMsg]);
+              acknowledgeMessagesV2(st, vidSnapSeq);
+              saveSocialV2State({ key });
+            }
+            return;
+          }
+          try {
+            const extracted = await extractVideoFromSocialUrl(directVideoCmd.url, {
+              stateDir: STATE_DIR || path.join(ROOT, 'state'),
+              ffmpegPath: process.env.FFMPEG_PATH || cfg.socialV2?.voice?.ffmpegPath || '',
+              fetchFn: socialVideoFetchFn || null,
+              lookupFn: socialVideoLookupFn || undefined,
+            });
+            const captionLine = `🎬 ${extracted.platform}视频${extracted.title ? '：' + truncateText(extracted.title, 48) : ''}`;
+            const whaleAdapter = typeof getWhaleWechatAdapter === 'function' ? getWhaleWechatAdapter() : null;
+            if (incomingChannel === 'wechat' && whaleAdapter?.isTransportReady?.()) {
+              const safeTitle = String(extracted.title || extracted.platform || 'video').replace(/[\\/:*?"<>|\r\n]+/g, '_').trim().slice(0, 48) || 'video';
+              await whaleAdapter.enqueueFileSend(key, extracted.filePath, { fileName: `${safeTitle}.mp4` });
+              whaleAdapter.enqueueAsyncTextMessage(key, captionLine);
+            } else if (typeof sendExtractedVideoV2 === 'function') {
+              await sendExtractedVideoV2(key, extracted.filePath, {
+                ai: false,
+                caption: captionLine,
+                replyToMessageId: event.message_id ?? event.msg_id ?? null,
+              });
+            } else {
+              throw new Error('当前通道未挂载视频发送器');
+            }
+            recordSentMessagesV2(key, [`[已提取并发送${extracted.platform}视频] ${captionLine}`]);
+            acknowledgeMessagesV2(st, vidSnapSeq);
+            saveSocialV2State({ key });
+            appendActivity(`${key} [video_extract] ${sender} 0-Token 提取 ${extracted.platform} 视频`);
+          } catch (err) {
+            const errReply = `⚠️ 视频提取失败：${truncateText(String(err?.message || err), 120)}`;
+            const sentErr = await sendToQQ(key, errReply, { ai: false }).catch(() => false);
+            if (sentErr && lastSendSucceeded(key)) {
+              recordSentMessagesV2(key, [errReply]);
+              acknowledgeMessagesV2(st, vidSnapSeq);
+              saveSocialV2State({ key });
+            }
+          }
+          return;
+        }
+      }
       const idiomCfg = normalizeIdiomAnalyzerConfig(cfg.socialV2?.idiomAnalyzer ?? {});
       if (idiomCfg.enabled) {
         const earlyQuotedMsg = replySegIds.length > 0 ? findLocalMsgByMessageIdEarly(replySegIds[0]) : null;

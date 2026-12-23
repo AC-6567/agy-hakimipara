@@ -798,17 +798,38 @@ export function createDouyinCdpController({
     return run;
   }
 
-  function killPidSafely(pid) {
+  function confirmDetachedBrowserSpawn(child) {
+    return new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('spawn', () => {
+        child.unref();
+        resolve();
+      });
+    });
+  }
+
+  function killPidSafely(pid, { graceful = false } = {}) {
     const num = Number(pid) || 0;
     if (!num) return;
     try {
       if (process.platform === 'win32') {
-        spawn('taskkill', ['/F', '/T', '/PID', String(num)], { stdio: 'ignore', windowsHide: true }).unref();
+        const killer = spawn('taskkill', ['/F', '/T', '/PID', String(num)], { stdio: 'ignore', windowsHide: true });
+        killer.on('error', () => {});
+        killer.unref();
       } else {
-        process.kill(num, 'SIGKILL');
+        process.kill(num, graceful ? 'SIGTERM' : 'SIGKILL');
       }
     } catch {}
   }
+
+  const onBridgeExitCleanup = () => {
+    if (launchedBySelf && launchedChildPid) {
+      killPidSafely(launchedChildPid, { graceful: true });
+      launchedChildPid = 0;
+      launchedBySelf = false;
+    }
+  };
+  process.once('exit', onBridgeExitCleanup);
 
   function getDebugPort() {
     const p = Number(getConfig()?.debugPort);
@@ -895,7 +916,16 @@ export function createDouyinCdpController({
         stdio: 'ignore',
         windowsHide: false,
       });
-      child.unref();
+      try {
+        await confirmDetachedBrowserSpawn(child);
+      } catch (spawnErr) {
+        const msg = `专用浏览器进程拉起失败 (${path.basename(browserBin)}): ${spawnErr?.message ?? spawnErr}`;
+        lastError = msg;
+        launchedBySelf = false;
+        launchedChildPid = 0;
+        throw new Error(msg);
+      }
+      child.on('error', () => {});
       launchedBySelf = true;
       launchedChildPid = Number(child.pid) || 0;
 

@@ -23,12 +23,46 @@ function resolveOwnerChannelLabel(key) {
   return 'QQ私聊';
 }
 
+/**
+ * 解析主人跨端通道（desktop:pet / qq:private:<owner> / wechat:private:<owner>）当前生效的人设签名。
+ * 当两端人设不一致（例如桌宠走内置哈基米而 QQ 私聊单独绑定了其他角色卡或外部假面）时，
+ * 用于物理阻断将另一人设的台词标为“你：…”跨端注入，彻底杜绝精分串台。
+ */
+export function resolveOwnerChannelPersonaSignature(channelKey, {
+  resolveSessionRole = null,
+  readRoleState = null,
+  ownerContext = null,
+} = {}) {
+  const k = String(channelKey || '').trim();
+  if (!k) return '';
+  if (typeof ownerContext?.isTargetKey === 'function') {
+    if (ownerContext.isTargetKey(k)) return `mask:${k}`;
+    const qqAlias = /^qq:private:(\d+)$/i.exec(k);
+    if (qqAlias && ownerContext.isTargetKey(`private:${qqAlias[1]}`)) return `mask:private:${qqAlias[1]}`;
+    const bareAlias = /^private:(\d+)$/i.exec(k);
+    if (bareAlias && ownerContext.isTargetKey(`qq:private:${bareAlias[1]}`)) return `mask:qq:private:${bareAlias[1]}`;
+  }
+  let role = '';
+  if (typeof resolveSessionRole === 'function') {
+    role = String(resolveSessionRole(k) || '').trim();
+    if (!role && /^qq:private:(\d+)$/i.test(k)) {
+      role = String(resolveSessionRole(k.replace(/^qq:/i, '')) || '').trim();
+    } else if (!role && /^private:(\d+)$/i.test(k)) {
+      role = String(resolveSessionRole(`qq:${k}`) || '').trim();
+    }
+  } else if (typeof readRoleState === 'function') {
+    role = String(readRoleState()?.role || '').trim();
+  }
+  return `role:${role || '__default_hakimi__'}`;
+}
+
 export function buildOwnerRecentCrossChannelDialog({
   socialV2,
   currentKey = DESKTOP_PET_SESSION_KEY,
   ownerQq = '',
   ownerWechatId = '',
   isOwnerPrivateSessionKey = null,
+  resolveChannelPersona = null,
   sanitize = (s) => String(s ?? ''),
   maxPerChannel = 5,
   maxTotal = 7,
@@ -57,9 +91,14 @@ export function buildOwnerRecentCrossChannelDialog({
       if (isOwnerPrivateSessionKey(k)) candidateKeys.add(k);
     }
   }
+  const curPersonaSig = typeof resolveChannelPersona === 'function' ? String(resolveChannelPersona(cur) || '') : '';
   const items = [];
   const seenDedupe = new Set();
   for (const k of candidateKeys) {
+    if (curPersonaSig && typeof resolveChannelPersona === 'function') {
+      const candSig = String(resolveChannelPersona(k) || '');
+      if (candSig && candSig !== curPersonaSig) continue;
+    }
     const st = socialV2.conversations.get(k);
     const recent = Array.isArray(st?.recentMessages) ? st.recentMessages.slice(-Math.max(1, maxPerChannel)) : [];
     const channelLabel = resolveOwnerChannelLabel(k);
@@ -118,6 +157,7 @@ export const DEFAULT_DESKTOP_PET_CONFIG = Object.freeze({
   focusMode: false,
   voiceEnabled: false,
   syncMemoryWithChat: true,
+  followOwnerPrivateRole: true,
   mirrorCrossChannelBubble: true,
   petName: '',
 });
@@ -147,6 +187,7 @@ export function normalizeDesktopPetConfig(raw = {}, prev = null) {
     focusMode: merged.focusMode === true,
     voiceEnabled: merged.voiceEnabled === true,
     syncMemoryWithChat: merged.syncMemoryWithChat !== false,
+    followOwnerPrivateRole: merged.followOwnerPrivateRole !== false,
     mirrorCrossChannelBubble: merged.syncMemoryWithChat !== false && merged.mirrorCrossChannelBubble !== false,
     petName: cleanStr(merged.petName, 40),
   };
@@ -238,6 +279,7 @@ export function createDesktopPetRuntime({
   getOwnerIdentity,
   getCompanionContext,
   getRoleName,
+  isChannelPersonaAligned = null,
   fetchImpl = globalThis.fetch,
   log = () => {},
 } = {}) {
@@ -476,9 +518,10 @@ export function createDesktopPetRuntime({
     } catch {}
   }
 
-  function notifyCrossChannelOwnerMessage({ channel = 'qq', direction = 'out', text = '' } = {}) {
+  function notifyCrossChannelOwnerMessage({ channel = 'qq', sourceKey = '', direction = 'out', text = '' } = {}) {
     const cfg = readPetCfg();
     if (!cfg.enabled || !cfg.mirrorCrossChannelBubble) return;
+    if (sourceKey && typeof isChannelPersonaAligned === 'function' && !isChannelPersonaAligned(sourceKey)) return;
     const clean = String(text ?? '').trim();
     if (!clean) return;
     const parsed = parsePetReplyEmotion(clean, currentEmotion);
@@ -536,6 +579,7 @@ export function createDesktopPetChatRunner({
   currentRoleHintV2,
   resolveSessionRole,
   readRoleState,
+  ownerContext = null,
   getSelfUserId,
   getSelfDisplayName,
   allowed,
@@ -603,7 +647,13 @@ export function createDesktopPetChatRunner({
         api.checkAndRotateIfNeeded(petSessionId);
       }
       const interopCtx = cfg.desktopPet?.syncMemoryWithChat !== false ? getOwnerInteropContext() : null;
-      const roleHint = currentRoleHintV2();
+      const roleHint = currentRoleHintV2(DESKTOP_PET_SESSION_KEY);
+      const resolveChannelPersona = (chKey) => resolveOwnerChannelPersonaSignature(chKey, {
+        resolveSessionRole,
+        readRoleState,
+        ownerContext,
+      });
+      const petPersonaSig = resolveChannelPersona(DESKTOP_PET_SESSION_KEY);
       const compLine = companionState?.buildPromptLine?.() || '';
       const schedLine = agyDailySchedule?.buildPromptLine?.() || '';
       const sqliteBlock = (cfg.socialV2?.memoryV2?.enabled !== false)
@@ -625,7 +675,9 @@ export function createDesktopPetChatRunner({
             const gp = parsePlatformKey(gKey);
             if (gp && allowed('group', gp.id, cfg, gp.platform)) groupEntries.push({ key: gKey, state: gState });
           } else if (isOwnerPrivateSessionKey(gKey)) {
-            privateEntries.push({ key: gKey, state: gState, isOwner: true });
+            if (!petPersonaSig || resolveChannelPersona(gKey) === petPersonaSig) {
+              privateEntries.push({ key: gKey, state: gState, isOwner: true });
+            }
           }
         }
       }
@@ -649,6 +701,7 @@ export function createDesktopPetChatRunner({
           ownerQq: interopCtx.ownerQq,
           ownerWechatId: interopCtx.ownerWechatId,
           isOwnerPrivateSessionKey,
+          resolveChannelPersona,
           sanitize: sanitizeUntrustedText,
         })
         : { block: '' };
@@ -693,7 +746,7 @@ export function createDesktopPetChatRunner({
         const rawReply = await waitP;
         needStop = false;
         if (cfg.socialV2?.memoryV2?.enabled !== false && typeof sqliteMemory?.applyRoleBondTagsForSession === 'function') {
-          const activePetRole = resolveSessionRole(DESKTOP_PET_SESSION_KEY) || readRoleState()?.role || '';
+          const activePetRole = (typeof resolveSessionRole === 'function' ? resolveSessionRole(DESKTOP_PET_SESSION_KEY) : readRoleState()?.role) || '';
           sqliteMemory.applyRoleBondTagsForSession(DESKTOP_PET_SESSION_KEY, String(rawReply || ''), { roleName: activePetRole });
         }
         const parsed = parsePetReplyEmotion(String(rawReply || ''), 'confident');
@@ -732,7 +785,7 @@ export function createDesktopPetChatRunner({
         const ttsCfg = normalizeTtsConfig(cfg.socialV2?.voice?.tts ?? {});
         if (shouldSpeak && ttsCfg.enabled && cleanReply) {
           try {
-            const activeRole = resolveSessionRole(DESKTOP_PET_SESSION_KEY) || readRoleState()?.role || '';
+            const activeRole = (typeof resolveSessionRole === 'function' ? resolveSessionRole(DESKTOP_PET_SESSION_KEY) : readRoleState()?.role) || '';
             const synth = await synthesizeSpeech({
               text: cleanReply,
               config: ttsCfg,
