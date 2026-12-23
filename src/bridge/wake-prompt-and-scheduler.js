@@ -749,7 +749,7 @@ export function createWakePromptAndScheduler(deps) {
     {
       const canonLeaseKey = canonicalV2Key(key) || key;
       hostLookupUsedKeys.delete(canonLeaseKey);
-      const imgTask = (reason !== 'bootstrap') ? syncWakeImageTaskLease({ key: canonLeaseKey, intentSniff, imagegenAllowed: imagegenAllowedForSession, conversationId: st?.lastConversationId || '', triggerUserId: st?.lastWakeOwnerCtx?.triggerUserId || '' }) : null;
+      const imgTask = (reason !== 'bootstrap' || intentSniff?.imageGenUserIds?.length > 0) ? syncWakeImageTaskLease({ key: canonLeaseKey, intentSniff, imagegenAllowed: imagegenAllowedForSession, conversationId: st?.lastConversationId || '', triggerUserId: st?.lastWakeOwnerCtx?.triggerUserId || '' }) : null;
       if (st) st._activeImageTask = imgTask ? { taskId: imgTask.id, requesterUserIds: [...imgTask.requesterSet], expiresAt: imgTask.expiresAt } : null;
       if (turnRoPolicy.enforceTextReadOnly || turnRoPolicy.enforceActionGate) {
         activeTurnReadOnlyLeases.set(canonLeaseKey, { ...turnRoPolicy, ...(imgTask ? { imageTaskId: imgTask.id, imageGenUserIds: [...imgTask.requesterSet] } : {}), expiresAt: Date.now() + 120_000 });

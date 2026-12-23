@@ -8,8 +8,11 @@ import {
   authorizeGeneratedImageTask,
   clearGeneratedImageTasksForTest,
   recordGenerated,
+  rememberGeneratedCallTask,
+  takeGeneratedCallTask,
   verifyGeneratedImageResend,
 } from '../src/generated-preview.js';
+import { syncWakeImageTaskLease } from '../src/v2-hybrid-speedup.js';
 
 const TINY_PNG = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -162,6 +165,65 @@ test('Issue #165: same-group multi-user image tasks and artifacts stay strictly 
       }).allowed,
       true,
     );
+
+    // 9) callId snapshot preserves User A attribution even if User B overwrites activeTask before tool/result arrives
+    const snapImgA = writePng(path.join(tmpRoot, 'cat-workspace', 'snapshot_a.png'), baseNow + 710);
+    const snapTaskA = authorizeGeneratedImageTask({ key, requesterUserIds: ['10001'], conversationId: convId, now: baseNow + 700 });
+    const snapTaskB = authorizeGeneratedImageTask({ key, requesterUserIds: ['10002'], conversationId: convId, now: baseNow + 705 });
+    rememberGeneratedCallTask('sess-1:call-a', {
+      activeTask: { taskId: snapTaskA.id, requesterUserIds: ['10001'], expiresAt: snapTaskA.expiresAt },
+      lease: { imageTaskId: snapTaskB.id, imageGenUserIds: ['10002'], expiresAt: snapTaskB.expiresAt },
+    }, baseNow + 706);
+    const consumedMeta = takeGeneratedCallTask('sess-1:call-a');
+    assert.equal(consumedMeta?.taskId, snapTaskA.id);
+    assert.equal(takeGeneratedCallTask('sess-1:call-a'), null, 'takeGeneratedCallTask must consume snapshot entry once');
+    recordGenerated(tmpRoot, key, `saved ${snapImgA}`, baseNow + 720, consumedMeta);
+    assert.equal(verifyGeneratedImageResend({ file: snapImgA, key, requesterUserIds: ['10001'], brainRoots: [brainRoot], conversationId: convId, now: baseNow + 730 }).allowed, true);
+    assert.equal(verifyGeneratedImageResend({ file: snapImgA, key, requesterUserIds: ['10002'], brainRoots: [brainRoot], conversationId: convId, now: baseNow + 730 }).allowed, false);
+
+    // 10) strictBinding with empty task metadata must NOT hijack User A's earlier active task
+    const strictEmptyImg = writePng(path.join(tmpRoot, 'cat-workspace', 'strict_empty.png'), baseNow + 740);
+    recordGenerated(tmpRoot, key, `saved ${strictEmptyImg}`, baseNow + 745, { activeTask: null, lease: null, strictBinding: true });
+    assert.equal(verifyGeneratedImageResend({ file: strictEmptyImg, key, requesterUserIds: ['10002'], brainRoots: [brainRoot], conversationId: convId, now: baseNow + 750 }).allowed, false);
+    assert.equal(verifyGeneratedImageResend({ file: strictEmptyImg, key, requesterUserIds: ['10001'], brainRoots: [brainRoot], conversationId: convId, now: baseNow + 750 }).allowed, false);
+
+    // 11) bootstrap turn with explicit imageGenUserIds creates a fresh distinct task bound to User B
+    const bootTaskB = syncWakeImageTaskLease({
+      key,
+      intentSniff: { needsImageGen: true, imageGenUserIds: ['10002'] },
+      imagegenAllowed: true,
+      conversationId: convId,
+      triggerUserId: '10002',
+      now: baseNow + 760,
+    });
+    assert.ok(bootTaskB?.id && bootTaskB.id !== snapTaskA.id);
+    const bootImgB = writePng(path.join(tmpRoot, 'cat-workspace', 'boot_b.png'), baseNow + 765);
+    recordGenerated(tmpRoot, key, `saved ${bootImgB}`, baseNow + 770, {
+      activeTask: { taskId: bootTaskB.id, requesterUserIds: [...bootTaskB.requesterSet], expiresAt: bootTaskB.expiresAt },
+      strictBinding: true,
+    });
+    assert.equal(verifyGeneratedImageResend({ file: bootImgB, key, requesterUserIds: ['10002'], brainRoots: [brainRoot], conversationId: convId, now: baseNow + 780 }).allowed, true);
+    assert.equal(verifyGeneratedImageResend({ file: bootImgB, key, requesterUserIds: ['10001'], brainRoots: [brainRoot], conversationId: convId, now: baseNow + 780 }).allowed, false);
+
+    // 12) Evicted callId snapshot (>256 entries) + strictBinding fallback must NOT bind to newer User B task
+    rememberGeneratedCallTask('sess-evict:call-old', {
+      activeTask: { taskId: snapTaskA.id, requesterUserIds: ['10001'], expiresAt: snapTaskA.expiresAt },
+    }, baseNow + 785);
+    for (let i = 0; i < 257; i += 1) {
+      rememberGeneratedCallTask(`sess-evict:fill-${i}`, {
+        activeTask: { taskId: snapTaskB.id, requesterUserIds: ['10002'], expiresAt: snapTaskB.expiresAt },
+      }, baseNow + 786);
+    }
+    const evictedMeta = takeGeneratedCallTask('sess-evict:call-old');
+    assert.equal(evictedMeta, null, 'oldest callId snapshot must be evicted past 256 entries');
+    const evictedImg = writePng(path.join(tmpRoot, 'cat-workspace', 'evicted_old.png'), baseNow + 790);
+    recordGenerated(tmpRoot, key, `saved ${evictedImg}`, baseNow + 795, evictedMeta || { strictBinding: true });
+    const evA = verifyGeneratedImageResend({ file: evictedImg, key, requesterUserIds: ['10001'], brainRoots: [brainRoot], conversationId: convId, now: baseNow + 800 });
+    const evB = verifyGeneratedImageResend({ file: evictedImg, key, requesterUserIds: ['10002'], brainRoots: [brainRoot], conversationId: convId, now: baseNow + 800 });
+    assert.equal(evA.allowed, false);
+    assert.equal(evA.code, 'resend_unbound_artifact');
+    assert.equal(evB.allowed, false);
+    assert.equal(evB.code, 'resend_unbound_artifact');
   } finally {
     clearGeneratedImageTasksForTest();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
