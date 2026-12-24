@@ -18,6 +18,8 @@ import { createWakePromptAndScheduler } from '../src/bridge/wake-prompt-and-sche
 import { createIncomingCommandAndChatHandler } from '../src/bridge/incoming-command-and-chat-handler.js';
 import { createGroupMemberAndReplyResolver } from '../src/bridge/group-member-reply-resolver.js';
 import { createDeliveryCursorManager } from '../src/bridge/delivery-cursors.js';
+import { createMuxAndNoticeRuntime } from '../src/bridge/mux-and-notice-runtime.js';
+import { registerExtendedMediaTools } from '../src/onebot-mcp/extended-agent-tools.js';
 import {
   isSendToolName,
   isSuppressedSendToolArgs,
@@ -26,7 +28,7 @@ import {
 } from '../src/bridge/bootstrap-fs-and-lock.js';
 import { createExtensionManager } from '../src/extensions-loader.js';
 import { sanitizeDisplayName } from '../src/memory-sqlite.js';
-import { compactModelMessage } from '../src/qq-model-view.js';
+import { compactModelMessage, serializeModelData } from '../src/qq-model-view.js';
 import {
   detectSuspectedMeme,
   isMemeSuspectExcludedMessage,
@@ -1261,5 +1263,52 @@ test('Issue #223: qq_extract_and_send_video(sendToChat=false) 与 codex_generate
     assert.equal(turns[0].text, '我看完这个视频啦，超好笑！');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+  }
+});
+
+test('Issue #223: 调用参数不全时，外链视频落盘回执附带观看提示也应保留实时和重连文字', async () => {
+  // 由实际 MCP 封装生成两行回执，模拟事件流先收到工具名、尚未收到完整参数。
+  let extract;
+  registerExtendedMediaTools({
+    server: { tool(name, _desc, _schema, fn) { if (name === 'qq_extract_and_send_video') extract = fn; } },
+    cfg: {}, serializeModelData,
+    agentApiLongPoll: async () => ({ ok: true, sent: false, platform: 'mock', filePath: 'fixture.mp4' }),
+  });
+  const key = 'qq:private:10001';
+  const preview = await extract({ key, url: 'https://example.org/clip', sendToChat: false });
+  const text = preview.content[0].text;
+  assert.ok(text.includes('\n'));
+  const video = 'mcp__onebot__qq_extract_and_send_video';
+  const replay = createDeliveryCursorManager({ stateDir: '.', readJsonSafe: () => null, isSendToolName });
+  for (const [name, result, delivered] of [
+    [video, text, false],
+    ['mcp__onebot-safe__qq_extract_and_send_video', text.replace('\n', '\r\n'), false],
+    [video, '{"ok":true}', true],
+    [video, '{"ok":true,"sent":true}\n提示中出现 "sent":false', true],
+    [video, text.replace('"sent":false', '"sent":false,"sentToChat":true'), true],
+    [video, text.replace('"sent":false', '"sent":true'), true],
+    [video, '{"ok":true,"sent":false}\n{"ok":true,"sent":true}', true],
+    [video, '{bad json}\n{"ok":true,"sent":false}', true],
+    ['mcp__onebot__qq_reply', text, true],
+  ]) {
+    const calls = [
+      { type: 'tool/call', data: { name, callId: 'c1', arguments: {} } },
+      { type: 'tool/result', data: { message: { source: { callId: 'c1' }, content: [{ type: 'text', text: result }] } } },
+    ];
+    const sent = new Set();
+    const mux = createMuxAndNoticeRuntime({
+      getCfg: () => ({}), getApi: () => ({}), getIsAgyBackend: () => true, getCurrentMode: () => 'chat',
+      getSocial: () => ({}), getSocialV2: () => ({}), recordSessionUsage() {}, biliRuntime: { activeTurns: new Map() },
+      reverse: new Map([['sid', key]]), isCurrentSession: () => true, collectors: new Map(),
+      sendToolSucceededSessions: sent, pendingSendToolCalls: new Map(), toolCallNames: new Map(),
+      isSendToolName, sanitizeToolArgs: x => x, appendToolLog() {},
+    });
+    for (const event of calls) await mux.processMuxEnvelope({ payload: { type: 'session/event', sessionId: 'sid', event } });
+    const [turn] = replay.completedTurnsFromRecords([
+      { type: 'turn/start', data: { turn: '1' } }, ...calls,
+      { type: 'turn/end', data: { turn: '1', reason: { kind: 'completed' } } },
+    ]);
+    assert.deepEqual({ live: sent.has('sid'), replay: turn.sendToolSucceeded },
+      { live: delivered, replay: delivered }, `${name} ${result}`);
   }
 });

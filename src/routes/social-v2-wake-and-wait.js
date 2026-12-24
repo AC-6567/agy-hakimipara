@@ -63,6 +63,8 @@ import {
   stripKaomojiPlaceholders,
   stripKaomojiFromText,
 } from '../kaomoji-lib.js';
+import { DEFAULT_QQ_FACE_CONFIG, normalizeQqFaceConfig } from '../qq-faces.js';
+import { DEFAULT_LONG_MESSAGE_FOLD_CONFIG, normalizeLongMessageFoldConfig } from '../qq-model-view.js';
 import {
   parsePlatformKey,
   isPrivateSessionKey,
@@ -377,6 +379,9 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
       if (isPlainObj(body.kaomoji)) {
         merged.kaomoji = normalizeKaomojiConfig(body.kaomoji, current.kaomoji ?? DEFAULT_KAOMOJI_CONFIG);
       }
+      if (isPlainObj(body.qqFace)) {
+        merged.qqFace = normalizeQqFaceConfig({ ...(current.qqFace ?? DEFAULT_QQ_FACE_CONFIG), ...body.qqFace });
+      }
       if (isPlainObj(body.music)) {
         merged.music = normalizeMusicConfig({ ...(current.music ?? DEFAULT_MUSIC_CONFIG), ...body.music });
       }
@@ -403,6 +408,14 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
           merged.context[name] = Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
         }
         if (merged.context.inlineWakeMessages !== undefined) merged.context.inlineWakeMessages = merged.context.inlineWakeMessages === true;
+        if (isPlainObj(body.context.longMessageFold)) {
+          merged.context.longMessageFold = normalizeLongMessageFoldConfig({
+            ...(isPlainObj(current.context?.longMessageFold) ? current.context.longMessageFold : DEFAULT_LONG_MESSAGE_FOLD_CONFIG),
+            ...body.context.longMessageFold,
+          });
+        } else if (current.context?.longMessageFold !== undefined) {
+          merged.context.longMessageFold = normalizeLongMessageFoldConfig(current.context.longMessageFold);
+        }
       }
       if (isPlainObj(body.repeatChain)) {
         merged.repeatChain = normalizeRepeatChainConfig({ ...(current.repeatChain ?? {}), ...body.repeatChain });

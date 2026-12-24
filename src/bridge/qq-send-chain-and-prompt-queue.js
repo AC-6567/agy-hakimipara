@@ -1,5 +1,6 @@
 import { isExternalChatBackendMode } from '../external-chat-backend.js';
 import { canBudgetHistory } from './simple-question-budget.js';
+import { attachReplyTicket } from './reply-ticket.js';
 import { passesMemoryQueryGate } from '../bm25-search.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { GEN1_ROLE_LINE_RE } from '../role-card.js';
@@ -29,6 +30,13 @@ import {
   buildProviderMemoryBlock,
   buildProviderPersonaBlock,
 } from '../owner-context.js';
+import {
+  downgradeQqFacesForPlain,
+  isQqFaceEnabled,
+  lookupQqFaceById,
+  normalizeQqFaceConfig,
+  parseQqFaceSegments,
+} from '../qq-faces.js';
 import { escapeCqText, sleep, withTimeout } from './bootstrap-fs-and-lock.js';
 
 // 仅使用桥接层判定的唤醒原因；关键词或消息正文不能自行抬高队列优先级。
@@ -264,14 +272,33 @@ export function createSendChainAndPromptQueue(deps) {
       rememberSendChain(key, paced);
       return result;
     }
+    const qqFaceCfg = typeof normalizeQqFaceConfig === 'function'
+      ? normalizeQqFaceConfig(cfg.socialV2?.qqFace)
+      : { enabled: true, maxPerBubble: 5, nonQqFallback: 'emoji' };
+    const plainFallback = (s) => (typeof downgradeQqFacesForPlain === 'function'
+      ? downgradeQqFacesForPlain(s, qqFaceCfg.nonQqFallback)
+      : s);
+    const buildPartSegments = (partText) => {
+      const escaped = escapeCqText(partText);
+      if (typeof isQqFaceEnabled === 'function' && typeof parseQqFaceSegments === 'function' && isQqFaceEnabled(cfg, key)) {
+        const parsed = parseQqFaceSegments(escaped, {
+          mode: 'qq',
+          maxPerBubble: qqFaceCfg.maxPerBubble,
+          nonQqFallback: qqFaceCfg.nonQqFallback,
+        });
+        if (parsed.hasFace) return parsed.segments;
+        return text(parsed.downgradedCount > 0 || parsed.invalidCount > 0 ? parsed.plainText : escaped);
+      }
+      return text(plainFallback(escaped));
+    };
     const safeSegments = [];
     if (Array.isArray(segments) && segments.length > 0) {
       for (const seg of segments) {
         if (seg?.type === 'text') {
           const cleanTxt = escapeCqText(redactKnownTokensOnly(String(seg.data?.text ?? '')));
           if (cleanTxt) safeSegments.push({ type: 'text', data: { text: cleanTxt } });
-        } else if (seg?.type === 'face' && /^\d{1,6}$/.test(String(seg.data?.id ?? '').trim())) {
-          safeSegments.push({ type: 'face', data: { id: String(seg.data.id).trim() } });
+        } else if (seg?.type === 'face' && typeof lookupQqFaceById === 'function' && lookupQqFaceById(seg.data?.id)) {
+          safeSegments.push({ type: 'face', data: { id: String(lookupQqFaceById(seg.data.id).id) } });
         }
       }
     }
@@ -311,12 +338,12 @@ export function createSendChainAndPromptQueue(deps) {
       sendChain = sendChain
         .then(async () => {
           assertSendAllowed();
-          const packed = await trySendGroupForward(id, safeMsg, key);
+          const packed = await trySendGroupForward(id, plainFallback(safeMsg), key);
           if (!packed) {
             for (const [index, part] of parts.entries()) {
               if (index > 0) await sleep(cfg.sendDelayMs);
               assertSendAllowed();
-              await withTimeout(targetBot.sendGroupMessage(Number(id), text(escapeCqText(part))), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
+              await withTimeout(targetBot.sendGroupMessage(Number(id), buildPartSegments(part)), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
             }
           }
         })
@@ -336,8 +363,9 @@ export function createSendChainAndPromptQueue(deps) {
       sendChain = sendChain
         .then(async () => {
           assertSendAllowed();
-          if (kind === 'private') await withTimeout(targetBot.sendPrivateMessage(Number(id), text(escapeCqText(part))), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
-          else await withTimeout(targetBot.sendGroupMessage(Number(id), text(escapeCqText(part))), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
+          const outSegs = buildPartSegments(part);
+          if (kind === 'private') await withTimeout(targetBot.sendPrivateMessage(Number(id), outSegs), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
+          else await withTimeout(targetBot.sendGroupMessage(Number(id), outSegs), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
         })
         .catch((error) => {
           thisCallFailed = true;
@@ -1087,6 +1115,11 @@ export function createSendChainAndPromptQueue(deps) {
             : uncachedImageHint;
           snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n以上消息已提供${skippedNote}，无需重复查询；partial=true 时用 qq_get_unread_messages(afterSeq=readThroughSeq) 继续读取。${waitSnapGuide}${imgHint}收尾只确认你已处理的 readThroughSeq（本地 seq，非 QQ messageId），传给 qq_mark_read 或 qq_set_wake_config 的 throughSeq；新到消息留待处理。`;
         }
+        const hasFoldedInSnapshot = [...(wakeSnapshot.messages || []), ...(wakeSnapshot.recent || [])]
+          .some((m) => m && m.folded === true);
+        if (hasFoldedInSnapshot && cfg.socialV2?.tools?.getMessageDetail !== false) {
+          snapBlock += '\n提示：快照中含 folded:true 的长消息已自动折叠预览；若需看完整原文再回应，请调用 qq_get_message_detail(key, messageId) 读取全文。';
+        }
         auditSections.snapshot = snapBlock;
       }
       // Use only the displayed unread slice. A later arrival belongs to the next turn.
@@ -1257,6 +1290,16 @@ export function createSendChainAndPromptQueue(deps) {
       return opts.wakeReason ? skipWake() : { ok: true, skipped: true };
     }
     if (opts.farewell) social.exitingSessions.add(sessionId);
+    if (opts.replyDelivery && wakeTiming && !opts.silent && !opts.lookupContinuation && !providerActive) {
+      const seq = opts.replyDelivery.source.seq;
+      attachReplyTicket({
+        key, sessionId, delivery: opts.replyDelivery, wakeTiming, snapshot: wakeSnapshot, st: wakeState,
+        intact: !!suffix && finalPromptWithSlang.endsWith(suffix),
+        current: () => !wakeBlocked() && isCurrentSession(key, sessionId) && isOwnerQqSessionKey?.(key)
+          && isSessionAllowedInCurrentMode(key) && socialV2.conversations.get(canonicalV2Key(key)) === wakeState
+          && wakeState.agentToken === wakeToken && wakeState.lastUnreadSeq === seq,
+      });
+    }
     let accepted;
     try {
       accepted = await api.sessions.prompt({

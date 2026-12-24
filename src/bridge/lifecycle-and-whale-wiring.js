@@ -187,6 +187,8 @@ export function createWhaleWeChatBridgeInstance({
   hasKnownTokenFragment,
   redactKnownTokensOnly,
   rememberProtectedCredential,
+  seenForwardIds = null,
+  rememberSelfSentMessageId = null,
   appendActivity,
   log,
 }) {
@@ -250,6 +252,8 @@ export function createWhaleWeChatBridgeInstance({
   return createWhaleWeChatAdapter({
     stateDir: STATE_DIR,
     extensionManager,
+    seenForwardIds,
+    rememberSelfSentMessageId,
     getCfg,
     getCurrentMode,
     getDshReady,

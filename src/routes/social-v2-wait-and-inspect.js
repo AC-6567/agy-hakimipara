@@ -18,6 +18,7 @@ import { generateImageViaComfyUi, generateImageViaOpenAiCompat } from '../ref-im
 import { formatForwardResponse } from '../forward.js';
 import { DEFAULT_INLINE_MCP_TOTAL_BYTES, getImageDimensions, mimeFromBuffer, mimeFromUrl } from '../bridge/media-pipeline.js';
 import { truncateText } from '../md-to-plain.js';
+import { isQqFaceEnabled, searchQqFaces } from '../qq-faces.js';
 import {
   LOCAL_VIDEO_POLICY_DEFAULTS,
   extractVideoStoryboardGrid,
@@ -470,42 +471,81 @@ export function createWaitAndInspectRoutes(ctx) {
       if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
       const { kind, id, platform } = target;
       try {
-      const st = ctx.getSocialV2State(key);
-        const found = (st.recentMessages || []).find((m) => m && (String(m.seq) === messageId || (m.messageId && String(m.messageId) === messageId)));
+        const st = ctx.getSocialV2State(key);
+        const found = [...(st.unread || []), ...(st.recentMessages || [])]
+          .find((m) => m && (String(m.seq) === messageId || (m.messageId && String(m.messageId) === messageId)));
         const forwardFields = found ? {
           forwardIds: Array.isArray(found.forwardIds) ? found.forwardIds : [],
-          hasForward: !!found.hasForward
+          hasForward: !!found.hasForward,
         } : {};
+        const localFull = found
+          ? (typeof found.articleMarkdown === 'string' && found.articleMarkdown
+            ? found.articleMarkdown
+            : (typeof found.fullText === 'string' ? found.fullText : ''))
+          : '';
         let info = null;
-        // 如果入参命中本地 seq 且本地存有真实 messageId，优先按 seq 展示，避免与真实 id 冲突。
-        if (found && found.messageId && String(found.messageId) !== messageId) {
+        if (found && localFull) {
+          const fullChars = Math.max(Number(found.fullChars) || 0, localFull.length);
           info = {
             sender: String(found.sender || ''),
-            text: String(found.text || found.plain || '').slice(0, 200),
+            text: localFull.slice(0, 8000),
+            fullChars,
+            textTruncated: fullChars > 8000,
+            userId: found.userId ? String(found.userId) : null,
+            messageId: found.messageId ? String(found.messageId) : null,
+            seq: found.seq,
+            ...(found.articleMarkdown ? { isArticle: true } : {}),
+          };
+        } else if (found && found.messageId && String(found.messageId) !== messageId) {
+          // 如果入参命中本地 seq 且本地存有真实 messageId，优先按 seq 展示，避免与真实 id 冲突。
+          const shortText = String(found.text || found.plain || '').slice(0, 200);
+          info = {
+            sender: String(found.sender || ''),
+            text: shortText,
+            textTruncated: shortText.length >= 200,
             userId: found.userId ? String(found.userId) : null,
             messageId: String(found.messageId),
-            seq: found.seq
+            seq: found.seq,
           };
         } else {
           info = await ctx.resolveReplyInfo(kind, id, messageId, null, platform);
           if (!info && found) {
+            const shortText = String(found.text || found.plain || '').slice(0, 200);
             info = {
               sender: String(found.sender || ''),
-              text: String(found.text || found.plain || '').slice(0, 200),
+              text: shortText,
               userId: found.userId ? String(found.userId) : null,
               messageId: found.messageId ? String(found.messageId) : null,
-              seq: found.seq
+              seq: found.seq,
             };
+          }
+          if (info && info.textTruncated === undefined) {
+            info.textTruncated = String(info.text ?? '').length >= 200;
           }
         }
         // 无论 info 来自本地还是 OneBot，只要本地有 found 就补充转发字段，避免提示词与实现不一致。
         if (info && found) Object.assign(info, forwardFields);
-        // 正文本就是 200 字符预览；显式告知截断，避免模型把预览当成全文。
-        if (info) info.textTruncated = String(info.text ?? '').length >= 200;
         sendJson({ ok: true, key, messageId, info });
       } catch (error) {
         sendJson({ ok: false, error: `获取消息详情失败：${error?.message ?? error}` }, 500);
       }
+      return true;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/socialV2/qq-faces') {
+      const key = String(url.searchParams.get('key') ?? '').trim();
+      if (req.headers['x-agent-token']) {
+        if (!key || !ctx.agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return true; }
+        if (!ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
+      }
+      const query = String(url.searchParams.get('query') ?? '').trim();
+      const category = String(url.searchParams.get('category') ?? '').trim();
+      const limit = Number(url.searchParams.get('limit') ?? 40);
+      const result = searchQqFaces({ query, category, limit });
+      sendJson({
+        ok: true,
+        enabled: key ? isQqFaceEnabled(ctx.cfg, key) : ctx.cfg?.socialV2?.qqFace?.enabled !== false,
+        ...result,
+      });
       return true;
     }
     // ── 合并转发消息查询端点（MCP qq_get_forward_msg 走这里） ────────────

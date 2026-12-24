@@ -118,6 +118,9 @@ export function createSqliteMemoryEngine({
   getOwnerQq = null,
   getOwnerWechatId = null,
   getIdentityLinks = null,
+  resolveWechatUid = null,
+  lookupFriendRemark = null,
+  lookupGroupCard = null,
   getMoodState = null,
   getGrowthMood = null,
   getRoleText = null,
@@ -2751,7 +2754,7 @@ export function createSqliteMemoryEngine({
         renderedFacts.push({ line: renderedLine, id: f.id, updated_at: f.updated_at, quoted: !!f.quote });
       }
     }
-    // Issue #231: 跨平台联动群记忆共享（严格受方向、预算、冷却期与 memberAliases 控制）
+    // Issue #231 & #239: 跨平台联动群记忆共享（方向、预算、冷却、微信别名解析、同人绑定继承与备注隐私护栏）
     if (!isPrivate && sc && Array.isArray(linkedGroups) && linkedGroups.length > 0) {
       appendLinkedGroupInjections({
         sc, query, maxChars, lines, renderedFacts, canonTrackScope, linkedGroups, nowMs,
@@ -2759,6 +2762,10 @@ export function createSqliteMemoryEngine({
         db, recall, peerInjectionCooldown, expandQqCompatibleScopes,
         resolveFactOwnerLabel, formatFactByClarity, sanitizeDisplayName,
         querySlangFn: activeQuerySlangFn,
+        resolveWechatUid,
+        getIdentityLinks,
+        lookupFriendRemark,
+        lookupGroupCard,
       });
     }
     // v20 猫猫自述一致性记忆（SelfFacts）：当被问到自身偏好/身世或当前话题刚好命中猫猫曾立过的人设细节时自动带出

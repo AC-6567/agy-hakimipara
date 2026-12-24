@@ -26,6 +26,7 @@ import {
   DEFAULT_KAOMOJI_CONFIG,
   normalizeKaomojiConfig,
 } from '../kaomoji-lib.js';
+import { DEFAULT_QQ_FACE_CONFIG, normalizeQqFaceConfig } from '../qq-faces.js';
 import {
   parsePlatformKey,
   isPrivateSessionKey,
@@ -399,6 +400,7 @@ export function createSocialV2RouteHelpers(ctx) {
     'proactive',
     'sticker',
     'kaomoji',
+    'qqFace',
     'feedback',
     'context',
     'smartChime',
@@ -420,6 +422,7 @@ export function createSocialV2RouteHelpers(ctx) {
     'proactive',
     'sticker',
     'kaomoji',
+    'qqFace',
     'feedback',
     'context',
     'voice',
@@ -461,6 +464,15 @@ export function createSocialV2RouteHelpers(ctx) {
         tts: { ...(isPlainObj(rt.voice?.tts) ? rt.voice.tts : {}), ...(isPlainObj(fv.voice?.tts) ? fv.voice.tts : {}) },
       };
     }
+    if (isPlainObj(rt.context?.longMessageFold) || isPlainObj(fv.context?.longMessageFold)) {
+      out.context = {
+        ...(isPlainObj(out.context) ? out.context : {}),
+        longMessageFold: {
+          ...(isPlainObj(rt.context?.longMessageFold) ? rt.context.longMessageFold : {}),
+          ...(isPlainObj(fv.context?.longMessageFold) ? fv.context.longMessageFold : {}),
+        },
+      };
+    }
     return out;
   }
 
@@ -472,6 +484,9 @@ export function createSocialV2RouteHelpers(ctx) {
     }
     if (v2Snap.kaomoji !== undefined) {
       v2Snap.kaomoji = normalizeKaomojiConfig(v2Snap.kaomoji, DEFAULT_KAOMOJI_CONFIG);
+    }
+    if (v2Snap.qqFace !== undefined) {
+      v2Snap.qqFace = normalizeQqFaceConfig(v2Snap.qqFace);
     }
     if (v2Snap.smartChime !== undefined) {
       v2Snap.smartChime = normalizeSmartChimeConfig(v2Snap.smartChime, DEFAULT_SMART_CHIME_CONFIG);
@@ -959,6 +974,8 @@ export function createSocialV2RouteHelpers(ctx) {
               snapVal,
               isPlainObj(restoredV2.kaomoji) ? restoredV2.kaomoji : DEFAULT_KAOMOJI_CONFIG,
             );
+          } else if (k === 'qqFace') {
+            restoredV2.qqFace = normalizeQqFaceConfig({ ...(isPlainObj(restoredV2.qqFace) ? restoredV2.qqFace : DEFAULT_QQ_FACE_CONFIG), ...(isPlainObj(snapVal) ? snapVal : {}) });
           } else if (k === 'smartChime') {
             restoredV2.smartChime = normalizeSmartChimeConfig(
               snapVal,

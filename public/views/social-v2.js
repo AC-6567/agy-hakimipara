@@ -572,11 +572,15 @@ async function loadV2Config(options = {}) {
   }
   const rc = c.repeatChain || {};
     const lf = c.longForward || {};
+    const qf = c.qqFace || {};
+    const lmf = c.context?.longMessageFold || {};
     const gw = c.groupWelcome || {};
     const rcEl = document.getElementById('v2RepeatChainEnabled');
     const rcThreshEl = document.getElementById('v2RepeatChainThreshold');
     const rcMaxCharsEl = document.getElementById('v2RepeatChainMaxChars');
     const lfEl = document.getElementById('v2LongForwardEnabled');
+    const qfEl = document.getElementById('v2QqFaceEnabled');
+    const lmfEl = document.getElementById('v2LongMessageFoldEnabled');
     const gwEl = document.getElementById('v2GroupWelcomeEnabled');
     const gwModeEl = document.getElementById('v2GroupWelcomeMode');
     const gwTplEl = document.getElementById('v2GroupWelcomeTemplate');
@@ -584,6 +588,8 @@ async function loadV2Config(options = {}) {
     if (rcThreshEl) rcThreshEl.value = String(Math.min(10, Math.max(2, Math.round(Number(rc.threshold) || 3))));
     if (rcMaxCharsEl) rcMaxCharsEl.value = String(Math.min(400, Math.max(10, Math.round(Number(rc.maxChars) || 40))));
     if (lfEl) lfEl.checked = lf.enabled !== false;
+    if (qfEl) qfEl.checked = qf.enabled !== false;
+    if (lmfEl) lmfEl.checked = lmf.enabled !== false;
     if (gwEl) gwEl.checked = gw.enabled === true;
     if (gwModeEl) gwModeEl.value = gw.mode === 'ai' ? 'ai' : 'template';
     if (gwTplEl) gwTplEl.value = gw.template || '欢迎 {name} 进群玩呀~';
@@ -732,7 +738,13 @@ async function saveV2Config(options = {}) {
     context: {
       recentLimit: Math.round(Number(document.getElementById('v2ContextRecentLimit').value) || 100),
       unreadLimit: Math.round(Number(document.getElementById('v2ContextUnreadLimit').value) || 30),
-      contextWindow: Math.round(Number(document.getElementById('v2ContextWindow').value) || 20)
+      contextWindow: Math.round(Number(document.getElementById('v2ContextWindow').value) || 20),
+      longMessageFold: {
+        enabled: document.getElementById('v2LongMessageFoldEnabled')?.checked !== false,
+      },
+    },
+    qqFace: {
+      enabled: document.getElementById('v2QqFaceEnabled')?.checked !== false,
     },
     feedback: {
       maxLength: Math.round(Number(document.getElementById('v2FeedbackMaxLength').value) || 500),
@@ -1192,6 +1204,8 @@ const V2_HUB_FEATURES = [
   { id: 'repeat', cat: 'trigger', name: '跟风复读', cost: 'zero', short: '多人同句时零耗时跟风复读', desc: '多位群友连发相同句子达到触发条数时由网关直接复读一句（单群 3 分钟冷却，支持 10~400 字）。', el: 'v2RepeatChainEnabled', body: (on) => ({ repeatChain: { enabled: on } }), extra: 'repeat' },
   { id: 'welcome', cat: 'trigger', name: '新人入群欢迎', cost: 'zero', short: '新群友进群时自动欢迎', desc: '自动欢迎新群友，单群 60 秒冷却；可选 0 Token 模板或 AI 人设欢迎。', el: 'v2GroupWelcomeEnabled', body: (on) => ({ groupWelcome: { enabled: on } }), extra: 'welcome' },
   { id: 'longForward', cat: 'trigger', name: '长回复合并转发', cost: 'zero', short: '长文本自动打包合并转发', desc: '回复超过 280 字或 8 行时打包成合并转发卡片，避免刷屏。', el: 'v2LongForwardEnabled', body: (on) => ({ longForward: { enabled: on } }) },
+  { id: 'qqFace', cat: 'trigger', name: 'QQ 原生黄豆小表情', cost: 'zero', short: '文本穿插发送官方黄豆小表情', desc: '入站黄豆表情自动识别为可读名称，出站支持穿插 [表情:名称] 发送原生 OneBot face 段（单气泡上限 5 个，微信/桌宠自动降级 Emoji）。', el: 'v2QqFaceEnabled', body: (on) => ({ qqFace: { enabled: on } }) },
+  { id: 'longMessageFold', cat: 'memory', name: '快照长消息自动折叠', cost: 'zero', short: '群聊长文折叠预览省 Token', desc: '群友长文（≥380 字，豁免主人私聊与显式 @/引用你）在快照中自动折叠为 120 字预览，需要时猫猫可调 qq_get_message_detail 读取 8000 字全文。', el: 'v2LongMessageFoldEnabled', body: (on) => ({ context: { longMessageFold: { enabled: on } } }) },
   { id: 'reminders', cat: 'trigger', name: '持久化每日闹钟与定时提醒', cost: 'zero', short: '聊天一句话设跨重启定时提醒', desc: '直接对猫猫说「每天 7:30 叫我起床」即可写入本地持久化闹钟，跨会话/重启不掉，平时 0 Token 消耗，到点自动唤醒。', el: 'v2RemindersEnabled', body: (on) => ({ tools: { reminders: on } }) },
   { id: 'messageMerge', cat: 'trigger', name: '对话合并（防抖等待）', cost: 'zero', short: '防抖合并连发消息再回复', desc: '收到消息后先等待几秒，期间连发的多条消息会自动顺延并一并交给猫猫，避免拆开刷屏并节省额度。', el: 'v2MessageMergeEnabled', body: (on) => ({ wake: { messageMergeEnabled: on } }), extra: 'messageMerge' },
   { id: 'slangInject', cat: 'memory', name: '黑话词库注入', cost: 'mid', short: '将已确认群黑话注入上下文', desc: '把已确认的群黑话注入聊天上下文，让猫猫听得懂梗。', slang: 'enabled' },

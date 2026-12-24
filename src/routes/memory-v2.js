@@ -13,6 +13,12 @@ import {
   normalizeIdentityLinks,
 } from '../identity-links.js';
 import {
+  inspectLinkedGroupDiagnostics,
+  normalizeLinkedGroupConfigItem,
+  normalizeLinkedGroupsConfigList,
+  normalizeLinkedGroupScopeRef,
+} from '../memory/linked-groups.js';
+import {
   computeNextSpecialDayOccurrence,
   describeSpecialDayCountdown,
   formatLunarMonthDay,
@@ -399,70 +405,12 @@ export function createMemoryV2Routes(ctx) {
     }
 
     if (url.pathname === '/api/memory-v2/linked-groups') {
-      const normalizeGroupScopeRef = (raw) => {
-        const s = String(raw ?? '').trim();
-        if (!s) return '';
-        let m = /^(qq|wechat):group:([^:\s]+)$/i.exec(s);
-        if (m) return `${m[1].toLowerCase()}:group:${m[2]}`;
-        m = /^group:([^:\s]+)$/i.exec(s);
-        if (m) return `qq:group:${m[1]}`;
-        if (/^\d{4,20}$/.test(s)) return `qq:group:${s}`;
-        return '';
-      };
-      const normalizeLinkedGroupItem = (raw, idx = 0) => {
-        if (!raw || typeof raw !== 'object') return null;
-        const sourceScope = normalizeGroupScopeRef(raw.sourceScope);
-        const targetScope = normalizeGroupScopeRef(raw.targetScope);
-        if (!sourceScope || !targetScope || sourceScope === targetScope) return null;
-        const rawDir = String(raw.direction || 'both').trim().toLowerCase();
-        const direction = (rawDir === 'source_to_target' || rawDir === 'target_to_source') ? rawDir : 'both';
-        const cleanId = String(raw.id || '').trim().replace(/[^\w:<>.=-]/g, '_').slice(0, 64)
-          || `lg_${sourceScope.replace(/[:]/g, '_')}_${targetScope.replace(/[:]/g, '_')}_${idx}`;
-        const aliases = Array.isArray(raw.memberAliases)
-          ? raw.memberAliases
-              .filter((a) => a && typeof a === 'object')
-              .map((a) => ({
-                qqUserId: String(a.qqUserId || '').trim().replace(/\D/g, '').slice(0, 20),
-                wxUserId: String(a.wxUserId || '').trim().slice(0, 64),
-                note: String(a.note || '').trim().slice(0, 40),
-              }))
-              .filter((a) => a.qqUserId || a.wxUserId)
-              .slice(0, 30)
-          : [];
-        return {
-          id: cleanId,
-          enabled: raw.enabled !== false,
-          label: String(raw.label || '').trim().slice(0, 32),
-          sourceScope,
-          targetScope,
-          direction,
-          maxPeerFacts: Math.max(1, Math.min(8, Math.round(Number(raw.maxPeerFacts) || 3))),
-          maxPeerChars: Math.max(80, Math.min(400, Math.round(Number(raw.maxPeerChars) || 240))),
-          peerRepeatCooldownMin: Math.max(0, Math.min(1440, Math.round(Number(raw.peerRepeatCooldownMin ?? 30) || 0))),
-          shareSlang: raw.shareSlang !== false,
-          includePeerRecent: Boolean(raw.includePeerRecent),
-          memberAliases: aliases,
-        };
-      };
-      const normalizeLinkedGroupsAll = (list) => {
-        if (!Array.isArray(list)) return [];
-        const out = [];
-        const seenPairs = new Set();
-        for (let i = 0; i < list.length; i += 1) {
-          const it = normalizeLinkedGroupItem(list[i], i);
-          if (!it) continue;
-          const pairKey = `${it.sourceScope}>>${it.targetScope}`;
-          if (seenPairs.has(pairKey)) continue;
-          seenPairs.add(pairKey);
-          out.push(it);
-          if (out.length >= 50) break;
-        }
-        return out;
-      };
-      const collectAvailableGroups = async () => {
+      const collectGroupsAndDiagnostics = async (rules) => {
         const map = new Map();
+        let cachedFriends = [];
         try {
           const cached = typeof getMemContactsCached === 'function' ? await getMemContactsCached() : null;
+          cachedFriends = Array.isArray(cached?.friends) ? cached.friends : [];
           for (const g of (Array.isArray(cached?.groups) ? cached.groups : [])) {
             const gid = String(g?.group_id ?? g?.id ?? '').trim();
             if (!gid) continue;
@@ -495,7 +443,7 @@ export function createMemoryV2Routes(ctx) {
           }
         } catch {}
         for (const rawG of (Array.isArray(cfg.allow?.groups) ? cfg.allow.groups : [])) {
-          const scope = normalizeGroupScopeRef(rawG);
+          const scope = normalizeLinkedGroupScopeRef(rawG);
           if (scope && !map.has(scope)) {
             const isWx = scope.startsWith('wechat:');
             const bare = scope.split(':')[2] || scope;
@@ -507,19 +455,32 @@ export function createMemoryV2Routes(ctx) {
             });
           }
         }
-        return [...map.values()];
+        const identityLinks = typeof ctx.getResolvedIdentityLinks === 'function'
+          ? ctx.getResolvedIdentityLinks({ includeUnresolved: true })
+          : normalizeIdentityLinks(cfg.socialV2?.identityLinks);
+        const diag = inspectLinkedGroupDiagnostics({
+          linkedGroups: rules,
+          identityLinks,
+          friends: cachedFriends,
+          resolveWechatUid: typeof ctx.resolveWechatUid === 'function' ? ctx.resolveWechatUid : null,
+        });
+        return {
+          availableGroups: [...map.values()],
+          unresolved: diag.unresolved,
+          candidateMatches: diag.candidateMatches,
+        };
       };
 
       if (req.method === 'GET') {
-        const linkedGroups = normalizeLinkedGroupsAll(cfg.socialV2?.memoryV2?.linkedGroups);
-        const availableGroups = await collectAvailableGroups();
-        sendJson({ ok: true, linkedGroups, availableGroups });
+        const linkedGroups = normalizeLinkedGroupsConfigList(cfg.socialV2?.memoryV2?.linkedGroups);
+        const extra = await collectGroupsAndDiagnostics(linkedGroups);
+        sendJson({ ok: true, linkedGroups, ...extra });
         return true;
       }
       if (req.method === 'POST') {
         const body = (await readBody()) || {};
         const action = String(body.action || '').trim().toLowerCase();
-        const curList = normalizeLinkedGroupsAll(cfg.socialV2?.memoryV2?.linkedGroups);
+        const curList = normalizeLinkedGroupsConfigList(cfg.socialV2?.memoryV2?.linkedGroups);
         let nextList = curList;
         if (action === 'delete') {
           const targetId = String(body.id || '').trim();
@@ -538,7 +499,7 @@ export function createMemoryV2Routes(ctx) {
           const nextEnabled = typeof body.enabled === 'boolean' ? body.enabled : !hit.enabled;
           nextList = curList.map((x) => (x.id === targetId ? { ...x, enabled: nextEnabled } : x));
         } else if (action === 'upsert') {
-          const normItem = normalizeLinkedGroupItem(body.item || body, curList.length);
+          const normItem = normalizeLinkedGroupConfigItem(body.item || body, curList.length);
           if (!normItem) {
             sendJson({ ok: false, error: '请填写两个不同且有效的群作用域（例如 qq:group:123456 与 wechat:group:800001）' }, 400);
             return true;
@@ -552,9 +513,9 @@ export function createMemoryV2Routes(ctx) {
             );
             nextList = [...filtered, normItem];
           }
-          nextList = normalizeLinkedGroupsAll(nextList);
+          nextList = normalizeLinkedGroupsConfigList(nextList);
         } else if (Array.isArray(body.linkedGroups)) {
-          nextList = normalizeLinkedGroupsAll(body.linkedGroups);
+          nextList = normalizeLinkedGroupsConfigList(body.linkedGroups);
         } else {
           sendJson({ ok: false, error: '无效的联动群请求参数' }, 400);
           return true;
@@ -572,9 +533,9 @@ export function createMemoryV2Routes(ctx) {
         if (!cfg.socialV2 || typeof cfg.socialV2 !== 'object') cfg.socialV2 = {};
         if (!cfg.socialV2.memoryV2 || typeof cfg.socialV2.memoryV2 !== 'object') cfg.socialV2.memoryV2 = {};
         cfg.socialV2.memoryV2.linkedGroups = nextList;
-        const availableGroups = await collectAvailableGroups();
+        const extra = await collectGroupsAndDiagnostics(nextList);
         log(`控制台：跨平台联动群记忆规则已更新（共 ${nextList.length} 组）`);
-        sendJson({ ok: true, linkedGroups: nextList, availableGroups });
+        sendJson({ ok: true, linkedGroups: nextList, ...extra });
         return true;
       }
     }

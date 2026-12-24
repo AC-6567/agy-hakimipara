@@ -111,18 +111,69 @@ function compactMedia(media, canResolveByMessage) {
   });
 }
 
+export const DEFAULT_LONG_MESSAGE_FOLD_CONFIG = Object.freeze({
+  enabled: true,
+  thresholdChars: 380,
+  previewChars: 120,
+  exemptOwnerPrivate: true,
+  exemptDirectToSelf: true,
+});
+
+export function normalizeLongMessageFoldConfig(raw = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const enabled = src.enabled !== undefined ? src.enabled !== false : DEFAULT_LONG_MESSAGE_FOLD_CONFIG.enabled;
+  const parsedThreshold = Number(src.thresholdChars);
+  const thresholdChars = Number.isFinite(parsedThreshold)
+    ? Math.max(220, Math.min(4000, Math.round(parsedThreshold)))
+    : DEFAULT_LONG_MESSAGE_FOLD_CONFIG.thresholdChars;
+  const parsedPreview = Number(src.previewChars);
+  const previewChars = Number.isFinite(parsedPreview)
+    ? Math.max(40, Math.min(Math.min(thresholdChars - 20, 600), Math.round(parsedPreview)))
+    : DEFAULT_LONG_MESSAGE_FOLD_CONFIG.previewChars;
+  const exemptOwnerPrivate = src.exemptOwnerPrivate !== undefined
+    ? src.exemptOwnerPrivate !== false
+    : DEFAULT_LONG_MESSAGE_FOLD_CONFIG.exemptOwnerPrivate;
+  const exemptDirectToSelf = src.exemptDirectToSelf !== undefined
+    ? src.exemptDirectToSelf !== false
+    : DEFAULT_LONG_MESSAGE_FOLD_CONFIG.exemptDirectToSelf;
+  return { enabled, thresholdChars, previewChars, exemptOwnerPrivate, exemptDirectToSelf };
+}
+
 export function compactModelMessage(message, opts = {}) {
   if (typeof message === 'string') return sanitizeUntrustedText(message);
   if (!isRecord(message)) return message;
+  const hadAtSelf = message.atSelf === true;
+  const rawFullText = typeof message.fullText === 'string' ? message.fullText : '';
+  const rawFullChars = Number(message.fullChars) || 0;
   const result = { ...message };
   delete result.skipMemeSuspect;
   delete result.atSelf;
+  delete result.fullText;
+  delete result.fullChars;
+  delete result.articleMarkdown;
   // 群友可控的字段先净化：sender（群名片/昵称）、text/plain/tail（正文）都能被群友改。
   // 必须在下面的去重之前做 —— 否则两条原文不同、净化后相同的文本会被当成两条。
   for (const key of ['sender', 'text', 'plain', 'tail']) {
     if (typeof result[key] === 'string') result[key] = sanitizeUntrustedText(result[key]);
   }
-  // No trimming or truncation: differing plain text can contain resolved quote
+  const foldCfg = opts?.longMessageFold?.enabled === true
+    ? normalizeLongMessageFoldConfig(opts.longMessageFold)
+    : null;
+  if (foldCfg && !message.isSelf) {
+    const exemptByOwner = foldCfg.exemptOwnerPrivate && Boolean(opts.isOwnerPrivate);
+    const exemptByDirect = foldCfg.exemptDirectToSelf && (hadAtSelf || message.quoteTargetIsSelf === true);
+    const rawSource = rawFullText || String(message.plain ?? message.text ?? '');
+    const cleanSource = sanitizeUntrustedText(rawSource);
+    const fullLen = Math.max(rawFullChars, rawSource.length, cleanSource.length);
+    if (!exemptByOwner && !exemptByDirect && fullLen >= foldCfg.thresholdChars) {
+      result.text = `${cleanSource.slice(0, foldCfg.previewChars)}…`;
+      delete result.plain;
+      delete result.tail;
+      result.folded = true;
+      result.fullChars = fullLen;
+    }
+  }
+  // No trimming or truncation when unfolded: differing plain text can contain resolved quote
   // context, and tail can carry the end of a long message absent from text.
   const seenText = new Set();
   for (const key of ['text', 'plain', 'tail']) {

@@ -451,11 +451,11 @@ export function registerOneBotReadAndHistoryTools({
 
   server.tool(
     'qq_get_message_detail',
-    '按 message_id / 本地 seq 查看单条消息的发送者、引用信息与正文（只读）。注意：正文最多返回 200 字符，textTruncated=true 表示被截断，这里不是读取长消息全文的入口。',
+    '按 message_id / 本地 seq 查看单条消息的发送者、引用信息与完整原文（只读，含快照中 folded:true 自动折叠的长消息或公众号文章全文，最长返回 8000 字符；textTruncated=true 表示超过上限）。',
     {
       key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-      messageId: z.union([z.number(), z.string()]).describe('要查看的消息 id（QQ 消息 id 可能为负数）')
+      messageId: z.union([z.number(), z.string()]).describe('要查看的消息 id 或本地 seq（QQ 消息 id 可能为负数）')
     },
     async ({ key, token, messageId }) => {
       try {
@@ -463,6 +463,30 @@ export function registerOneBotReadAndHistoryTools({
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
         return { content: [{ type: 'text', text: `获取消息详情失败：${error?.message ?? error}` }], isError: true };
+      }
+    }
+  );
+
+  server.tool(
+    'qq_list_faces',
+    '查询官方 QQ 原生黄豆小表情白名单（只读）：支持按情绪/名称/别名 query 或分类 category 检索，返回可在文本中直接穿插使用的 `[表情:名称]` 标签（单气泡最多 5 个，勿写 CQ 码）。',
+    {
+      key: z.string().describe('会话 key，格式 qq:group:群号 或 qq:private:QQ号'),
+      token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+      query: z.string().optional().describe('可选搜索词，如 doge / 捂脸 / 无语 / 开心 / 委屈'),
+      category: z.string().optional().describe('可选分类：happy / playful / speechless / sad / angry / affection / gesture / daily'),
+      limit: z.number().optional().describe('最多返回数量，默认 40，最大 150'),
+    },
+    async ({ key, token, query, category, limit }) => {
+      try {
+        const qs = new URLSearchParams({ key: String(key || '') });
+        if (query) qs.set('query', String(query));
+        if (category) qs.set('category', String(category));
+        if (limit != null) qs.set('limit', String(limit));
+        const data = await agentApi(`/api/socialV2/qq-faces?${qs.toString()}`, { headers: { 'x-agent-token': token } });
+        return { content: [{ type: 'text', text: JSON.stringify(data) }] };
+      } catch (error) {
+        return { content: [{ type: 'text', text: `查询 QQ 黄豆表情列表失败：${error?.message ?? error}` }], isError: true };
       }
     }
   );
@@ -1212,7 +1236,7 @@ export function registerBiliAndDouyinMcpTools({
     'douyin_watch_control',
     '启动/停止有限时长自主刷抖音（严格受控制台北京时间时段与单轮分钟上限限制，遇验证立即停机），或生成今日 Markdown 观看日报。',
     {
-      action: z.enum(['start', 'stop', 'report']).describe('start 开始自主观看 / stop 停止并暂停 / report 生成今日观看日报'),
+      action: z.enum(['start', 'stop', 'report']).describe('start 开始自主观看 / stop 停止自主观看并尝试暂停已连接页面的视频，只有 watch.pauseStatus 为 confirmed 才确认暂停，unconfirmed 为未确认，not_requested 为未请求 / report 生成今日观看日报'),
       date: z.string().optional().describe('仅 report 可选：指定日期 YYYY-MM-DD'),
       token: z.string().optional().describe('可选：当前唤醒会话令牌'),
     },

@@ -315,6 +315,7 @@ export function startConsoleServerRuntime(deps) {
     isOwnerChatSessionKey = isOwnerQqSessionKey,
     isOwnerPrivateSessionKey = isOwnerQqSessionKey,
     isOwnerUser = () => false,
+    resolveWechatUid = () => '',
     resolveOwnerWechatUid = () => '',
     getResolvedIdentityLinks = () => [],
     resolveLinkedPeer = () => null,
@@ -717,6 +718,7 @@ export function startConsoleServerRuntime(deps) {
     isOwnerChatSessionKey,
     isOwnerPrivateSessionKey,
     isOwnerUser,
+    resolveWechatUid,
     resolveOwnerWechatUid,
     getResolvedIdentityLinks,
     resolveLinkedPeer,
@@ -1597,6 +1599,7 @@ export function startConsoleServerRuntime(deps) {
         '/api/socialV2/sticker-list', '/api/socialV2/sticker-image',
         '/api/socialV2/send-sticker', '/api/socialV2/self-image',
         '/api/socialV2/shared-memory', '/api/socialV2/shared-memory-add',
+        '/api/socialV2/qq-faces',
       ].includes(url.pathname);
       const biliSharedMemPass = (url.pathname === '/api/socialV2/shared-memory' || url.pathname === '/api/socialV2/shared-memory-add')
         && isBiliAgentToken(String(req.headers['x-agent-token'] || ''));

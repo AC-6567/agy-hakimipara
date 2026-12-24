@@ -58,6 +58,16 @@ import {
   handleWhaleVisionDescribeRequest,
   tryHandleWhaleOwnerAdminCommand,
 } from './whale/extension-and-admin-dispatch.js';
+import {
+  extractAndStageWhaleInboundRichMedia,
+  extractWhaleInboundArticle,
+  handleWhaleInboundRecallNotice,
+  ingestWhaleInboundForward,
+  mergeWhaleSyncedContactsIntoHost,
+  resolveWhaleMentionsToWxids,
+  stageWhaleLazyImagesToMediaCache,
+  syncWhaleContactsBatch,
+} from './whale/parity-helpers.js';
 
 export {
   WHALE_PROTOCOL_EXACT_PATHS,
@@ -124,6 +134,8 @@ export function createWhaleWeChatAdapter({
   hasKnownTokenFragment = () => false,
   redactKnownTokensOnly = (s) => String(s || ''),
   rememberProtectedCredential = () => {},
+  seenForwardIds = null,
+  rememberSelfSentMessageId = null,
   launcherSearchDirs = [],
   launcherSystemScan = true,
   launcherSpawnImpl = undefined,
@@ -135,6 +147,7 @@ export function createWhaleWeChatAdapter({
 
   const seenMsgIds = new Map();
   const inflightMsgIds = new Map();
+  const whaleForwardStore = new Map();
   const visionRateTimestamps = [];
 
   const runtimeState = {
@@ -264,10 +277,16 @@ export function createWhaleWeChatAdapter({
     isOwner,
     isDirectToBot,
     isSelf = false,
+    messageId = '',
+    quotedMessageId = '',
+    media = [],
+    forwardIds = [],
+    articleMarkdown = '',
   }) {
     const cfg = getCfg() || {};
     const now = Date.now();
     const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
+    const rawFull = String(text ?? '');
     const st = typeof getSocialV2State === 'function' ? getSocialV2State(sessionKey) : null;
     if (st) {
       if (!isSelf) {
@@ -277,12 +296,19 @@ export function createWhaleWeChatAdapter({
         st.lastAiReplyAt = now;
       }
       if (!Array.isArray(st.recentMessages)) st.recentMessages = [];
+      const cleanMid = String(messageId || '').trim();
       st.recentMessages.push({
         seq: st.lastUnreadSeq || 1,
+        ...(cleanMid ? { messageId: cleanMid } : {}),
+        ...(quotedMessageId ? { quotedMessageId: String(quotedMessageId).trim() } : {}),
+        ...(rawFull.length > 200 ? { fullText: rawFull.slice(0, 8000), fullChars: rawFull.length } : {}),
+        ...(articleMarkdown ? { articleMarkdown: String(articleMarkdown).slice(0, 8000) } : {}),
+        ...(Array.isArray(media) && media.length ? { media, hasMedia: true } : {}),
+        ...(Array.isArray(forwardIds) && forwardIds.length ? { forwardIds, hasForward: true } : {}),
         sender: isSelf ? (cfg.wechat?.selfName || '我') : senderName,
         userId: String(senderNumId || ''),
-        text: truncateText(text, 240),
-        plain: truncateText(text, 240),
+        text: truncateText(rawFull, 240),
+        plain: truncateText(rawFull, 240),
         isOwner: Boolean(isOwner && !isSelf),
         isSelf: Boolean(isSelf),
         time: now,
@@ -299,7 +325,7 @@ export function createWhaleWeChatAdapter({
           groupId: isGroup ? String(groupNumId) : '',
           userId: String(senderNumId || ''),
           nickname: isSelf ? (cfg.wechat?.selfName || '我') : senderName,
-          text,
+          text: rawFull,
           isSelf: Boolean(isSelf),
           isDirectToBot: Boolean(isDirectToBot),
           ts: now,
@@ -313,6 +339,7 @@ export function createWhaleWeChatAdapter({
     textOutboxQueue,
     careOutboxQueue,
     bridgeActionQueue,
+    groupMembersByGroupId,
     noteObservedGroupMember,
     unlinkQuietly,
     toPublicStickerJob,
@@ -320,6 +347,8 @@ export function createWhaleWeChatAdapter({
     enqueueAsyncTextMessage,
     enqueueProactiveCare,
     enqueuePatAction,
+    enqueueRecallAction,
+    enqueueShareCardAction,
     enqueueFileSend,
     findOutboxMatchedRecord,
     handleOutboxHttpRoutes,
@@ -333,6 +362,9 @@ export function createWhaleWeChatAdapter({
     readWhaleConfig,
     getDshReady,
     getSocialV2State,
+    saveSocialV2State,
+    whaleForwardStore,
+    rememberSelfSentMessageId,
     reminderStore,
     isOnline,
     verifyAuth,
@@ -341,42 +373,7 @@ export function createWhaleWeChatAdapter({
   });
 
   function mergeSyncedWechatContactsIntoHost() {
-    const wxGroups = idStore.listGroups();
-    const wxFriends = idStore.listFriends();
-    if (wechatEntityIds) {
-      for (const g of wxGroups) wechatEntityIds.groups?.add?.(String(g.group_id));
-      for (const f of wxFriends) wechatEntityIds.friends?.add?.(String(f.user_id));
-    }
-    if (typeof applyContactsSnapshot === 'function') {
-      const existingFriends = Array.isArray(memContactsCache?.friends)
-        ? memContactsCache.friends.filter((f) => f && f.platform !== 'wechat')
-        : [];
-      const existingGroups = Array.isArray(memContactsCache?.groups)
-        ? memContactsCache.groups.filter((g) => g && g.platform !== 'wechat')
-        : [];
-      const formattedWxGroups = wxGroups.map((g) => ({
-        group_id: String(g.group_id),
-        group_name: String(g.group_name || '').startsWith('[微信]')
-          ? String(g.group_name)
-          : `[微信] ${String(g.group_name || g.group_id)}`.trim(),
-        platform: 'wechat',
-      }));
-      const formattedWxFriends = wxFriends.map((f) => ({
-        user_id: String(f.user_id),
-        nickname: String(f.nickname || '').startsWith('[微信]')
-          ? String(f.nickname)
-          : `[微信] ${String(f.nickname || f.user_id)}`.trim(),
-        remark: String(f.remark || ''),
-        wxid: f.wxid || '',
-        rawId: f.rawId || '',
-        platform: 'wechat',
-      }));
-      applyContactsSnapshot({
-        friends: [...existingFriends, ...formattedWxFriends],
-        groups: [...existingGroups, ...formattedWxGroups],
-        persist: true,
-      });
-    }
+    mergeWhaleSyncedContactsIntoHost({ idStore, wechatEntityIds, memContactsCache, applyContactsSnapshot });
   }
 
   function rememberMsgId(msgId) {
@@ -516,18 +513,28 @@ export function createWhaleWeChatAdapter({
       ? (sanitizeDisplayName(body.chat_title ?? body.chatTitle ?? rawChatId, 60) || rawChatId)
       : senderName;
 
+    const isRecallEvent = String(body.event_type ?? body.eventType ?? '').trim().toLowerCase() === 'recall';
     const rawText = String(body.text ?? '')
       .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
       .trim();
     const isPat = body.pat === true;
     const inboundImages = extractInboundWebhookImages(body, { isLoopback, maxCount: 3 });
-    let effectiveText = rawText || (inboundImages.length > 0 ? '[图片]' : (isPat ? '[拍了拍你]' : ''));
-    if (!effectiveText) {
+    const inboundRich = extractAndStageWhaleInboundRichMedia({ body, stateDir, isLoopback });
+    const inboundArticle = extractWhaleInboundArticle(body);
+    const hasForwardInput = Array.isArray(body?.forward?.messages) && body.forward.messages.length > 0
+      || (Array.isArray(body?.forward_messages) && body.forward_messages.length > 0);
+    const extraSummaryParts = [
+      ...inboundRich.summaryTags,
+      inboundArticle ? inboundArticle.summaryTag : '',
+    ].filter(Boolean);
+    let effectiveText = [rawText, ...extraSummaryParts].filter(Boolean).join(' ').trim()
+      || (inboundImages.length > 0 ? '[图片]' : (isPat ? '[拍了拍你]' : (hasForwardInput ? '[转发消息]' : '')));
+    if (!effectiveText && !isRecallEvent) {
       return { status: 200, payload: { ok: true, action: 'ignore', reply: '', bubbles: [], reason: 'empty_text' } };
     }
 
     const msgId = String(body.msg_id ?? body.msgId ?? '').trim().slice(0, 180);
-    if (msgId) {
+    if (msgId && !isRecallEvent) {
       if (seenMsgIds.has(msgId)) {
         return { status: 200, payload: { ok: true, action: 'ignore', reply: '', bubbles: [], reason: 'duplicate_msg_id' } };
       }
@@ -555,9 +562,20 @@ export function createWhaleWeChatAdapter({
     const senderNumId = senderUpsert.record.id;
     const targetNumId = isGroup ? groupNumId : senderNumId;
     const sessionKey = isGroup ? `wechat:group:${groupNumId}` : `wechat:private:${senderNumId}`;
+    const inboundQuotesMsgId = String(body.quote_msg_id ?? body.quoteMsgId ?? '').trim().slice(0, 180);
 
     if (isGroup) {
-      noteObservedGroupMember(groupNumId, senderNumId, senderName);
+      noteObservedGroupMember(groupNumId, senderNumId, senderName, String(body.sender_card ?? body.senderCard ?? '').trim(), rawSenderId);
+    }
+    if (isRecallEvent) {
+      const stRecall = typeof getSocialV2State === 'function' ? getSocialV2State(sessionKey) : null;
+      return handleWhaleInboundRecallNotice({ body, sessionKey, st: stRecall, senderName, saveSocialV2State });
+    }
+    const inboundForward = hasForwardInput
+      ? ingestWhaleInboundForward({ body, sessionKey, whaleForwardStore, seenForwardIds })
+      : null;
+    if (inboundForward) {
+      effectiveText = effectiveText === '[转发消息]' ? inboundForward.summaryTag : `${effectiveText} ${inboundForward.summaryTag}`;
     }
     if (sessionTransportMap) {
       sessionTransportMap.set(sessionKey, 'wechat');
@@ -889,13 +907,21 @@ export function createWhaleWeChatAdapter({
       }
     }
 
-    // Speedup 2：外部多模态 API 后端支持单回合直通内联图片（零额外 describeImageFn 回合），其余通道采用 Promise.all 真并发识图
+    // Speedup 2 & Issue #238：支持 lazyInboundMedia 懒加载落盘（0 额外 describeImageFn 回合）与外部多模态直通
     let promptUserText = effectiveText;
+    const recordedMediaItems = [...inboundRich.mediaItems];
     if (inboundImages.length > 0) {
-      const useDirectMultimodal = typeof canDirectInlineImagesFn === 'function'
+      const useLazyMedia = wCfg.lazyInboundMedia === true && Boolean(stateDir);
+      const useDirectMultimodal = !useLazyMedia
+        && typeof canDirectInlineImagesFn === 'function'
         && typeof stageInboundImageFn === 'function'
         && Boolean(canDirectInlineImagesFn());
-      if (useDirectMultimodal) {
+      if (useLazyMedia) {
+        const lazyImgs = stageWhaleLazyImagesToMediaCache({ inboundImages, stateDir });
+        recordedMediaItems.push(...lazyImgs);
+        const refHint = msgId ? ` (messageId=${msgId}，需看原图可调 qq_get_message_images)` : '';
+        promptUserText = `${effectiveText}${refHint}`;
+      } else if (useDirectMultimodal) {
         const stagedNames = (await Promise.all(
           inboundImages.map(async (img) => {
             try {
@@ -944,6 +970,9 @@ export function createWhaleWeChatAdapter({
         }
       }
     }
+    if (inboundArticle?.articleMarkdown && msgId) {
+      promptUserText = `${promptUserText}（如需阅读完整文章正文可调 qq_get_message_detail(messageId="${msgId}")）`;
+    }
 
     recordConversationHistory({
       sessionKey,
@@ -955,6 +984,11 @@ export function createWhaleWeChatAdapter({
       isOwner: isOwnerSpeaker,
       isDirectToBot: isAddressed,
       isSelf: false,
+      messageId: msgId,
+      quotedMessageId: inboundQuotesMsgId,
+      media: recordedMediaItems,
+      forwardIds: inboundForward ? [inboundForward.forwardId] : [],
+      articleMarkdown: inboundArticle?.articleMarkdown || '',
     });
 
     if (isOwnerPrivate && typeof onOwnerCrossChannelBubble === 'function') {
@@ -1437,6 +1471,9 @@ export function createWhaleWeChatAdapter({
         }
 
         const finalReply = hasTextBubbles ? joinedSafeText : '[表情]';
+        const resolvedMentions = isGroup && Array.isArray(parsed.mentionsRaw) && parsed.mentionsRaw.length
+          ? resolveWhaleMentionsToWxids({ mentionsInput: parsed.mentionsRaw, groupNumId, idStore, groupMembersByGroupId })
+          : { wxids: [], atName: '' };
         return {
           status: 200,
           payload: {
@@ -1444,7 +1481,9 @@ export function createWhaleWeChatAdapter({
             action: 'reply',
             reply: finalReply,
             bubbles: safeBubbles,
-            mention: '',
+            mention: resolvedMentions.atName || '',
+            ...(resolvedMentions.wxids.length ? { mentions: resolvedMentions.wxids } : {}),
+            ...(parsed.quoteMsgId ? { quote_msg_id: parsed.quoteMsgId } : {}),
             ...(wantPat ? { pat: true, patId } : {}),
             ...(stickerOnly ? { stickerOnly: true } : {}),
             ...(stagedStickerJob ? { sticker: toPublicStickerJob(stagedStickerJob) } : {}),
@@ -1553,42 +1592,16 @@ export function createWhaleWeChatAdapter({
         return true;
       }
       const body = await readBody({ maxBytes: 4_000_000 });
-      const account = String(body?.account || runtimeState.account || '').trim().slice(0, 80);
-      const items = Array.isArray(body?.items) ? body.items.slice(0, 5000) : [];
-      let syncedGroups = 0;
-      let syncedFriends = 0;
-      let anyDirty = false;
-      for (const item of items) {
-        if (!item || typeof item !== 'object') continue;
-        const wxid = String(item.wxid ?? item.username ?? item.id ?? '').trim();
-        if (!wxid || wxid === 'filehelper' || wxid.startsWith('gh_')) continue;
-        const isGroup = item.isGroup === true || /@chatroom$/i.test(wxid);
-        const name = sanitizeDisplayName(item.name ?? item.nickname ?? '', isGroup ? 60 : 48);
-        const remark = sanitizeDisplayName(item.remark ?? '', 48);
-        const wechatId = String(item.wechatId ?? item.alias ?? '').trim().slice(0, 64);
-        const resUp = idStore.upsert({
-          wxKey: wxid,
-          displayName: name || remark || wxid,
-          remark,
-          wechatId,
-          accountId: account,
-          isGroup,
-          deferSave: true,
-        });
-        if (resUp.dirty) anyDirty = true;
-        if (isGroup) syncedGroups += 1;
-        else syncedFriends += 1;
-      }
-      flushPendingContactsSync(anyDirty);
-      runtimeState.lastContactsSyncAt = Date.now();
-      const counts = idStore.counts();
-      log(`[whale-wechat] 已同步微信 4.x 联系人：本次 ${syncedGroups} 个群 / ${syncedFriends} 位好友（累计映射 ${counts.groups} 群 / ${counts.friends} 好友）`);
-      sendJson({
-        ok: true,
-        syncedGroups,
-        syncedFriends,
-        totalMapped: counts.total,
-      }, 200);
+      const syncRes = syncWhaleContactsBatch({
+        body,
+        runtimeState,
+        idStore,
+        noteObservedGroupMember,
+        sanitizeDisplayName,
+        flushPendingContactsSync,
+        log,
+      });
+      sendJson(syncRes, 200);
       return true;
     }
 

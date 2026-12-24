@@ -1,4 +1,5 @@
 import { noteSimpleQuestion } from './simple-question-budget.js';
+import { liveReplyInput } from './reply-ticket.js';
 import { loadMonitor } from '../load-monitor.js';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -38,6 +39,12 @@ import {
 // 即使底层 WS 切换 HTTP 或第三方适配器忽略 timeoutMs，入站队列也能按时恢复。
 const NAME_BUDGET_MS = 120;
 const QUOTE_BUDGET_MS = 280;
+
+// A file placeholder can look identical to typed text and have no media entry.
+function hasOnlyTextSegments(segments) {
+  return Array.isArray(segments) && segments.length > 0
+    && segments.every(seg => seg?.type === 'text' && typeof seg.data?.text === 'string');
+}
 
 async function readBefore(stage, deadline, current, commits, read) {
   const started = performance.now();
@@ -247,6 +254,7 @@ export function createIncomingCommandAndChatHandler({
     const group = event.group_id ?? event.groupId;
     const key = convKey(group != null ? 'group' : 'private', String(group ?? event.user_id),
       event._channel === 'wechat' ? 'wechat' : 'qq');
+    if (event.notice_type === 'friend_recall') extensionManager?.interruptReplyDelivery?.(key);
     for (const ticket of intake.get(key)?.pending ?? []) {
       const recalled = String(event.message_id);
       if (ticket.quotes?.has(recalled) && !ticket.dispatching) {
@@ -292,6 +300,8 @@ export function createIncomingCommandAndChatHandler({
       log(`忽略名单中的发送者消息 ${key}`);
       return { handled: true };
     }
+    // Cancel after admission, before an async lookup can race the last ACK.
+    if (ticket) ticket.admitEpoch = extensionManager?.interruptReplyDelivery?.();
     if (ticket && currentMode === 'reserved2') reserve(ticket, key, event);
     const bounded = ticket?.lane && incomingChannel === 'qq' && cfg.socialV2?.fastPath?.enabled !== false
       && Array.isArray(event.message) && event.message.some(seg => seg?.type === 'at' || seg?.type === 'reply');
@@ -998,6 +1008,10 @@ export function createIncomingCommandAndChatHandler({
   async function handleIncoming(kind, id, event, cfg, { liveOneBot = false } = {}) {
     const receivedAt = Date.now();
     const ticket = { liveOneBot };
+    if (liveOneBot && kind === 'private' && String(id) === String(cfg.ownerQQ) && hasOnlyTextSegments(event.message)) {
+      ticket.replySource = liveReplyInput(getBot?.(), getBot, getSelfUserId, event.self_id,
+        event.message_id ?? event.msg_id, receivedAt, event._peer?.peerId);
+    }
     try {
       const prep = await preprocessIncomingMessage(kind, id, event, cfg, ticket);
       if (!prep || prep.handled || ticket.recalled) return;
@@ -1296,7 +1310,7 @@ export function createIncomingCommandAndChatHandler({
         saveSocialV2State?.({ key });
       };
       if (plainContent.startsWith('/')) {
-        const cmdRes = await extensionManager.runCommand(plainContent, extCtx);
+        const cmdRes = await extensionManager.runCommand(plainContent, extCtx, { replySource: ticket.replySource, admitEpoch: ticket.admitEpoch });
         if (cmdRes?.handled) {
           if (cmdRes.reply) await sendToQQ(key, cmdRes.reply);
           if (cmdRes.recordToHistory === true) {
@@ -1310,7 +1324,7 @@ export function createIncomingCommandAndChatHandler({
           return;
         }
       }
-      const msgHook = await extensionManager.runHook('onMessage', extCtx);
+      const msgHook = await extensionManager.runHook('onMessage', extCtx, { replySource: ticket.replySource, admitEpoch: ticket.admitEpoch });
       const fallbackHistoryRecords = [];
       const repliedEntries = [];
       if (Array.isArray(msgHook?.replies)) {
@@ -1554,8 +1568,7 @@ export function createIncomingCommandAndChatHandler({
       // synthetic/system messages remain usable as chat history, not habit proof.
       const habitEvidence = event.user_id != null
         && event.self_id != null && String(event.user_id) !== String(event.self_id)
-        && Array.isArray(event.message) && event.message.length > 0
-        && event.message.every((seg) => seg?.type === 'text' && typeof seg.data?.text === 'string')
+        && hasOnlyTextSegments(event.message)
         && !mediaList.length && !allForwardIds.length
         && event.message.map((seg) => seg.data.text).join('').trim() === String(plainContent || '').trim();
       const incoming = appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, allForwardIds, receivedAt, habitEvidence, quotedMessageId, explicitAtSelfForBot ? { atSelf: true } : null);

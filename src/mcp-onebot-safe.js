@@ -243,6 +243,7 @@ const TOOL_CONFIG_FLAGS = {
   qq_get_message_images: 'getImages',
   qq_get_forward_msg: 'getForwardMsg',
   qq_list_stickers: 'listStickers',
+  qq_list_faces: 'listStickers',
   qq_get_sticker_image: 'getStickerImage',
   qq_send_sticker: 'sendSticker',
   qq_collect_sticker: 'collectSticker',
@@ -466,6 +467,7 @@ const GROUP_ACTION_TOOL_CATEGORY = new Map([
   ['qq_send_poke', 'poke'],
   ['wechat_pat', 'poke'],
   ['wechat_send_file', 'imageGen'],
+  ['qq_list_faces', 'stickerOp'],
   ['qq_collect_sticker', 'stickerOp'],
   ['qq_sticker_note', 'stickerOp'],
   ['qq_set_sticker_remark', 'stickerOp'],
@@ -515,7 +517,7 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   qq_get_recent_messages: '读取当前会话最近消息上下文（支持 offset 向前翻看）。',
   qq_search_history: '在当前会话历史聊天记录中按关键词、发言人或时间检索。',
   qq_get_history_context: '按 QQ 快照 messageId 或历史 eventId 查看前后对话，或按 beforeId 向前翻页。',
-  qq_get_message_detail: '按 messageId 或 seq 查看单条消息的发送者、引用与正文摘要。',
+  qq_get_message_detail: '按 messageId 或 seq 查看单条消息完整原文（含快照 folded:true 折叠长消息或公众号文章全文，最长 8000 字）及发送者、引用。',
   qq_get_group_members: '查询当前群成员列表（userId、昵称、群名片）。',
   qq_get_message_images: '查看消息中的图片或表情（多图自动预算压缩防落盘，传 imageIndex=1..N 单张放大；遇聊天记录/网页超长图自动返回第1段高清切片，传 sliceIndex=2..M 分页读后续段落）。',
   wechat_pat: '在微信 4.x 会话发送拍一拍（群聊可传 targetUserId 填昵称，传 throughSeq 一步收尾）。',
@@ -524,6 +526,7 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   qq_get_message_audio: '提取消息语音转写及受控音频 filePath（供 read_file 原生收听）。',
   qq_get_forward_msg: '读取合并转发聊天记录及内含图片/短视频（图片每批返回5张，超5张传 imageOffset=5,10… 翻页读完；传 imageIndex=N 单张放大，超长图加 sliceIndex=1..M 分段读）。',
   qq_list_stickers: '搜索或按分组查看可用表情包列表（返回 id 与备注）。',
+  qq_list_faces: '按情绪或名称搜索官方 QQ 原生黄豆小表情白名单（返回 [表情:名称] 标签）。',
   qq_get_sticker_image: '查看指定收藏表情的原图画面。',
   qq_send_sticker: '单独发送一张表情包（stickerId 来自可用表情列表）。',
   qq_collect_sticker: '将群友消息图片(messageId)或网图(imageUrl)收藏入表情库。',
@@ -769,6 +772,17 @@ export function resolveMcpToolRegistrationPolicy(name, {
   }
   if (name === 'qq_compose_music' && !composerActive) {
     return { allowed: false, reason: 'composerPhysicalOff', profile: effectiveProfile };
+  }
+  if (name === 'qq_list_faces') {
+    if (cfg?.socialV2?.qqFace?.enabled === false || cfg?.qq?.allowNativeFace === false) {
+      return { allowed: false, reason: 'qqFaceOff', profile: effectiveProfile };
+    }
+    if (normSelf && normSelf.startsWith('wechat:')) {
+      return { allowed: false, reason: 'qqOnlySession', profile: effectiveProfile };
+    }
+    if (effectiveProfile === 'client_ls_slim' && cfg?.socialV2?.qqFace?.exposeInClientLs !== true) {
+      return { allowed: false, reason: 'clientLsSlimFaceHinted', profile: effectiveProfile };
+    }
   }
   if (String(name || '').startsWith('wechat_')) {
     if (normSelf && !normSelf.startsWith('wechat:')) {

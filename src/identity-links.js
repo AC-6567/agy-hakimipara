@@ -80,14 +80,21 @@ export function resolveWechatUidFromSources(rawRef, {
   const clean = cleanWechatAccountRef(rawRef);
   if (!clean) return '';
   if (/^\d+$/.test(clean)) return clean;
+  const cleanLower = clean.toLowerCase();
 
   if (Array.isArray(friends)) {
     const hit = friends.find((f) => {
       if (!f || (f.platform && f.platform !== 'wechat')) return false;
       const uid = String(f.id ?? f.user_id ?? '').trim();
+      const wxAlias = String(f.wechatId ?? f.alias ?? f.account ?? '').trim();
+      const wxid = String(f.wxid ?? '').trim();
+      const rawId = String(f.rawId ?? '').trim();
       return (
-        f.rawId === clean
-        || f.wxid === clean
+        rawId === clean
+        || wxid === clean
+        || wxAlias === clean
+        || (wxAlias && wxAlias.toLowerCase() === cleanLower)
+        || (wxid && wxid.toLowerCase() === cleanLower)
         || uid === clean
         || f.remark === clean
         || f.nickname === clean
@@ -111,10 +118,14 @@ export function resolveWechatUidFromSources(rawRef, {
       if (entry.is_group === true || String(k).startsWith('g:')) continue;
       const num = String(entry.id ?? '').trim();
       if (!/^\d+$/.test(num)) continue;
+      const wxAlias = String(entry.wechatId ?? entry.alias ?? entry.account ?? '').trim();
+      const wxid = String(entry.wxid ?? '').trim();
       if (
         entry.key === clean
-        || entry.wxid === clean
-        || entry.wechatId === clean
+        || wxid === clean
+        || wxAlias === clean
+        || (wxAlias && wxAlias.toLowerCase() === cleanLower)
+        || (wxid && wxid.toLowerCase() === cleanLower)
         || entry.remark === clean
         || entry.raw_id === clean
         || entry.rawId === clean

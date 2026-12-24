@@ -160,7 +160,7 @@ export function createDeliveryCursorManager({
         const toolName = callId != null ? callNames.get(String(callId)) ?? '' : '';
         const resultBlock = event.data?.message?.content?.[0];
         const isError = event.data?.message?.isError === true || resultBlock?.isError === true;
-        if (!isError && isSendToolName(toolName) && !isSuppressedSendToolResult(resultBlock?.text)) {
+        if (!isError && isSendToolName(toolName) && !isSuppressedSendToolResult(resultBlock?.text, toolName)) {
           current.sendToolSucceeded = true;
         }
         if (callId != null) callNames.delete(String(callId));

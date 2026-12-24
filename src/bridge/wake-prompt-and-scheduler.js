@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { rememberIncomingRef } from './group-member-reply-resolver.js';
+import { ownerReplySource } from './reply-ticket.js';
 import { resolveEffectiveContextGuard } from '../agy-client.js';
 import { isExternalChatBackendMode } from '../external-chat-backend.js';
 import { resolveCodexBinary } from '../codex-imagegen.js';
@@ -24,6 +25,7 @@ import { buildFactCheckDirective } from '../fact-check.js';
 import { findBiliMemberBindingByGroupUser } from '../bili-client.js';
 import { buildStickerContext, buildStickerStrategyHint, evaluateStickerTurnGate } from '../sticker-lib.js';
 import { evaluateKaomojiTurnGate, buildKaomojiPromptLine } from '../kaomoji-lib.js';
+import { buildQqFacePromptHint, isQqFaceEnabled, normalizeQqFaceConfig } from '../qq-faces.js';
 import { buildRefImagePromptHint } from '../ref-image-lib.js';
 import { createLorebookManager } from '../lorebook.js';
 import { buildTailPersonaAnchor, evaluateTurnMicroTactic } from '../turn-micro-tactics.js';
@@ -92,6 +94,11 @@ export function createWakePromptAndScheduler(deps) {
     const effectiveIsOwner = Boolean(isOwner)
       || Boolean(userId != null && typeof isOwnerUser === 'function' && isOwnerUser(userId, String(key || '').startsWith('wechat:') ? 'wechat' : 'qq'));
     const extraKind = typeof extraMeta?.kind === 'string' && extraMeta.kind.trim() ? extraMeta.kind.trim() : '';
+    const rawDisplayStr = String(textContent ?? '');
+    const rawPlainStr = String(plainContent ?? textContent ?? '');
+    const longestRaw = rawPlainStr.length >= rawDisplayStr.length ? rawPlainStr : rawDisplayStr;
+    const rawFullLen = Math.max(rawPlainStr.length, rawDisplayStr.length);
+    const articleMd = typeof extraMeta?.articleMarkdown === 'string' ? extraMeta.articleMarkdown.trim() : '';
     const msg = {
       seq: (st.lastUnreadSeq || 0) + 1,
       messageId: msgId,
@@ -99,11 +106,13 @@ export function createWakePromptAndScheduler(deps) {
       ...(extraKind ? { kind: extraKind } : {}),
       ...(extraMeta?.skipMemeSuspect === true ? { skipMemeSuspect: true } : {}),
       ...(extraMeta?.atSelf === true ? { atSelf: true } : {}),
+      ...(rawFullLen > 200 ? { fullText: longestRaw.slice(0, 8000), fullChars: rawFullLen } : {}),
+      ...(articleMd ? { articleMarkdown: articleMd.slice(0, 8000) } : {}),
       sender,
       userId: userId != null ? String(userId) : null,
-      text: truncateText(String(textContent), 200),
-      plain: truncateText(String(plainContent ?? textContent), 200),
-      tail: truncateTextTail(String(plainContent ?? textContent), 200),
+      text: truncateText(rawDisplayStr, 200),
+      plain: truncateText(rawPlainStr, 200),
+      tail: truncateTextTail(rawPlainStr, 200),
       quoteTargetIsSelf: !!quoteTargetIsSelf,
       isOwner: effectiveIsOwner,
       ownerLabel: effectiveIsOwner
@@ -529,6 +538,12 @@ export function createWakePromptAndScheduler(deps) {
           ? ''
           : (kaomojiGate.allowed ? '【颜文字】本轮最多点缀 1 个 {{k:情绪词}}。\n\n' : '【颜文字】本轮纯文字。\n\n'))
         : `${buildKaomojiPromptLine(kaomojiGate)}\n\n`);
+    const qqFaceCfg = normalizeQqFaceConfig(cfg.socialV2?.qqFace);
+    const qqFaceLine = !isQqFaceEnabled(cfg, key)
+      ? ''
+      : (thinShellActive
+        ? `【QQ小表情】可穿插 [表情:名称]（单条≤${qqFaceCfg.maxPerBubble}个，如 doge/捂脸/笑哭/比心）。\n\n`
+        : ((useDiet || onDemandActive) ? '' : `${buildQqFacePromptHint(qqFaceCfg.maxPerBubble)}\n\n`));
     const imagegenAllowedForSession = refImageStore?.imagegenGuard?.isSessionWhitelisted
       ? (refImageStore.imagegenGuard.isSessionWhitelisted({ sessionKey: key, isOwner: checkOwnerChat(key) })?.allowed !== false)
       : true;
@@ -867,7 +882,7 @@ export function createWakePromptAndScheduler(deps) {
     const loreLine = providerActive || loreSkipped ? '' : rawLoreLine;
     // 将固定不变的静态角色设定与行为契约严格置顶、易变秒级时间与未读状态后置，最大化免 CLI 云端 Prefix Cache 命中率
     const staticPrefixBlock = roleLine + identityLine + initialPromptLine + antiAiLine + chineseThinkingLine + proactiveLine + preSleepLine;
-    const dynamicTurnBlock = effectiveTokenLine + providerMemLine + effAffectionGuideLine + ownerProactiveGuideLine + effSharedMemLine + memoryLine + effGroupStyleLine + effCrossGroupLine + effScheduleLine + effCompanionLine + extExtraPromptLine + effWakeLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + biliLine + localVideoLine + videoExtractLine + composerLine + effLazyToolHintLine + loreLine + effSqliteMemLine + episodeLine + stickerLine + kaomojiLine + carryoverLine + collectStickerHintLine + effReplyLine + participationLine + statusLine + suspectedMemeLine + timeSenseLine;
+    const dynamicTurnBlock = effectiveTokenLine + providerMemLine + effAffectionGuideLine + ownerProactiveGuideLine + effSharedMemLine + memoryLine + effGroupStyleLine + effCrossGroupLine + effScheduleLine + effCompanionLine + extExtraPromptLine + effWakeLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + biliLine + localVideoLine + videoExtractLine + composerLine + effLazyToolHintLine + loreLine + effSqliteMemLine + episodeLine + stickerLine + kaomojiLine + qqFaceLine + carryoverLine + collectStickerHintLine + effReplyLine + participationLine + statusLine + suspectedMemeLine + timeSenseLine;
     const base = staticPrefixBlock + dynamicTurnBlock;
     const effBase = useDiet ? (roleLine + initialPromptLine + effPreSleepLine + dynamicTurnBlock) : base;
     const triggeredSeq = wakeReasonSeq(reason);
@@ -1021,7 +1036,7 @@ export function createWakePromptAndScheduler(deps) {
         v2ToolEnabled,
         episodeLine,
         roleLine,
-        optionalSections: [ttsLine, reminderLine, musicLine, biliLine, localVideoLine, videoExtractLine, initialPromptLine, effReplyLine, carryoverLine, loreLine, effSqliteMemLine, effSharedMemLine, timeSenseLine],
+        optionalSections: [ttsLine, reminderLine, musicLine, biliLine, localVideoLine, videoExtractLine, qqFaceLine, initialPromptLine, effReplyLine, carryoverLine, loreLine, effSqliteMemLine, effSharedMemLine, timeSenseLine],
         dietMeta,
         auditSections,
       });
@@ -1084,6 +1099,7 @@ export function createWakePromptAndScheduler(deps) {
       return;
     }
     st.pendingExtExtraPrompt = null;
+    let replyDelivery;
     if (extensionManager) {
       const recentUserText = (Array.isArray(st.unread) ? st.unread : [])
         .filter((m) => m && !m.isSelf)
@@ -1102,13 +1118,15 @@ export function createWakePromptAndScheduler(deps) {
         heartSnapshot = { ...profile, samples: m ? profile.samples : [], mood: m ? { name: m.label, v: m.valence, energy: m.arousal } : null,
           sleeping: Boolean(st.ownerProactive?.isSleeping || snap?.circadian?.phase === 'sleeping') };
       }
+      const replySource = !retry && ownerWake && !ownerContext?.isTargetKey?.(key)
+        ? ownerReplySource(key, st, isOwnerQqSessionKey?.(key)) : null;
       const wakeHook = await extensionManager.runHook('onBeforeWake', {
-        sessionKey: key,
-        reason,
-        unreadCount: Array.isArray(st.unread) ? st.unread.length : 0,
-        isOwnerSession: ownerWake,
-        recentUserText,
-      }, { heartSnapshot });
+        sessionKey: key, reason, unreadCount: Array.isArray(st.unread) ? st.unread.length : 0,
+        isOwnerSession: ownerWake, recentUserText,
+      }, { heartSnapshot, replySource });
+      if (replySource && typeof wakeHook?.replyDelivery === 'function') {
+        replyDelivery = { source: replySource, deliver: wakeHook.replyDelivery };
+      }
       if (wakeHook?.skip) {
         rollbackFactCheckAutoCooldown(key, reason);
         log(`[extensions] 扩展钩子跳过唤醒 ${key}（${reason}）`);
@@ -1190,6 +1208,7 @@ export function createWakePromptAndScheduler(deps) {
       ) || 0;
       const result = await deliverPrompt(key, promptText, {
         wakeReason: reason,
+        ...(replyDelivery ? { replyDelivery } : {}),
         scheduledAt,
         wakeAt,
         retry,

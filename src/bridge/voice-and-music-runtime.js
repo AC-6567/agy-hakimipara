@@ -314,7 +314,9 @@ export function createVoiceAndMusicRuntime({
     let deliveryMode = 'card';
     let messageId = null;
     try {
-      if (chatPlat === 'qq') {
+      const activeBot = getBotForKey(key);
+      const isWhaleWx = chatPlat === 'wechat' && activeBot?.peerId === 'whale-wechat-4x';
+      if (chatPlat === 'qq' || isWhaleWx) {
         const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
         const baseParam = kind === 'private' ? { user_id: Number(id) } : { group_id: Number(id) };
         let cardData = null;
@@ -336,7 +338,7 @@ export function createVoiceAndMusicRuntime({
           return p;
         };
 
-        if (song.songId && /^\d+$/.test(String(song.songId))) {
+        if (chatPlat === 'qq' && song.songId && /^\d+$/.test(String(song.songId))) {
           try {
             cardData = await runCardAttempt({
               type: song.platform === 'qq' ? 'qq' : '163',
@@ -357,7 +359,7 @@ export function createVoiceAndMusicRuntime({
               content: song.artists,
               ...(song.coverUrl ? { image: song.coverUrl } : {}),
             });
-            deliveryMode = 'custom_music_card';
+            deliveryMode = isWhaleWx ? 'whale_music_card' : 'custom_music_card';
           } catch (customErr) {
             log(`[music] ${key} 自定义音乐卡发送受限，自动降级为链接图文消息: ${customErr?.message ?? customErr}`);
           }
@@ -371,7 +373,7 @@ export function createVoiceAndMusicRuntime({
         }
       }
 
-      if ((messageId === null && deliveryMode === 'card') || chatPlat !== 'qq' || (deliveryMode !== 'custom_music_card' && !deliveryMode.startsWith('native_'))) {
+      if ((messageId === null && deliveryMode === 'card') || (!isWhaleWx && chatPlat !== 'qq') || (deliveryMode !== 'custom_music_card' && deliveryMode !== 'whale_music_card' && !deliveryMode.startsWith('native_'))) {
         deliveryMode = 'link_fallback';
         const fallbackText = `🎵 《${song.title}》 - ${song.artists}${song.album ? `（${song.album}）` : ''}\n${song.shareUrl}`;
         const sentFallback = await sendMessagesV2(key, [fallbackText], [400]);

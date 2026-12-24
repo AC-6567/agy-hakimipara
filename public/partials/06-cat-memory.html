@@ -639,10 +639,23 @@
               <input class="u-w-auto" type="checkbox" id="memLgIncludeRecentChk" data-no-autosave="1">
               <span>附带近期原话</span>
             </label>
+            <label class="row" style="flex:0 0 auto;gap:5px;align-items:center;margin:0 6px 6px 0;cursor:pointer" title="未单独填别名时，自动继承上方跨平台同人身份绑定表">
+              <input class="u-w-auto" type="checkbox" id="memLgInheritLinksChk" data-no-autosave="1" checked>
+              <span>自动继承同人绑定</span>
+            </label>
+            <div style="min-width:170px">
+              <label for="memLgNotePrioritySelect">跨群备注兜底策略</label>
+              <select id="memLgNotePrioritySelect" data-no-autosave="1">
+                <option value="manual_only">仅使用手动备注（最安全）</option>
+                <option value="qq_remark_then_wx">优先 QQ 备注 → 微信备注（带防泄露护栏）</option>
+                <option value="wx_remark_then_qq">优先微信备注 → QQ 备注（带防泄露护栏）</option>
+                <option value="card_only">仅使用群名片</option>
+              </select>
+            </div>
           </div>
           <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:8px">
             <div style="flex:1;min-width:240px">
-              <label for="memLgAliasesInput">跨群成员别名备注（可选，每行一条：<code>QQ号,微信ID,备注</code>）</label>
+              <label for="memLgAliasesInput">跨群成员别名备注（可选，每行一条：<code>QQ号,微信ID/wxid/备注,显示备注</code>）</label>
               <textarea id="memLgAliasesInput" data-no-autosave="1" rows="2" placeholder="例如：10086,wxid_abc,QQ群阿明"></textarea>
             </div>
             <div class="row" style="flex:0 0 auto;gap:6px;margin-bottom:2px">
@@ -650,6 +663,7 @@
               <button type="button" class="small" id="memLgResetBtn" hidden>取消编辑</button>
             </div>
           </div>
+          <div id="memLgCandidatesBar" class="meta" style="margin-top:6px" hidden></div>
           <div class="meta" id="memLgStatusMsg" role="status" style="margin-top:6px"></div>
           <div id="memLgList" style="margin-top:10px;display:grid;gap:6px"></div>
         </div>

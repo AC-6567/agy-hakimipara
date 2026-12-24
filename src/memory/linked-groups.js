@@ -1,7 +1,20 @@
 /**
- * 跨平台联动群记忆共享（Issue #231）：规则归一化、方向解析、预算隔离召回与群黑话/近期原话互通
+ * 跨平台联动群记忆共享（Issue #231 & Issue #239）：
+ * 规则归一化、微信别名动态解析、同人绑定继承、备注优先级策略与隐私护栏
  * (src/memory/linked-groups.js)
  */
+
+export const ALIAS_NOTE_PRIORITY_OPTIONS = Object.freeze([
+  'manual_only',
+  'qq_remark_then_wx',
+  'wx_remark_then_qq',
+  'card_only',
+]);
+
+export function normalizeAliasNotePriority(raw) {
+  const s = String(raw ?? '').trim().toLowerCase();
+  return ALIAS_NOTE_PRIORITY_OPTIONS.includes(s) ? s : 'manual_only';
+}
 
 export function normalizeLinkedGroupScopeRef(raw) {
   const s = String(raw ?? '').trim();
@@ -28,7 +41,7 @@ export function normalizeLinkedGroupConfigItem(raw, idx = 0) {
         .filter((a) => a && typeof a === 'object')
         .map((a) => ({
           qqUserId: String(a.qqUserId || '').trim().replace(/\D/g, '').slice(0, 20),
-          wxUserId: String(a.wxUserId || '').trim().slice(0, 64),
+          wxUserId: String(a.wxUserId || '').trim().replace(/^wechat:(?:private:)?/i, '').slice(0, 64),
           note: String(a.note || '').trim().slice(0, 40),
         }))
         .filter((a) => a.qqUserId || a.wxUserId)
@@ -46,6 +59,8 @@ export function normalizeLinkedGroupConfigItem(raw, idx = 0) {
     peerRepeatCooldownMin: Math.max(0, Math.min(1440, Math.round(Number(raw.peerRepeatCooldownMin ?? 30) || 0))),
     shareSlang: raw.shareSlang !== false,
     includePeerRecent: Boolean(raw.includePeerRecent),
+    inheritIdentityLinks: raw.inheritIdentityLinks !== false,
+    aliasNotePriority: normalizeAliasNotePriority(raw.aliasNotePriority),
     memberAliases: aliases,
   };
 }
@@ -83,7 +98,7 @@ export function normalizeLinkedGroupsList(rawList) {
     const memberAliases = Array.isArray(item.memberAliases)
       ? item.memberAliases.filter((a) => a && typeof a === 'object').map((a) => ({
           qqUserId: String(a.qqUserId || '').trim(),
-          wxUserId: String(a.wxUserId || '').trim(),
+          wxUserId: String(a.wxUserId || '').trim().replace(/^wechat:(?:private:)?/i, ''),
           note: String(a.note || '').trim().slice(0, 40),
         }))
       : [];
@@ -98,6 +113,8 @@ export function normalizeLinkedGroupsList(rawList) {
       peerRepeatCooldownMin,
       shareSlang: item.shareSlang !== false,
       includePeerRecent: Boolean(item.includePeerRecent),
+      inheritIdentityLinks: item.inheritIdentityLinks !== false,
+      aliasNotePriority: normalizeAliasNotePriority(item.aliasNotePriority),
       memberAliases,
     });
   }
@@ -122,6 +139,181 @@ export function resolveLinkedGroupPeers(scopeStr, linkedGroups, expandQqCompatib
   return peers;
 }
 
+export function resolveLinkedGroupMemberAlias({
+  pOwner,
+  rule,
+  resolveWechatUid = null,
+  identityLinks = [],
+  lookupFriendRemark = null,
+  lookupGroupCard = null,
+} = {}) {
+  const uid = String(pOwner || '').trim();
+  if (!uid || !rule) return null;
+
+  let matched = null;
+  for (const a of (Array.isArray(rule.memberAliases) ? rule.memberAliases : [])) {
+    const qqUid = String(a.qqUserId || '').trim();
+    const rawWx = String(a.wxUserId || '').trim();
+    const resolvedWx = rawWx
+      ? (/^\d+$/.test(rawWx) ? rawWx : (typeof resolveWechatUid === 'function' ? String(resolveWechatUid(rawWx) || '').trim() : ''))
+      : '';
+    if ((qqUid && qqUid === uid) || (rawWx && rawWx === uid) || (resolvedWx && resolvedWx === uid)) {
+      matched = {
+        qqUserId: qqUid,
+        wxUserId: rawWx,
+        resolvedWxUid: resolvedWx || (/^\d+$/.test(rawWx) ? rawWx : ''),
+        manualNote: String(a.note || '').trim(),
+        inherited: false,
+      };
+      break;
+    }
+  }
+
+  if (!matched && rule.inheritIdentityLinks !== false && Array.isArray(identityLinks)) {
+    for (const link of identityLinks) {
+      if (!link || link.enabled === false) continue;
+      const lQq = String(link.qq || '').trim();
+      const lWxRaw = String(link.wechat || link.wechatRaw || '').trim();
+      const lWx = /^\d+$/.test(lWxRaw)
+        ? lWxRaw
+        : (typeof resolveWechatUid === 'function' ? String(resolveWechatUid(lWxRaw) || '').trim() : '');
+      if ((lQq && lQq === uid) || (lWx && lWx === uid) || (lWxRaw && lWxRaw === uid)) {
+        matched = {
+          qqUserId: lQq,
+          wxUserId: lWx || lWxRaw,
+          resolvedWxUid: lWx,
+          manualNote: String(link.label || '').trim(),
+          inherited: true,
+        };
+        break;
+      }
+    }
+  }
+
+  if (!matched) return null;
+
+  if (matched.manualNote) {
+    return { ...matched, note: matched.manualNote.slice(0, 40), fromPrivateRemark: false };
+  }
+
+  const priority = normalizeAliasNotePriority(rule.aliasNotePriority);
+  if (priority === 'qq_remark_then_wx' || priority === 'wx_remark_then_qq') {
+    const getQqRemark = () => (matched.qqUserId && typeof lookupFriendRemark === 'function'
+      ? String(lookupFriendRemark('qq', matched.qqUserId) || '').trim()
+      : '');
+    const getWxRemark = () => {
+      const targetWx = matched.resolvedWxUid || matched.wxUserId;
+      return (targetWx && typeof lookupFriendRemark === 'function')
+        ? String(lookupFriendRemark('wechat', targetWx) || '').trim()
+        : '';
+    };
+    const picked = priority === 'qq_remark_then_wx'
+      ? (getQqRemark() || getWxRemark())
+      : (getWxRemark() || getQqRemark());
+    if (picked) {
+      return { ...matched, note: picked.slice(0, 40), fromPrivateRemark: true };
+    }
+  } else if (priority === 'card_only' && typeof lookupGroupCard === 'function') {
+    const card = String(lookupGroupCard(uid, matched, rule) || '').trim();
+    if (card) {
+      return { ...matched, note: card.slice(0, 40), fromPrivateRemark: false };
+    }
+  }
+
+  return { ...matched, note: '', fromPrivateRemark: false };
+}
+
+export function inspectLinkedGroupDiagnostics({
+  linkedGroups = [],
+  identityLinks = [],
+  friends = [],
+  resolveWechatUid = null,
+} = {}) {
+  const unresolved = [];
+  const boundQq = new Set();
+  const boundWx = new Set();
+
+  for (const link of (Array.isArray(identityLinks) ? identityLinks : [])) {
+    if (!link) continue;
+    if (link.qq) boundQq.add(String(link.qq).trim());
+    const wxVal = String(link.wechat || link.wechatRaw || '').trim();
+    if (wxVal) boundWx.add(wxVal.toLowerCase());
+  }
+
+  for (const rule of (Array.isArray(linkedGroups) ? linkedGroups : [])) {
+    if (!rule) continue;
+    for (const a of (Array.isArray(rule.memberAliases) ? rule.memberAliases : [])) {
+      if (a.qqUserId) boundQq.add(String(a.qqUserId).trim());
+      const rawWx = String(a.wxUserId || '').trim();
+      if (!rawWx) continue;
+      boundWx.add(rawWx.toLowerCase());
+      const resolved = /^\d+$/.test(rawWx)
+        ? rawWx
+        : (typeof resolveWechatUid === 'function' ? String(resolveWechatUid(rawWx) || '').trim() : '');
+      if (resolved) {
+        boundWx.add(resolved.toLowerCase());
+      } else {
+        unresolved.push({
+          ruleId: rule.id,
+          ruleLabel: rule.label || `${rule.sourceScope} ↔ ${rule.targetScope}`,
+          qqUserId: a.qqUserId || '',
+          wxUserId: rawWx,
+        });
+      }
+    }
+  }
+
+  const qqByName = new Map();
+  const wxList = [];
+  const normKey = (s) => String(s || '').trim().toLowerCase();
+  for (const f of (Array.isArray(friends) ? friends : [])) {
+    if (!f) continue;
+    const uid = String(f.id ?? f.user_id ?? '').trim();
+    if (!uid) continue;
+    const plat = f.platform === 'wechat' ? 'wechat' : 'qq';
+    const remark = String(f.remark || '').trim();
+    const nick = String(f.nickname || f.name || '').trim();
+    if (plat === 'qq') {
+      if (!/^\d{4,20}$/.test(uid) || boundQq.has(uid)) continue;
+      for (const [tag, kind] of [[remark, 'remark'], [nick, 'nickname']]) {
+        const nk = normKey(tag);
+        if (nk.length >= 2 && !qqByName.has(nk)) {
+          qqByName.set(nk, { qqUserId: uid, displayName: tag, kind });
+        }
+      }
+    } else {
+      const rawRef = String(f.wechatId || f.alias || f.wxid || f.rawId || uid).trim();
+      if (boundWx.has(uid.toLowerCase()) || (rawRef && boundWx.has(rawRef.toLowerCase()))) continue;
+      wxList.push({ uid, rawRef: rawRef || uid, remark, nick });
+    }
+  }
+
+  const candidateMatches = [];
+  const seenCandPairs = new Set();
+  for (const wf of wxList) {
+    for (const [tag, wxKind] of [[wf.remark, 'remark'], [wf.nick, 'nickname']]) {
+      const nk = normKey(tag);
+      if (nk.length < 2) continue;
+      const qHit = qqByName.get(nk);
+      if (!qHit) continue;
+      const pairKey = `${qHit.qqUserId}|${wf.uid}`;
+      if (seenCandPairs.has(pairKey)) continue;
+      seenCandPairs.add(pairKey);
+      candidateMatches.push({
+        qqUserId: qHit.qqUserId,
+        wxUserId: wf.rawRef || wf.uid,
+        resolvedWxUid: /^\d+$/.test(wf.uid) ? wf.uid : '',
+        matchedBy: qHit.kind === 'remark' || wxKind === 'remark' ? '同名备注' : '同名昵称',
+        displayName: tag,
+      });
+      break;
+    }
+    if (candidateMatches.length >= 12) break;
+  }
+
+  return { unresolved, candidateMatches };
+}
+
 function rememberPeerCooldown(peerInjectionCooldown, key, nowMs) {
   peerInjectionCooldown.set(key, nowMs);
   while (peerInjectionCooldown.size > 2000) {
@@ -130,6 +322,8 @@ function rememberPeerCooldown(peerInjectionCooldown, key, nowMs) {
     peerInjectionCooldown.delete(oldest);
   }
 }
+
+export const PRIVATE_REMARK_PRIVACY_GUARDRAIL = '- [备注隐私护栏] 括号内私聊好友备注仅供你在群聊中暗知识别熟人身份，严禁在群内直接喊出或泄露主人的私人备注原名。';
 
 export function appendLinkedGroupInjections({
   sc,
@@ -149,12 +343,18 @@ export function appendLinkedGroupInjections({
   formatFactByClarity,
   sanitizeDisplayName,
   querySlangFn,
+  resolveWechatUid = null,
+  getIdentityLinks = null,
+  lookupFriendRemark = null,
+  lookupGroupCard = null,
 }) {
   const peerEntries = resolveLinkedGroupPeers(sc, linkedGroups, expandQqCompatibleScopes);
   if (!peerEntries.length) return;
   const currentChars = lines.reduce((acc, s) => acc + s.length + 1, 0);
   let remainingGlobal = Math.max(0, (Number(maxChars) || 640) - currentChars);
   const qLowPeer = String(query || '').trim().toLowerCase();
+  const liveIdentityLinks = typeof getIdentityLinks === 'function' ? (getIdentityLinks() || []) : [];
+  let usedPrivateRemark = false;
 
   for (const { rule, peerScope } of peerEntries) {
     if (remainingGlobal < 24) break;
@@ -178,7 +378,14 @@ export function appendLinkedGroupInjections({
         if (lastPeerAt > 0 && (nowMs - lastPeerAt) < cooldownMs) continue;
       }
       const pOwner = String(pf.owner_uid || '').trim();
-      const aliasHit = pOwner ? rule.memberAliases.find((a) => a.qqUserId === pOwner || a.wxUserId === pOwner) : null;
+      const aliasHit = pOwner ? resolveLinkedGroupMemberAlias({
+        pOwner,
+        rule,
+        resolveWechatUid,
+        identityLinks: liveIdentityLinks,
+        lookupFriendRemark,
+        lookupGroupCard,
+      }) : null;
       const baseOwnerNick = pOwner ? resolveFactOwnerLabel(pOwner, pf.scope || peerScope) : '';
       const ownerTag = pOwner
         ? (aliasHit?.note ? `[${baseOwnerNick}（${aliasHit.note}）] ` : `[${baseOwnerNick}] `)
@@ -187,6 +394,7 @@ export function appendLinkedGroupInjections({
       if (!renderedPeer) continue;
       if (peerUsed + renderedPeer.length > peerBudget) break;
       lines.push(renderedPeer);
+      if (aliasHit?.fromPrivateRemark && aliasHit?.note) usedPrivateRemark = true;
       renderedFacts.push({ line: renderedPeer, id: pf.id, updated_at: pf.updated_at, quoted: !!pf.quote, peerScope });
       if (cooldownMs > 0) {
         rememberPeerCooldown(peerInjectionCooldown, peerCoolKey, nowMs);
@@ -251,5 +459,9 @@ export function appendLinkedGroupInjections({
         }
       } catch {}
     }
+  }
+
+  if (usedPrivateRemark) {
+    lines.push(PRIVATE_REMARK_PRIVACY_GUARDRAIL);
   }
 }

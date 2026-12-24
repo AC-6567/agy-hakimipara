@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { extractAndStripHakimiScoreBlocks } from '../v2-hybrid-speedup.js';
 import { evaluateFactCheckCacheEligibility } from '../fact-check.js';
+import { normalizeLongMessageFoldConfig } from '../qq-model-view.js';
 
 export function createSnapshotAndNoticesRuntime({
   STATE_DIR,
@@ -901,6 +902,10 @@ export function createSnapshotAndNoticesRuntime({
     const maxUnread = bounded('wakeMessageLimit', 12, 1, 100);
     const maxRecent = bounded('wakeRecentLimit', 4, 0, 20);
     const now = Date.now();
+    const isOwnerSessionForFold = Boolean((typeof isOwnerChatSessionKey === 'function' ? isOwnerChatSessionKey : isOwnerQqSessionKey)?.(key))
+      && !isGroupSessionKey(key);
+    const longMessageFold = normalizeLongMessageFoldConfig(context.longMessageFold);
+    const modelMsgOpts = { now, longMessageFold, isOwnerPrivate: isOwnerSessionForFold };
     let cursor = createReadCursor(st);
     const newestIncoming = st.unread.findLast(m => m && !m.isSelf);
     const newestAgo = newestIncoming ? describeAge(newestIncoming.time, now) : '';
@@ -917,7 +922,7 @@ export function createSnapshotAndNoticesRuntime({
     // 数组括号已计入空包。每条只序列化一次，另计逗号、计数位数和 true/false 的长度差。
     let chars = JSON.stringify(packet).length;
     const tryAdd = (field, msg) => {
-      const item = compactModelMessage(msg, { now });
+      const item = compactModelMessage(msg, modelMsgOpts);
       const count = packet.messages.length + (field === 'messages' ? 1 : 0);
       const through = cursor.preview(item?.seq);
       const partial = count < st.unread.length;
@@ -982,7 +987,7 @@ export function createSnapshotAndNoticesRuntime({
       const minStart = Math.max(0, endExclusive - maxUnread);
       const pickedRev = [];
       for (let i = endExclusive - 1; i >= minStart; i -= 1) {
-        const item = compactModelMessage(st.unread[i], { now });
+        const item = compactModelMessage(st.unread[i], modelMsgOpts);
         const nextMsgs = [item, ...pickedRev.slice().reverse()];
         const actualStart = i;
         const nextPartial = endExclusive < st.unread.length;

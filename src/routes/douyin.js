@@ -21,6 +21,12 @@ export function createDouyinRoutes(ctx) {
     log,
   } = ctx || {};
 
+  function getAdminWatchSnapshot() {
+    const watch = douyinWatch.getWatchSnapshot();
+    const state = douyinWatch.getWatchStatus?.();
+    return state ? { ...watch, epoch: state.epoch } : watch;
+  }
+
   function ensureEnabled(cfg, sendJson) {
     if (cfg?.douyin?.enabled === false) {
       sendJson({ ok: false, error: '刷抖音功能已在设置中关闭' }, 403);
@@ -44,10 +50,21 @@ export function createDouyinRoutes(ctx) {
         return true;
       }
 
+      // 停止后仅核对内存中的当前轮次。普通 /status 会探测浏览器并读取完整观看快照。
+      if (req.method === 'GET' && url.pathname === '/api/douyin/watch/state') {
+        if (typeof douyinWatch?.getWatchStatus !== 'function') {
+          sendJson({ ok: false, error: '当前观看状态不可用' }, 503, { safeError: true });
+          return true;
+        }
+        const { running, remainSec, epoch } = douyinWatch.getWatchStatus();
+        sendJson({ ok: true, watch: { running, remainSec, epoch } });
+        return true;
+      }
+
       if (req.method === 'GET' && url.pathname === '/api/douyin/status') {
         try {
           const runtime = await douyinCdp.getRuntimeStatus();
-          const watch = douyinWatch.getWatchSnapshot();
+          const watch = getAdminWatchSnapshot();
           sendJson({ ok: true, config: dCfg, runtime, watch });
         } catch (err) {
           sendJson({ ok: false, error: err?.message ?? String(err) }, 500, { safeError: true });
@@ -127,12 +144,16 @@ export function createDouyinRoutes(ctx) {
           else if (action === 'unmute') result = await douyinCdp.setMuted(false);
           else if (action === 'frame') {
             const isLite = Boolean(body?.lite);
-            result = typeof douyinCdp.capturePreviewFrame === 'function'
-              ? await douyinCdp.capturePreviewFrame({
+            const onlyIfConnected = body?.onlyIfConnected === true;
+            if (typeof douyinCdp.capturePreviewFrame === 'function') {
+              result = await douyinCdp.capturePreviewFrame({
                 lite: isLite,
+                onlyIfConnected,
                 maxWidth: body?.maxWidth ?? (isLite ? 440 : 560),
-              })
-              : { ok: true, state: await douyinCdp.getPageState?.() };
+              });
+            } else {
+              result = onlyIfConnected ? { ok: true, skipped: 'disconnected' } : { ok: true, state: await douyinCdp.getPageState?.() };
+            }
           } else if (action === 'minimize') result = await douyinCdp.setWindowState('minimized');
           else if (action === 'restore') result = await douyinCdp.setWindowState('normal');
           else if (action === 'search') result = await douyinCdp.search(String(body?.query || ''));
@@ -193,7 +214,8 @@ export function createDouyinRoutes(ctx) {
               };
             }
           }
-          sendJson({ ok: true, action, result, watch: douyinWatch.getWatchSnapshot() });
+          const watch = action === 'frame' ? getAdminWatchSnapshot() : douyinWatch.getWatchSnapshot();
+          sendJson({ ok: true, action, result, watch });
         } catch (err) {
           sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });
         }
@@ -204,7 +226,7 @@ export function createDouyinRoutes(ctx) {
         if (!ensureEnabled({ douyin: dCfg }, sendJson)) return true;
         try {
           const watch = await douyinWatch.startAutonomousWatch();
-          appendActivity?.(`开始有限自主刷抖音（上限 ${dCfg.sessionMinutes} 分钟）`);
+          if (watch.running) appendActivity?.(`开始有限自主刷抖音（上限 ${dCfg.sessionMinutes} 分钟）`);
           sendJson({ ok: true, watch });
         } catch (err) {
           sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });

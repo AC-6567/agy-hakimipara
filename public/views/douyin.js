@@ -1,12 +1,26 @@
 // ── 刷抖音（专用 Edge/Chrome CDP + 实时监视画面 + 故事板/听对白 + 静默最小化 + 站内受控社交） ──
 var dyFormLoaded = Boolean(dyFormLoaded);
+var dyConfigSaveEpoch = dyConfigSaveEpoch || 0;
 var dyLastConnected = Boolean(dyLastConnected);
 var dyLastPaused = dyLastPaused !== undefined ? dyLastPaused : true;
+var dyPlaybackStale = false;
 var dyLastMuted = Boolean(dyLastMuted);
 var dyHasPreviewFrame = Boolean(dyHasPreviewFrame);
 var dyFrameBusy = Boolean(dyFrameBusy);
 var dyActionBusy = Boolean(dyActionBusy);
 var dyCenterFlashTimer = dyCenterFlashTimer || null;
+// 启停回执只属于发起它的操作。实时画面还会被手动操作或更新的播放状态取代。
+var dyWatchEpoch = dyWatchEpoch || 0;
+var dyFrameEpoch = dyFrameEpoch || 0;
+var dyWatchRunning = Boolean(dyWatchRunning);
+var dyPendingFirstFrame = null;
+var dyServerWatchEpoch = -1;
+
+function beginDouyinWatchAction() {
+  dyServerWatchEpoch = -1;
+  ++dyFrameEpoch;
+  return ++dyWatchEpoch;
+}
 
 function formatDouyinSec(sec) {
   const n = Math.max(0, Math.floor(Number(sec) || 0));
@@ -68,16 +82,20 @@ function renderDouyinPreviewFrame(base64, mimeType = 'image/jpeg', { flash = tru
   dyHasPreviewFrame = true;
 }
 
-function updateDouyinRemoteButtonStates(rt, st) {
+function updateDouyinRemoteButtonStates(rt, st, { stale = false } = {}) {
+  ++dyFrameEpoch;
   const playBtn = document.getElementById('dyPlayBtn');
   const pauseBtn = document.getElementById('dyPauseBtn');
   const muteBtn = document.getElementById('dyMuteToggleBtn');
   const minBtn = document.getElementById('dyMinimizeBtn');
   const connected = Boolean(rt?.connected);
   const hasVid = Boolean(st?.hasVideo);
-  const paused = st?.paused !== false;
-  const muted = Boolean(st?.muted);
+  if (connected && dyPlaybackStale && (!hasVid || typeof st.paused !== 'boolean')) return;
+  // 保留原有的自动预览节奏，但上次采样不能用来决定下一次点按的方向。
+  const paused = stale ? dyLastPaused : st?.paused !== false;
+  const muted = stale ? dyLastMuted : Boolean(st?.muted);
 
+  dyPlaybackStale = stale;
   dyLastConnected = connected;
   dyLastPaused = paused;
   dyLastMuted = muted;
@@ -116,10 +134,15 @@ function updateDouyinRemoteButtonStates(rt, st) {
     minBtn.textContent = rt?.windowState === 'minimized' ? '已最小化' : '静默最小化';
   }
 
+  const monitor = document.getElementById('dyLiveMonitor');
+  if (monitor) monitor.title = stale ? '请先刷新画面，或使用播放、暂停按钮' : '点击画面可快捷切换 播放 / 暂停';
   const pill = document.getElementById('dyLiveOverlayPill');
   if (pill) {
     if (!connected) {
-      pill.textContent = '浏览器未启动';
+      pill.textContent = '播放页未连接';
+      pill.dataset.tone = 'muted';
+    } else if (stale) {
+      pill.textContent = '上次采样 · ' + pill.textContent + ' · 当前状态未知';
       pill.dataset.tone = 'muted';
     } else if (st?.isLive) {
       const livePlatformLabel = st.livePlatform === 'bilibili' ? 'B站直播' : '抖音直播';
@@ -169,7 +192,9 @@ function updateDouyinRemoteButtonStates(rt, st) {
 function renderDouyinNavBadge(data) {
   const badge = document.getElementById('navDouyinBadge');
   if (!badge) return;
-  if (data?.watch?.running) {
+  if (data?.watch?.running === null) {
+    badge.textContent = '待确认';
+  } else if (data?.watch?.running) {
     badge.textContent = '刷片中';
   } else if (data?.runtime?.connected) {
     const playing = data?.runtime?.state?.hasVideo && data?.runtime?.state?.paused === false;
@@ -222,7 +247,10 @@ function buildDouyinMediaInfoParts(st) {
 
 function applyDouyinLiveStateOnly(st) {
   if (!st || typeof st !== 'object') return;
-  updateDouyinRemoteButtonStates({ connected: true, windowState: dyLastWindowState }, st);
+  const runtime = { connected: true, windowState: dyLastWindowState, state: st };
+  if (!dyLastConnected) renderDouyinConnection(runtime);
+  updateDouyinRemoteButtonStates(runtime, st);
+  renderDouyinNavBadge({ runtime, watch: { running: dyWatchRunning } });
   const vidEl = document.getElementById('dyCurrentVideoInfo');
   if (vidEl && (st.url || st.title)) {
     vidEl.innerHTML = buildDouyinMediaInfoParts(st).join('');
@@ -231,30 +259,78 @@ function applyDouyinLiveStateOnly(st) {
 
 var dyLastWindowState = dyLastWindowState || 'normal';
 
-function renderDouyinStatus(data, { fillForm = false } = {}) {
-  renderDouyinNavBadge(data);
-  const cfg = data?.config || {};
-  const rt = data?.runtime || {};
-  const watch = data?.watch || {};
-  const st = rt.state || watch.lastState || null;
-  const ledger = watch.ledger || {};
-  dyLastWindowState = rt.windowState || 'normal';
+function douyinStopText(watch) {
+  const result = watch.pauseStatus === 'confirmed' ? '停止时视频已暂停'
+    : watch.pauseStatus === 'not_requested' ? '未请求暂停' : '视频暂停未确认';
+  return '自主观看已停止 · ' + result;
+}
 
-  updateDouyinRemoteButtonStates(rt, st);
+function renderDouyinWatchBadge(watch) {
+  dyWatchRunning = Boolean(watch.running);
+  const badge = document.getElementById('dyWatchBadge');
+  if (!badge) return;
+  if (watch.running) {
+    const min = Math.floor((watch.remainSec || 0) / 60);
+    const sec = (watch.remainSec || 0) % 60;
+    badge.textContent = `自主观看中 · 剩余 ${min}分${String(sec).padStart(2, '0')}秒`;
+    badge.className = 'pill g';
+  } else {
+    badge.textContent = watch.stopReason ? '上次操作 · ' + douyinStopText(watch) : '空闲';
+    badge.className = watch.stopReason ? 'pill y' : 'pill';
+  }
+}
 
+function renderDouyinConnection(rt) {
   const browserSec = document.getElementById('section-douyin-browser');
   if (browserSec) browserSec.classList.toggle('is-connected-compact', Boolean(rt.connected));
   const connBadge = document.getElementById('dyConnBadge');
   if (connBadge) {
     if (rt.connected) {
       const winText = rt.windowState === 'minimized' ? ' · 已最小化' : '';
-      connBadge.textContent = `已连接 (${rt.browserName || 'Edge/Chrome'} :${rt.debugPort || 9322}${winText})`;
+      connBadge.textContent = rt.debugPort
+        ? `已连接 (${rt.browserName || 'Edge/Chrome'} :${rt.debugPort}${winText})` : '已连接' + winText;
       connBadge.className = 'pill g';
     } else {
-      connBadge.textContent = '未启动';
+      connBadge.textContent = '未连接';
       connBadge.className = 'pill';
     }
   }
+}
+
+// 帧和停止后的核对可能乱序到达。只比较本次操作以来的服务端轮次。
+function applyDouyinWatchState(watch, receipt) {
+  if (typeof watch?.running !== 'boolean' || !Number.isSafeInteger(watch.epoch)
+    || watch.epoch < dyServerWatchEpoch || watch.epoch < 0
+    || !Number.isFinite(watch.remainSec) || watch.remainSec < 0) return;
+  dyServerWatchEpoch = watch.epoch;
+  renderDouyinWatchBadge(!watch.running && receipt ? receipt : watch);
+  renderDouyinNavBadge({ watch, runtime: { connected: dyLastConnected, windowState: dyLastWindowState,
+    state: { hasVideo: !dyPlaybackStale && !dyLastPaused, paused: dyLastPaused } } });
+}
+
+function douyinStatusStamp() {
+  return { action: dyWatchEpoch, frame: dyFrameEpoch, watch: dyServerWatchEpoch };
+}
+
+function renderDouyinStatus(data, { fillForm = false, since } = {}) {
+  const cfg = data?.config || {};
+  const rt = data?.runtime || {};
+  const watch = data?.watch || {};
+  if (since && since.action !== dyWatchEpoch) return;
+  // 有其他采样先返回时，旧的完整刷新不能倒退轮次。独立刷新仍可在桥接重启后重新校准。
+  const newerSample = since && (since.frame !== dyFrameEpoch || since.watch !== dyServerWatchEpoch);
+  if (newerSample && (!Number.isSafeInteger(watch.epoch) || watch.epoch < dyServerWatchEpoch)) return;
+  if (Number.isSafeInteger(watch.epoch)) {
+    if (watch.epoch < dyServerWatchEpoch) ++dyWatchEpoch;
+    dyServerWatchEpoch = watch.epoch;
+  }
+  renderDouyinNavBadge(data);
+  const st = rt.state || null;
+  const ledger = watch.ledger || {};
+  dyLastWindowState = rt.windowState || 'normal';
+
+  updateDouyinRemoteButtonStates(rt, st);
+  renderDouyinConnection(rt);
 
   const metaEl = document.getElementById('dyBrowserMeta');
   if (metaEl) {
@@ -265,21 +341,7 @@ function renderDouyinStatus(data, { fillForm = false } = {}) {
     metaEl.textContent = `${avail} · 独立资料目录已启用${errPart}`;
   }
 
-  const watchBadge = document.getElementById('dyWatchBadge');
-  if (watchBadge) {
-    if (watch.running) {
-      const min = Math.floor((watch.remainSec || 0) / 60);
-      const sec = (watch.remainSec || 0) % 60;
-      watchBadge.textContent = `自主观看中 · 剩余 ${min}分${String(sec).padStart(2, '0')}秒`;
-      watchBadge.className = 'pill g';
-    } else if (watch.stopReason) {
-      watchBadge.textContent = '已停止';
-      watchBadge.className = 'pill y';
-    } else {
-      watchBadge.textContent = '空闲';
-      watchBadge.className = 'pill';
-    }
-  }
+  renderDouyinWatchBadge(watch);
 
   const winBadge = document.getElementById('dyWindowBadge');
   if (winBadge) {
@@ -376,8 +438,9 @@ function renderDouyinStatus(data, { fillForm = false } = {}) {
   renderDouyinAudioResult(watch.lastAudio);
 
   // 若已连接页面且尚未拉过首帧实时画面，自动静默拉取一帧显示在监视屏中
-  if (rt.connected && st?.hasVideo && !dyHasPreviewFrame && !dyFrameBusy) {
-    void pullDouyinLiveFrame({ silent: true });
+  if (rt.connected && st?.hasVideo && !dyHasPreviewFrame) {
+    if (dyFrameBusy) dyPendingFirstFrame = dyFrameEpoch;
+    else void pullDouyinLiveFrame({ silent: true });
   }
 
   const intBox = document.getElementById('dyInterestsBox');
@@ -400,40 +463,43 @@ function renderDouyinStatus(data, { fillForm = false } = {}) {
       : '<span class="meta">暂无观看记录</span>';
   }
 
-  if (fillForm || !dyFormLoaded) {
-    dyFormLoaded = true;
-    const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
-    const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
-    setChk('dyEnabled', cfg.enabled !== false);
-    setChk('dyMuteOnLaunch', cfg.muteOnLaunch !== false);
-    setChk('dySilentMinimize', cfg.silentMinimize === true);
-    setChk('dyAudioEnabled', cfg.audioEnabled !== false);
-    setChk('dySyncSharedMem', cfg.syncToSharedMemory !== false);
-    setVal('dyAllowedStartHour', cfg.allowedStartHour ?? 8);
-    setVal('dyAllowedEndHour', cfg.allowedEndHour ?? 23);
-    setVal('dySessionMinutes', cfg.sessionMinutes ?? 10);
-    setVal('dyStepIntervalSec', cfg.stepIntervalSec ?? 18);
-    setVal('dyDebugPort', cfg.debugPort ?? 9322);
-    setVal('dyBrowserPath', cfg.browserPath || '');
+  if (fillForm || !dyFormLoaded) fillDouyinConfigForm(cfg);
+}
 
-    setVal('dyAllowedFriends', Array.isArray(cfg.allowedFriends) ? cfg.allowedFriends.join(', ') : '');
-    setVal('dyOwnerSecUid', cfg.ownerSecUid || '');
-    setChk('dyGroupAtOnly', cfg.groupAtOnly !== false);
-    setChk('dyAutoWatchSharedVideo', cfg.autoWatchSharedVideo !== false);
-    setChk('dyAllowForwardVideo', cfg.allowForwardVideo === true);
-    setVal('dyDailyForwardLimit', cfg.dailyForwardLimit ?? 3);
-    setChk('dyAllowSparkGreeting', cfg.allowSparkGreeting === true);
-    setVal('dyDailySparkLimit', cfg.dailySparkLimit ?? 2);
-    setChk('dyAllowAutoReply', cfg.allowAutoReply === true);
-    setVal('dyDailyReplyLimit', cfg.dailyReplyLimit ?? 20);
-    setVal('dyReplyPollIntervalSec', cfg.replyPollIntervalSec ?? 25);
-    setChk('dyAllowPublicComment', cfg.allowPublicComment === true);
-    setVal('dyDailyCommentLimit', cfg.dailyCommentLimit ?? 5);
-  }
+function fillDouyinConfigForm(cfg) {
+  dyFormLoaded = true;
+  const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
+  setChk('dyEnabled', cfg.enabled !== false);
+  setChk('dyMuteOnLaunch', cfg.muteOnLaunch !== false);
+  setChk('dySilentMinimize', cfg.silentMinimize === true);
+  setChk('dyAudioEnabled', cfg.audioEnabled !== false);
+  setChk('dySyncSharedMem', cfg.syncToSharedMemory !== false);
+  setVal('dyAllowedStartHour', cfg.allowedStartHour ?? 8);
+  setVal('dyAllowedEndHour', cfg.allowedEndHour ?? 23);
+  setVal('dySessionMinutes', cfg.sessionMinutes ?? 10);
+  setVal('dyStepIntervalSec', cfg.stepIntervalSec ?? 18);
+  setVal('dyDebugPort', cfg.debugPort ?? 9322);
+  setVal('dyBrowserPath', cfg.browserPath || '');
+
+  setVal('dyAllowedFriends', Array.isArray(cfg.allowedFriends) ? cfg.allowedFriends.join(', ') : '');
+  setVal('dyOwnerSecUid', cfg.ownerSecUid || '');
+  setChk('dyGroupAtOnly', cfg.groupAtOnly !== false);
+  setChk('dyAutoWatchSharedVideo', cfg.autoWatchSharedVideo !== false);
+  setChk('dyAllowForwardVideo', cfg.allowForwardVideo === true);
+  setVal('dyDailyForwardLimit', cfg.dailyForwardLimit ?? 3);
+  setChk('dyAllowSparkGreeting', cfg.allowSparkGreeting === true);
+  setVal('dyDailySparkLimit', cfg.dailySparkLimit ?? 2);
+  setChk('dyAllowAutoReply', cfg.allowAutoReply === true);
+  setVal('dyDailyReplyLimit', cfg.dailyReplyLimit ?? 20);
+  setVal('dyReplyPollIntervalSec', cfg.replyPollIntervalSec ?? 25);
+  setChk('dyAllowPublicComment', cfg.allowPublicComment === true);
+  setVal('dyDailyCommentLimit', cfg.dailyCommentLimit ?? 5);
 }
 
 async function pullDouyinLiveFrame({ silent = true, lite = false } = {}) {
   if (dyFrameBusy) return;
+  const epoch = dyFrameEpoch;
   dyFrameBusy = true;
   const btn = document.getElementById('dySnapFrameBtn');
   if (!silent && btn) {
@@ -444,9 +510,21 @@ async function pullDouyinLiveFrame({ silent = true, lite = false } = {}) {
     const r = await api('/api/douyin/action', 'POST', {
       action: 'frame',
       lite,
+      onlyIfConnected: silent,
       maxWidth: lite ? 440 : 560,
     });
+    if (epoch !== dyFrameEpoch) return;
     if (r?.ok && r.result) {
+      if (Number.isSafeInteger(r.watch?.epoch) && r.watch.epoch < dyServerWatchEpoch) return;
+      applyDouyinWatchState(r.watch);
+      if (r.result.skipped === 'disconnected') {
+        updateDouyinRemoteButtonStates({ connected: false }, null);
+        renderDouyinConnection({ connected: false });
+        renderDouyinNavBadge({ watch: { running: dyWatchRunning } });
+        const current = document.getElementById('dyCurrentVideoInfo');
+        if (current) current.textContent = '播放页未连接';
+        return;
+      }
       if (r.result.previewBase64) {
         renderDouyinPreviewFrame(r.result.previewBase64, r.result.mimeType, { flash: !lite });
       }
@@ -471,17 +549,23 @@ async function pullDouyinLiveFrame({ silent = true, lite = false } = {}) {
       btn.disabled = false;
       btn.textContent = '🔄 刷新画面';
     }
+    // 合并忙碌期间的首帧请求。只为仍有效的页面补拉一次，启停或断线后作废。
+    const retry = dyPendingFirstFrame === dyFrameEpoch;
+    dyPendingFirstFrame = null;
+    if (retry && dyLastConnected && !dyHasPreviewFrame) void pullDouyinLiveFrame({ silent: true });
   }
 }
 
 async function refreshDouyinAdmin({ fillForm = false } = {}) {
+  const since = douyinStatusStamp();
   try {
     const r = await api('/api/douyin/status');
-    if (r && r.ok) renderDouyinStatus(r, { fillForm });
+    if (r?.ok) renderDouyinStatus(r, { fillForm, since });
   } catch {}
 }
 
 async function saveDouyinConfig(triggerBtn) {
+  const saveEpoch = ++dyConfigSaveEpoch;
   if (triggerBtn) triggerBtn.disabled = true;
   const msgEl = document.getElementById('dyConfigMsg');
   try {
@@ -511,9 +595,14 @@ async function saveDouyinConfig(triggerBtn) {
       allowPublicComment: Boolean(document.getElementById('dyAllowPublicComment')?.checked),
       dailyCommentLimit: Number(document.getElementById('dyDailyCommentLimit')?.value ?? 5),
     };
+    const since = douyinStatusStamp();
     const r = await api('/api/douyin/config', 'POST', body);
+    // 两个保存按钮共用一份表单，只有最近发起的保存可以回填或提示。
+    if (saveEpoch !== dyConfigSaveEpoch) return;
     if (r?.ok) {
-      renderDouyinStatus(r, { fillForm: true });
+      // 保存结果中的配置已经过服务端校正，即使随附的观看快照过期也应回填。
+      if (r.config) fillDouyinConfigForm(r.config);
+      renderDouyinStatus(r, { since });
       if (msgEl) { msgEl.textContent = '✅ 已保存'; msgEl.className = 'meta ok'; }
       setDouyinFeedback('ok', `✅ ${nowTimeStr()} 刷抖音设置已保存`);
       showConsoleToast('✅ 刷抖音设置已保存');
@@ -555,6 +644,7 @@ async function runDouyinAction(action, extra = {}, triggerBtn = null) {
     return null;
   }
   dyActionBusy = true;
+  ++dyFrameEpoch;
   const label = DOUYIN_ACTION_LABELS[action] || action;
   const prevBtnText = triggerBtn ? triggerBtn.textContent : '';
   if (triggerBtn) {
@@ -746,9 +836,11 @@ document.getElementById('dyRefreshBtn')?.addEventListener('click', async functio
 });
 
 document.getElementById('dyCloseBtn')?.addEventListener('click', async function () {
+  const epoch = beginDouyinWatchAction();
   this.disabled = true;
   try {
     await api('/api/douyin/close', 'POST', {});
+    if (epoch !== dyWatchEpoch) return;
     setDouyinFeedback('warn', `⏹ ${nowTimeStr()} 已关闭专用抖音浏览器`);
     showConsoleToast('⏹ 已关闭专用抖音浏览器');
     await refreshDouyinAdmin({ fillForm: false });
@@ -774,6 +866,10 @@ document.getElementById('dySnapFrameBtn')?.addEventListener('click', () => void 
 document.getElementById('dyLiveMonitor')?.addEventListener('click', () => {
   if (!dyLastConnected) {
     showConsoleToast('请先点击「🌐 打开专用抖音浏览器」');
+    return;
+  }
+  if (dyPlaybackStale) {
+    showConsoleToast('播放状态未知，请刷新画面或直接使用播放、暂停按钮');
     return;
   }
   void runDouyinAction(dyLastPaused ? 'play' : 'pause');
@@ -825,10 +921,17 @@ document.getElementById('dyTestCommentBtn')?.addEventListener('click', function 
 });
 
 document.getElementById('dyStartWatchBtn')?.addEventListener('click', async function () {
+  const epoch = beginDouyinWatchAction();
   this.disabled = true;
   try {
     const r = await api('/api/douyin/watch/start', 'POST', {});
+    if (epoch !== dyWatchEpoch) return;
     if (r?.ok) {
+      // 启动期间点击停止时，宿主会正常返回已停止的快照。
+      if (r.watch?.running === false) {
+        renderDouyinWatchBadge(r.watch);
+        return;
+      }
       setDouyinFeedback('ok', `▶ ${nowTimeStr()} 已启动有限自主刷抖音`);
       showConsoleToast('▶ 已开始有限自主刷抖音');
       await refreshDouyinAdmin({ fillForm: false });
@@ -837,6 +940,7 @@ document.getElementById('dyStartWatchBtn')?.addEventListener('click', async func
       showConsoleToast('❌ ' + (r?.error || '启动失败'));
     }
   } catch (err) {
+    if (epoch !== dyWatchEpoch) return;
     showConsoleToast('❌ ' + (err?.message ?? err));
   } finally {
     this.disabled = false;
@@ -844,14 +948,51 @@ document.getElementById('dyStartWatchBtn')?.addEventListener('click', async func
 });
 
 document.getElementById('dyStopWatchBtn')?.addEventListener('click', async function () {
+  const epoch = beginDouyinWatchAction();
   this.disabled = true;
+  let receipt;
   try {
-    await api('/api/douyin/watch/stop', 'POST', {});
-    setDouyinFeedback('warn', `⏹ ${nowTimeStr()} 已停止自主刷抖音并暂停视频`);
-    showConsoleToast('⏹ 已停止自主刷抖音');
-    await refreshDouyinAdmin({ fillForm: false });
+    const r = await api('/api/douyin/watch/stop', 'POST', {});
+    if (epoch !== dyWatchEpoch) return;
+    if (!r?.ok || r.watch?.running !== false) throw new Error(r?.error || '未能确认自主观看已停止');
+    receipt = r.watch;
+  } catch (err) {
+    if (epoch !== dyWatchEpoch) return;
+    setDouyinFeedback('err', `❌ ${nowTimeStr()} ${err?.message ?? err}`);
+    showConsoleToast('❌ ' + (err?.message ?? err));
+    return;
   } finally {
     this.disabled = false;
+  }
+
+  // 停止生效前的帧和刷新不能证明当前状态。先交付回执，不让核对阻塞操作。
+  const checkEpoch = beginDouyinWatchAction();
+  dyWatchRunning = null;
+  renderDouyinNavBadge({ watch: { running: null } });
+  const badge = document.getElementById('dyWatchBadge');
+  if (badge) { badge.textContent = '当前观看状态未确认'; badge.className = 'pill y'; }
+  if (dyLastConnected && !dyPlaybackStale) {
+    updateDouyinRemoteButtonStates({ connected: true, windowState: dyLastWindowState }, null, { stale: true });
+  }
+  const text = douyinStopText(receipt);
+  const message = `⏹ ${nowTimeStr()} 上次操作 · ${text}`;
+  setDouyinFeedback('warn', message);
+  showConsoleToast('⏹ ' + text);
+
+  // 只核对一次内存状态。超时或失败时保留待确认，或沿用期间收到的更新帧。
+  let timer;
+  try {
+    const current = await Promise.race([
+      api('/api/douyin/watch/state'),
+      new Promise(resolve => { timer = setTimeout(() => resolve(null), 2000); }),
+    ]);
+    if (checkEpoch !== dyWatchEpoch || !current?.ok) return;
+    applyDouyinWatchState(current.watch, receipt);
+    if (dyWatchRunning && document.getElementById('dyActionFeedback')?.textContent === message) {
+      setDouyinFeedback('warn', message + ' · 新一轮自主观看中');
+    }
+  } catch {} finally {
+    clearTimeout(timer);
   }
 });
 

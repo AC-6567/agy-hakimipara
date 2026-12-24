@@ -12,6 +12,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { buildPrivateCrossGroupMemory } from './bm25-search.js';
 import { isGroupSessionKey, parsePlatformKey } from './platform-key.js';
+import { downgradeQqFacesForPlain, normalizeQqFaceConfig } from './qq-faces.js';
 import { normalizeTtsConfig, synthesizeSpeech } from './tts-engine.js';
 
 export const DESKTOP_PET_SESSION_KEY = 'desktop:pet';
@@ -237,7 +238,7 @@ export function parsePetReplyEmotion(rawText = '', fallbackEmotion = 'confident'
     else if (/[？?]|(?:为什么|怎么|好奇|猜猜|呢)/.test(text)) emotion = 'curious';
   }
 
-  text = text.replace(/\n{3,}/g, '\n\n').trim();
+  text = downgradeQqFacesForPlain(text, 'emoji').replace(/\n{3,}/g, '\n\n').trim();
   return {
     text,
     emotion,
@@ -750,7 +751,11 @@ export function createDesktopPetChatRunner({
           sqliteMemory.applyRoleBondTagsForSession(DESKTOP_PET_SESSION_KEY, String(rawReply || ''), { roleName: activePetRole });
         }
         const parsed = parsePetReplyEmotion(String(rawReply || ''), 'confident');
-        const strippedPetText = String(parsed.text || '').replace(/\s*[\[【]\s*(?:手账|角色手账|角色日记|羁绊印象|专属称呼|diary|impression)\s*[:：]\s*[^\]】\r\n]{2,280}\s*[\]】]\s*/gi, ' ').trim();
+        const petFaceFallback = normalizeQqFaceConfig(cfg.socialV2?.qqFace).nonQqFallback;
+        const strippedPetText = downgradeQqFacesForPlain(
+          String(parsed.text || '').replace(/\s*[\[【]\s*(?:手账|角色手账|角色日记|羁绊印象|专属称呼|diary|impression)\s*[:：]\s*[^\]】\r\n]{2,280}\s*[\]】]\s*/gi, ' '),
+          petFaceFallback,
+        ).trim();
         const cleanReply = redactKnownTokensOnly(strippedPetText || '喵呜～我在呢！').trim();
         const replyTs = Date.now();
         petSt.lastAiReplyAt = replyTs;

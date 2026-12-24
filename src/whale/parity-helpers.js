@@ -1,0 +1,472 @@
+/**
+ * 微信 4.x / Docker 外部桥接网关与 QQ 二代能力拉齐辅助模块（Issue #238）
+ * (src/whale/parity-helpers.js)
+ *
+ * 涵盖：
+ * 1. lazyInboundMedia 懒加载图片落盘 + 语音/视频/文件入站缓存（复用 qq_get_message_images/audio/video）
+ * 2. 入站撤回通知 (event_type="recall") 静默归档
+ * 3. 入站合并转发 (forward) 虚拟 forwardId 注册（复用 qq_get_forward_msg）
+ * 4. 入站公众号/网页文章卡片 (article) 摘要与全文 Markdown 存储（复用 qq_get_message_detail）
+ * 5. 出站 quote_msg_id 与 mentions (wxid[]) 解析、以及 /api/wechat/contacts/sync 群成员列表导入
+ */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const MAX_INBOUND_AUDIO_BYTES = 16 * 1024 * 1024;
+const MAX_INBOUND_VIDEO_BYTES = 45 * 1024 * 1024;
+const MAX_FORWARD_STORE_ENTRIES = 300;
+
+function ensureMediaCacheDir(stateDir) {
+  const dir = path.join(stateDir, 'media-cache');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
+function atomicWriteBuffer(targetPath, buf) {
+  if (fs.existsSync(targetPath)) return targetPath;
+  const tmp = `${targetPath}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, buf, { mode: 0o600 });
+  fs.renameSync(tmp, targetPath);
+  return targetPath;
+}
+
+function inferExtFromMimeOrMagic(buf, rawMime = '', fallbackExt = '.bin') {
+  const mime = String(rawMime || '').trim().toLowerCase();
+  if (buf && buf.length >= 12) {
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return '.png';
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return '.jpg';
+    if (buf.subarray(0, 4).toString('ascii') === 'GIF8') return '.gif';
+    if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return '.webp';
+    if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WAVE') return '.wav';
+    if (buf.subarray(0, 4).toString('ascii') === 'OggS') return '.ogg';
+    if (buf.subarray(0, 3).toString('ascii') === 'ID3' || (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0)) return '.mp3';
+    if (buf.subarray(4, 8).toString('ascii') === 'ftyp') return '.mp4';
+  }
+  if (mime.includes('png')) return '.png';
+  if (mime.includes('webp')) return '.webp';
+  if (mime.includes('gif')) return '.gif';
+  if (mime.includes('jpeg') || mime.includes('jpg')) return '.jpg';
+  if (mime.includes('wav')) return '.wav';
+  if (mime.includes('ogg') || mime.includes('opus')) return '.ogg';
+  if (mime.includes('mpeg') || mime.includes('mp3')) return '.mp3';
+  if (mime.includes('mp4')) return '.mp4';
+  if (mime.includes('webm')) return '.webm';
+  if (mime.includes('quicktime')) return '.mov';
+  return fallbackExt;
+}
+
+function readBufferFromMediaInput(entry, { isLoopback = false, maxBytes = MAX_INBOUND_AUDIO_BYTES } = {}) {
+  if (!entry || typeof entry !== 'object') return null;
+  const rawB64 = String(entry.base64 ?? entry.data ?? '').trim();
+  if (rawB64) {
+    const cleanB64 = rawB64.replace(/^data:[^;]+;base64,/i, '').trim();
+    if (cleanB64.length > Math.ceil(maxBytes * 1.38)) return null;
+    const buf = Buffer.from(cleanB64, 'base64');
+    return buf.length > 0 && buf.length <= maxBytes ? buf : null;
+  }
+  const localPath = String(entry.path ?? entry.filePath ?? '').trim();
+  if (isLoopback && localPath && path.isAbsolute(localPath)) {
+    try {
+      const st = fs.statSync(localPath);
+      if (st.isFile() && st.size > 0 && st.size <= maxBytes) {
+        return fs.readFileSync(localPath);
+      }
+    } catch {}
+  }
+  return null;
+}
+
+export function stageWhaleLazyImagesToMediaCache({ inboundImages = [], stateDir = '' } = {}) {
+  if (!stateDir || !Array.isArray(inboundImages) || inboundImages.length === 0) return [];
+  const cacheDir = ensureMediaCacheDir(stateDir);
+  const items = [];
+  for (const img of inboundImages) {
+    if (!img?.buf || !Buffer.isBuffer(img.buf)) continue;
+    const sha = crypto.createHash('sha256').update(img.buf).digest('hex').slice(0, 24);
+    const ext = inferExtFromMimeOrMagic(img.buf, img.fmt?.mime || '', '.jpg');
+    const fullPath = atomicWriteBuffer(path.join(cacheDir, `img_${sha}${ext}`), img.buf);
+    const fileHref = pathToFileURL(fullPath).href;
+    items.push({ kind: 'image', file: fileHref, url: fileHref });
+  }
+  return items;
+}
+
+export function extractAndStageWhaleInboundRichMedia({ body = {}, stateDir = '', isLoopback = false } = {}) {
+  const mediaItems = [];
+  const summaryTags = [];
+  if (!body || typeof body !== 'object') return { mediaItems, summaryTags };
+
+  const audioInputs = [
+    ...(Array.isArray(body.audios) ? body.audios : []),
+    ...(body.audio && typeof body.audio === 'object' ? [body.audio] : []),
+    ...(body.voice && typeof body.voice === 'object' ? [body.voice] : []),
+  ].slice(0, 2);
+
+  for (const aud of audioInputs) {
+    const transcript = String(aud.transcript ?? aud.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 240);
+    const buf = stateDir ? readBufferFromMediaInput(aud, { isLoopback, maxBytes: MAX_INBOUND_AUDIO_BYTES }) : null;
+    if (buf) {
+      const cacheDir = ensureMediaCacheDir(stateDir);
+      const sha = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 20);
+      const ext = inferExtFromMimeOrMagic(buf, aud.mime || aud.mimeType || '', '.mp3');
+      const fullPath = atomicWriteBuffer(path.join(cacheDir, `wx_audio_${sha}${ext}`), buf);
+      const fileHref = pathToFileURL(fullPath).href;
+      mediaItems.push({
+        kind: 'audio',
+        file: fullPath,
+        url: fileHref,
+        ...(transcript ? { summary: transcript } : {}),
+      });
+    }
+    summaryTags.push(transcript ? `[语音：${transcript}]` : '[语音]');
+  }
+
+  const videoInputs = [
+    ...(Array.isArray(body.videos) ? body.videos : []),
+    ...(body.video && typeof body.video === 'object' ? [body.video] : []),
+  ].slice(0, 2);
+
+  for (const vid of videoInputs) {
+    const buf = stateDir ? readBufferFromMediaInput(vid, { isLoopback, maxBytes: MAX_INBOUND_VIDEO_BYTES }) : null;
+    if (buf) {
+      const cacheDir = ensureMediaCacheDir(stateDir);
+      const sha = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 20);
+      const ext = inferExtFromMimeOrMagic(buf, vid.mime || vid.mimeType || '', '.mp4');
+      const fullPath = atomicWriteBuffer(path.join(cacheDir, `wx_video_${sha}${ext}`), buf);
+      const fileHref = pathToFileURL(fullPath).href;
+      mediaItems.push({
+        kind: 'video',
+        file: fullPath,
+        url: fileHref,
+      });
+    }
+    summaryTags.push('[视频]');
+  }
+
+  const fileInputs = [
+    ...(Array.isArray(body.files) ? body.files : []),
+    ...(body.file && typeof body.file === 'object' ? [body.file] : []),
+  ].slice(0, 3);
+
+  for (const f of fileInputs) {
+    const name = String(f.name ?? f.fileName ?? '').replace(/[\r\n\0]/g, ' ').trim().slice(0, 80);
+    summaryTags.push(name ? `[文件:${name}]` : '[文件]');
+  }
+
+  return { mediaItems, summaryTags };
+}
+
+export function extractWhaleInboundArticle(body = {}) {
+  const art = body?.article;
+  if (!art || typeof art !== 'object' || Array.isArray(art)) return null;
+  const title = String(art.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const summary = String(art.summary ?? art.desc ?? art.digest ?? '').replace(/\s+/g, ' ').trim().slice(0, 240);
+  const author = String(art.author ?? art.accountName ?? art.source ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  const link = String(art.url ?? art.link ?? '').replace(/[\r\n\0]/g, '').trim().slice(0, 500);
+  const bodyMd = String(art.markdown ?? art.content ?? '').trim();
+  if (!title && !summary && !bodyMd) return null;
+
+  const headBits = [title || '无标题分享', author ? `来源:${author}` : '', summary ? `摘要:${summary.slice(0, 80)}` : ''].filter(Boolean);
+  const summaryTag = `[公众号文章 | ${headBits.join(' · ')}]`;
+  const mdParts = [
+    title ? `# ${title}` : '',
+    author ? `作者/来源：${author}` : '',
+    link ? `链接：${link}` : '',
+    summary ? `摘要：${summary}` : '',
+    bodyMd ? `\n${bodyMd}` : '',
+  ].filter(Boolean);
+  return {
+    summaryTag,
+    articleMarkdown: mdParts.join('\n').slice(0, 8000),
+  };
+}
+
+export function ingestWhaleInboundForward({
+  body = {},
+  sessionKey = '',
+  whaleForwardStore = null,
+  seenForwardIds = null,
+} = {}) {
+  const fwdRaw = body?.forward && typeof body.forward === 'object' ? body.forward : null;
+  const rawNodes = Array.isArray(fwdRaw?.messages)
+    ? fwdRaw.messages
+    : (Array.isArray(body?.forward_messages) ? body.forward_messages : []);
+  if (!rawNodes.length) return null;
+
+  const cleanRawId = String(fwdRaw?.id ?? body?.forward_id ?? '').trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 48);
+  const forwardId = cleanRawId ? `wxfwd_${cleanRawId}` : `wxfwd_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+  const messages = rawNodes.slice(0, 60).map((n, idx) => {
+    const nick = String(n?.sender ?? n?.nickname ?? n?.name ?? '微信用户').trim().slice(0, 48) || '微信用户';
+    const uid = String(n?.user_id ?? n?.sender_id ?? n?.wxid ?? `wx_${idx + 1}`).trim().slice(0, 64);
+    const txt = String(n?.text ?? n?.content ?? '').trim().slice(0, 2000);
+    const ts = Number(n?.time ?? n?.timestamp) || Math.floor(Date.now() / 1000);
+    return {
+      sender: { user_id: uid, nickname: nick },
+      time: ts > 1e12 ? Math.floor(ts / 1000) : ts,
+      message: [{ type: 'text', data: { text: txt || '[消息]' } }],
+      raw_message: txt || '[消息]',
+    };
+  });
+
+  if (whaleForwardStore instanceof Map) {
+    whaleForwardStore.set(forwardId, { messages });
+    while (whaleForwardStore.size > MAX_FORWARD_STORE_ENTRIES) {
+      const oldest = whaleForwardStore.keys().next().value;
+      if (oldest === undefined) break;
+      whaleForwardStore.delete(oldest);
+    }
+  }
+  if (seenForwardIds instanceof Map && sessionKey) {
+    let set = seenForwardIds.get(sessionKey);
+    if (!set) {
+      set = new Set();
+      seenForwardIds.set(sessionKey, set);
+    }
+    set.add(forwardId);
+  }
+  const title = String(fwdRaw?.title || '').trim().slice(0, 60);
+  return {
+    forwardId,
+    summaryTag: `[转发消息 id=${forwardId}${title ? ` | ${title}` : ''}（共${messages.length}条）]`,
+  };
+}
+
+export function handleWhaleInboundRecallNotice({
+  body = {},
+  sessionKey = '',
+  st = null,
+  senderName = '微信用户',
+  saveSocialV2State = () => {},
+} = {}) {
+  const evType = String(body?.event_type ?? body?.eventType ?? '').trim().toLowerCase();
+  if (evType !== 'recall') return null;
+
+  const targetId = String(
+    body?.recalled_msg_id ?? body?.recalledMsgId ?? body?.target_msg_id ?? body?.msg_id ?? body?.msgId ?? '',
+  ).trim();
+  let matched = false;
+  if (st) {
+    for (const list of [st.unread, st.recentMessages]) {
+      if (!Array.isArray(list)) continue;
+      for (const m of list) {
+        if (!m) continue;
+        if (targetId && String(m.messageId || '') === targetId) {
+          m.recalled = true;
+          if (m.text && !String(m.text).startsWith('[已撤回]')) {
+            m.text = `[已撤回] ${m.text}`.slice(0, 200);
+            m.plain = m.text;
+          }
+          matched = true;
+        }
+      }
+    }
+    if (!Array.isArray(st.recentMessages)) st.recentMessages = [];
+    const seq = (Number(st.lastUnreadSeq) || 0) + 1;
+    st.lastUnreadSeq = seq;
+    const noticeText = `[撤回通知] ${senderName} 撤回了一条消息${targetId ? ` (id=${targetId})` : ''}`;
+    st.recentMessages.push({
+      seq,
+      sender: '系统',
+      userId: '',
+      text: noticeText,
+      plain: noticeText,
+      kind: 'recall_notice',
+      isOwner: false,
+      isSelf: false,
+      time: Date.now(),
+    });
+    try { saveSocialV2State({ key: sessionKey }); } catch {}
+  }
+
+  return {
+    status: 200,
+    payload: {
+      ok: true,
+      action: 'ignore',
+      reply: '',
+      bubbles: [],
+      recalledMsgId: targetId,
+      matchedLocal: matched,
+      reason: 'recall_notice_recorded',
+    },
+  };
+}
+
+export function resolveWhaleMentionsToWxids({
+  mentionsInput = [],
+  groupNumId = 0,
+  idStore = null,
+  groupMembersByGroupId = null,
+} = {}) {
+  const rawList = Array.isArray(mentionsInput)
+    ? mentionsInput
+    : String(mentionsInput || '').split(/[,，\s]+/).filter(Boolean);
+  const wxids = [];
+  const names = [];
+  const seen = new Set();
+
+  for (const raw of rawList) {
+    const token = String(raw || '').trim().replace(/^@/, '');
+    if (!token || token.toLowerCase() === 'all') continue;
+    let wxid = '';
+    let disp = '';
+    if (/^\d+$/.test(token) && idStore) {
+      const rec = idStore.getByNumericId(Number(token));
+      if (rec && !rec.is_group) {
+        wxid = rec.wxid || rec.key || '';
+        disp = rec.name || '';
+      }
+    }
+    if (!wxid && idStore) {
+      const byWx = idStore.findByWxid(token);
+      if (byWx && !byWx.is_group) {
+        wxid = byWx.wxid || byWx.key || '';
+        disp = byWx.name || '';
+      }
+    }
+    if (!wxid && groupNumId && groupMembersByGroupId instanceof Map) {
+      const gMap = groupMembersByGroupId.get(Number(groupNumId));
+      if (gMap) {
+        for (const info of gMap.values()) {
+          if (info.wxid === token || info.nickname === token || info.card === token) {
+            wxid = info.wxid || '';
+            disp = info.card || info.nickname || '';
+            break;
+          }
+        }
+      }
+    }
+    if (!wxid && /^wxid_|^[a-zA-Z][a-zA-Z0-9_-]{4,63}$/.test(token)) {
+      wxid = token;
+    }
+    if (wxid && !seen.has(wxid)) {
+      seen.add(wxid);
+      wxids.push(wxid);
+      if (disp) names.push(disp);
+    } else if (!wxid && token && !names.includes(token)) {
+      names.push(token);
+    }
+  }
+  return { wxids, atName: names[0] || '' };
+}
+
+export function syncWhaleContactsBatch({
+  body = {},
+  runtimeState,
+  idStore,
+  noteObservedGroupMember,
+  sanitizeDisplayName,
+  flushPendingContactsSync,
+  log = () => {},
+}) {
+  const account = String(body?.account || runtimeState.account || '').trim().slice(0, 80);
+  const items = Array.isArray(body?.items) ? body.items.slice(0, 5000) : [];
+  let syncedGroups = 0;
+  let syncedFriends = 0;
+  let syncedGroupMembers = 0;
+  let anyDirty = false;
+
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const wxid = String(item.wxid ?? item.username ?? item.id ?? '').trim();
+    if (!wxid || wxid === 'filehelper' || wxid.startsWith('gh_')) continue;
+    const isGroup = item.isGroup === true || /@chatroom$/i.test(wxid);
+    const name = sanitizeDisplayName(item.name ?? item.nickname ?? '', isGroup ? 60 : 48);
+    const remark = sanitizeDisplayName(item.remark ?? '', 48);
+    const wechatId = String(item.wechatId ?? item.alias ?? '').trim().slice(0, 64);
+    const resUp = idStore.upsert({
+      wxKey: wxid,
+      displayName: name || remark || wxid,
+      remark,
+      wechatId,
+      accountId: account,
+      isGroup,
+      deferSave: true,
+    });
+    if (resUp.dirty) anyDirty = true;
+    if (isGroup) {
+      syncedGroups += 1;
+      if (Array.isArray(item.members) && typeof noteObservedGroupMember === 'function') {
+        for (const mem of item.members.slice(0, 500)) {
+          if (!mem || typeof mem !== 'object') continue;
+          const mWxid = String(mem.wxid ?? mem.username ?? mem.id ?? '').trim();
+          if (!mWxid) continue;
+          const mNick = sanitizeDisplayName(mem.nickname ?? mem.name ?? '', 48);
+          const mCard = sanitizeDisplayName(mem.card ?? mem.displayName ?? mem.roomNick ?? '', 48);
+          const mAlias = String(mem.wechatId ?? mem.alias ?? '').trim().slice(0, 64);
+          const memUp = idStore.upsert({
+            wxKey: mWxid,
+            displayName: mNick || mCard || mWxid,
+            wechatId: mAlias,
+            accountId: account,
+            isGroup: false,
+            deferSave: true,
+          });
+          if (memUp.dirty) anyDirty = true;
+          noteObservedGroupMember(resUp.record.id, memUp.record.id, mNick || mCard || mWxid, mCard, mWxid);
+          syncedGroupMembers += 1;
+        }
+      }
+    } else {
+      syncedFriends += 1;
+    }
+  }
+
+  flushPendingContactsSync(anyDirty);
+  runtimeState.lastContactsSyncAt = Date.now();
+  const counts = idStore.counts();
+  log(`[whale-wechat] 已同步微信 4.x 联系人：本次 ${syncedGroups} 个群(${syncedGroupMembers} 群成员) / ${syncedFriends} 位好友（累计映射 ${counts.groups} 群 / ${counts.friends} 好友）`);
+  return {
+    ok: true,
+    syncedGroups,
+    syncedFriends,
+    syncedGroupMembers,
+    totalMapped: counts.total,
+  };
+}
+
+export function mergeWhaleSyncedContactsIntoHost({
+  idStore,
+  wechatEntityIds = null,
+  memContactsCache = null,
+  applyContactsSnapshot = null,
+}) {
+  const wxGroups = idStore.listGroups();
+  const wxFriends = idStore.listFriends();
+  if (wechatEntityIds) {
+    for (const g of wxGroups) wechatEntityIds.groups?.add?.(String(g.group_id));
+    for (const f of wxFriends) wechatEntityIds.friends?.add?.(String(f.user_id));
+  }
+  if (typeof applyContactsSnapshot !== 'function') return;
+  const existingFriends = Array.isArray(memContactsCache?.friends)
+    ? memContactsCache.friends.filter((f) => f && f.platform !== 'wechat')
+    : [];
+  const existingGroups = Array.isArray(memContactsCache?.groups)
+    ? memContactsCache.groups.filter((g) => g && g.platform !== 'wechat')
+    : [];
+  const formattedWxGroups = wxGroups.map((g) => ({
+    group_id: String(g.group_id),
+    group_name: String(g.group_name || '').startsWith('[微信]')
+      ? String(g.group_name)
+      : `[微信] ${String(g.group_name || g.group_id)}`.trim(),
+    platform: 'wechat',
+  }));
+  const formattedWxFriends = wxFriends.map((f) => ({
+    user_id: String(f.user_id),
+    nickname: String(f.nickname || '').startsWith('[微信]')
+      ? String(f.nickname)
+      : `[微信] ${String(f.nickname || f.user_id)}`.trim(),
+    remark: String(f.remark || ''),
+    wxid: f.wxid || '',
+    rawId: f.rawId || '',
+    wechatId: f.wechatId || '',
+    platform: 'wechat',
+  }));
+  applyContactsSnapshot({
+    friends: [...existingFriends, ...formattedWxFriends],
+    groups: [...existingGroups, ...formattedWxGroups],
+    persist: true,
+  });
+}

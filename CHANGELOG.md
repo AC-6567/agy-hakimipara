@@ -3,6 +3,11 @@
 ## v4.5.6 (2026-12-23)
 
 ### 核心新特性
+- **QQ 原生黄豆小表情双向语义化与跨端 Emoji 自动降级（#236）**：新增 `src/qq-faces.js`（内置 118+ 官方稳定 OneBot/NTQQ 黄豆表情白名单字典），入站 `face` 段自动渲染为可读 `[表情:名称]`，出站支持在文本中自然穿插 `[表情:名称]` / `[face:id]` 交错发送原生 OneBot `face` 段（单气泡最多 5 个，超出自动降级 Unicode Emoji，严禁裸写 CQ 码），微信与桌宠渠道自动无损降级为 Emoji，并配套只读检索工具 `qq_list_faces` 与控制台独立开关。
+- **模型快照长消息智能折叠与按需 8000 字全文展开（#237）**：群聊长消息（默认 ≥380 字，自动豁免主人私聊及显式 `@`/引用机器人的消息）在模型快照中折叠为 120 字预览并标注 `folded: true, fullChars`；`qq_get_message_detail` 升级为本地内存 8000 字长文/公众号文章即时读取入口，仅在快照含折叠消息时按需注入 1 行展开提示（常规回合 0 额外 Token 开销）。
+- **微信 4.x（Whale）与 QQ 二代能力全面拉齐（#238）**：新增 `src/whale/parity-helpers.js`，支持 `lazyInboundMedia` 懒加载图片缓存、入站语音/视频落盘供 `qq_get_message_audio` / `qq_get_message_video` 读取、入站合并转发虚拟 `forwardId`（`qq_get_forward_msg`）、公众号文章摘要与全文读取（`qq_get_message_detail`）、入站 `event_type="recall"` 静默撤回归档、`/api/wechat/contacts/sync` 群成员列表导入（`qq_get_group_members`），以及出站 `quote_msg_id` 引用、`mentions`（`wxid[]`）真 `@`、回执 `sent_msg_id` 撤回（`qq_recall_message`）与音乐/链接分享卡片（`send_music` / `send_share`）。
+- **跨群联动成员微信非数字别名解析、同人绑定继承与备注隐私护栏（#239）**：`linkedGroups.memberAliases` 支持直接填写微信号（`alias`）、`wxid_*`、好友备注或昵称自动解析桥接数字 ID，默认自动继承全局 `identityLinks` 同人绑定（`inheritIdentityLinks`），支持 4 档备注兜底优先级（`aliasNotePriority`）并在引用私聊好友备注时自动追加群聊防泄密护栏，控制台新增未解析微信 ID 提示与双端同名好友一键填入。
+- **主人私聊可核对送达门控（PR #235）**：合入可核对的主人私聊消息送达证明与多级并发/撤回/重连门控，并补齐 `friend_recall` 会话级定向失效与 `admitEpoch` 单调递增防重放护栏。
 - **跨平台联动群记忆共享与可视化管理面板（#231）**：`socialV2.memoryV2.linkedGroups` 支持在 QQ 群与微信群（或同平台多群）之间建立双向（`both`）或单向（`source_to_target`）记忆联动，召回记忆自动携带 `[联动群记忆·群标签]` 来源标识；支持单轮最大关联条数/字数上限、复读冷却去重（`peerRepeatCooldownMin`）、跨群黑话词库同步（`shareSlang` 直连已确认黑话库）、近期原话摘要附带（`includePeerRecent`）及跨平台同一成员身份映射（`memberAliases`）；新增本地管理端 `/api/memory-v2/linked-groups` CRUD 接口与长期记忆页「跨平台联动群记忆」折叠配置面板（支持下拉选择已加入的 QQ/微信群、一键启停、编辑与删除）。
 - **微信 4.x（Whale）跨机/容器流式文件拉取与扩展钩子同权（#230）**：新增受桥接鉴权与暂存目录真实路径边界（`stickerOutboxDir` / `fileOutboxDir`）保护的 `/api/stickers/file` 与 `/api/wechat/whale/bridge-actions/file` 流式下载端点（`fs.createReadStream` + `HEAD` 预检 + `mime`/`mediaKind` 元数据），打通 Docker 与跨机微信桥接发图、发表情与发文件；微信 4.x 适配器正式接入 `extensionManager` 斜杠命令（`runCommand`）与 `onMessage` 钩子（严格置于暂停、封闭模式与黑白名单守卫之后），完整支持 `blocked` 拦截回复、`extraPrompts` 上下文注入、`recordToHistory` SQLite 落库及非主人未知 `/` 指令静默过滤。
 - **单文件内嵌 MCP 控制台包体大幅瘦身（PR #227 + 词法紧缩优化）**：引入基于 `acorn` 与 `tiny-inflate` 的单文件控制台压缩构建管线及视图层安全运算符紧缩，在保持 4 个脚本块与完整样式还原顺序的前提下，将 `buildMcpConsoleHtml()` 单文件体积压降至 `3398.68 KB`（在 `3500 KB` 硬门禁下留出 `101.32 KB` 充裕净空）。
@@ -16,12 +21,13 @@
 - **非 QQ 渠道提示词纯净度与微信黑白名单/群名展示修复（#229）**：`buildFirstTurnSystemEnvelope` 仅对 QQ V2 会话注入 `qq_send_message` 极速省流协议，不再污染微信、桌宠与通用渠道；修复微信 `isCandidateAllowedByWhitelist` 在黑名单模式下未校验全部候选 ID 的漏判问题，并移除历史记录中硬编码覆盖主人昵称为「主人」的逻辑；修复 `/api/socialV2/states` 与 `bilibili.js` 未 `await` 异步联系人缓存以及唤醒监控卡片 `getName(c.key, c)` 漏传会话对象导致待机微信群不显示中文群名的问题。
 - **长期记忆星图、疑似梗过滤与 QQ 空间动态解析修复（#204, #205, #218, #219, #220, #221）**：修复星图 `ownerQQ` 识别、尾部人格锚点写回副作用及桌游/拍一拍系统通知误触疑似梗（#204, #218, #219, #220, PR #211）；扩展插件回复历史支持持久化写入 SQLite `raw_events` 并记录活动日志脱敏（#205, PR #212）；修复 QQ 空间 `feeds3_html_more` 非标准 JS 字面量转义解析，完善广告/头像图片过滤与已赞动态跳过（#221）。
 - **Windows CI 8.3 短路径兼容与联动群/黑话/路由配置修复**：修复 Windows `RUNNER~1` 8.3 短临时路径与 `fs.realpathSync` 不等导致 `generated-preview.js` 与 `guard-hook.mjs` 误拦合法生图产物及 `mods-registry-build.mjs` CLI 入口判空的问题（继续严格拦截真实符号链接）；修复单字黑话（如「典」「急」）在长句查询中漏匹配及联动群 `shareSlang` 忽略查询词并截断前 60 条的问题；为联动群 `peerInjectionCooldown` 增加 `2000` 条 FIFO 内存上限并在 `/api/socialV2/config` 完整保留 `enabled: false` 的联动群规则与全部 `fastPath` 布尔开关；抽离 `handleSocialV2CustomPresetRoute` 至 `social-v2-route-helpers.js`，为 `social-v2-wake-and-wait.js` 释放逾 `340` 行架构净空。
+- **短标签连发漏字修复、抖音评论读取页面锁与收尾标已读加固（PR #232, PR #233, PR #234）**：修复 `splitByCjkSpaces` 与流式首泡对极短标签拆条偶发漏字问题（PR #232）；为抖音 `douyin_get_comments` 补齐 `withPageLock` 独占锁与翻页滚动稳定性保护（PR #233）；加固回合收尾 `throughSeq` 标已读水位对齐防止已回复消息重排重复触发（PR #234）。
 - **Client-LS 零输出卡死自愈、抖音停止防拉起浏览器与测试时钟稳定性（#226, PR #228）**：新增 Client-LS SSE 零输出挂起自动重试恢复机制；修复停止抖音自主观看或退出桥接时意外拉起专用浏览器/新建标签及启动期取消竞态问题；本地视频缓存单测改为可控模拟时钟并使用 `fileURLToPath` 兼容非 ASCII 路径（#226, PR #228）。
 
 ### 安全加固与架构净空
-- **安装与热更新全量清单校验**：`src/install-manifest.js` 完整纳管全仓 `342` 项运行时模块与样式模板，确保本地安装与 OTA 自更新零漏验且 `plugin.json` 严格后置落盘。
-- **核心巨型模块拆分减负**：拆出 `src/whale/extension-and-admin-dispatch.js` 与 `src/memory/linked-groups.js` 等高内聚子模块，为 `whale-wechat-adapter.js`（腾出 `189` 行净空）与 `memory-sqlite.js`（腾出 `186` 行净空）释放充足演进空间，全仓 `157/157` 测试套件与 4 阶段离线评测全绿通过。
-- **插件市场 `mods-registry` 安全同步**：合入 `hakimi-scrapbook` v0.1.6（PR #217），并为 `fluidsynth-composer` 内置 ZIP 解压器补齐单文件与累计膨胀字节上限，阻断潜在 ZIP 炸弹内存耗尽风险。
+- **安装与热更新全量清单校验**：`src/install-manifest.js` 完整纳管全仓 `344` 项运行时模块与样式模板（新增 `src/qq-faces.js` 与 `src/whale/parity-helpers.js`），确保本地安装与 OTA 自更新零漏验且 `plugin.json` 严格后置落盘。
+- **核心巨型模块拆分减负**：拆出 `src/whale/extension-and-admin-dispatch.js`、`src/whale/parity-helpers.js` 与 `src/memory/linked-groups.js` 等高内聚子模块，全仓 29 项架构行数预算、`158/158` 测试套件与 4 阶段离线评测全绿通过。
+- **插件市场 `mods-registry` 安全同步**：合入 `hakimi-scrapbook` v0.2.1（PR #240：试阅手记、分层授权、折角随缘、追评回礼与可核对送达门控，并修复 CodeRabbit 审查项），以及 `fluidsynth-composer` ZIP 膨胀字节上限防护。
 
 ## v4.5.5 (2026-12-22)
 

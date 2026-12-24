@@ -22,6 +22,9 @@ export function createWhaleOutboxAndTransport({
   readWhaleConfig,
   getDshReady = () => false,
   getSocialV2State = () => null,
+  saveSocialV2State = () => {},
+  whaleForwardStore = null,
+  rememberSelfSentMessageId = null,
   reminderStore = null,
   isOnline,
   verifyAuth,
@@ -34,8 +37,33 @@ export function createWhaleOutboxAndTransport({
   const textOutboxQueue = new Map();
   const careOutboxQueue = new Map();
   const bridgeActionQueue = new Map();
+  const sentOutboxMsgMap = new Map();
   const bridgeActionPollWaiters = new Set();
   const reminderPollWaiters = new Set();
+
+  function rememberSentMessageBinding(sessionKey, syntheticId, realMsgId = '') {
+    const syn = String(syntheticId || '').trim();
+    const real = String(realMsgId || '').trim();
+    if (!sessionKey) return;
+    if (syn) sentOutboxMsgMap.set(syn, { sessionKey, realMsgId: real || syn });
+    if (real) {
+      sentOutboxMsgMap.set(real, { sessionKey, realMsgId: real });
+      try { rememberSelfSentMessageId?.(sessionKey, real); } catch {}
+      const st = typeof getSocialV2State === 'function' ? getSocialV2State(sessionKey) : null;
+      if (Array.isArray(st?.recentMessages)) {
+        const hit = st.recentMessages.findLast((m) => m && m.isSelf && (!m.messageId || String(m.messageId) === syn));
+        if (hit) {
+          hit.messageId = real;
+          try { saveSocialV2State({ key: sessionKey }); } catch {}
+        }
+      }
+    }
+    while (sentOutboxMsgMap.size > 1500) {
+      const oldest = sentOutboxMsgMap.keys().next().value;
+      if (oldest === undefined) break;
+      sentOutboxMsgMap.delete(oldest);
+    }
+  }
 
   function notifyOutboxPollWaiters(waiterSet) {
     if (!waiterSet.size) return;
@@ -77,9 +105,9 @@ export function createWhaleOutboxAndTransport({
     });
   }
   const recentPatAcks = [];
-  const groupMembersByGroupId = new Map(); // groupNumId -> Map<uidStr, { user_id, nickname, card }>
+  const groupMembersByGroupId = new Map(); // groupNumId -> Map<uidStr, { user_id, nickname, card, wxid }>
 
-  function noteObservedGroupMember(groupNumId, senderNumId, senderName) {
+  function noteObservedGroupMember(groupNumId, senderNumId, senderName, cardName = '', wxid = '') {
     const gid = Number(groupNumId);
     const uidStr = String(senderNumId || '').trim();
     if (!Number.isSafeInteger(gid) || gid <= 0 || !uidStr || uidStr === 'self') return;
@@ -92,12 +120,16 @@ export function createWhaleOutboxAndTransport({
         if (oldestGid !== undefined) groupMembersByGroupId.delete(oldestGid);
       }
     }
-    const cleanNick = String(senderName || uidStr).trim() || uidStr;
+    const prev = bucket.get(uidStr);
+    const cleanNick = String(senderName || prev?.nickname || uidStr).trim() || uidStr;
+    const cleanCard = String(cardName || prev?.card || cleanNick).trim() || cleanNick;
+    const cleanWxid = String(wxid || prev?.wxid || '').trim();
     if (bucket.has(uidStr)) bucket.delete(uidStr);
     bucket.set(uidStr, {
       user_id: Number(uidStr) || uidStr,
       nickname: cleanNick,
-      card: cleanNick,
+      card: cleanCard,
+      wxid: cleanWxid,
     });
     if (bucket.size > 500) {
       const oldestUid = bucket.keys().next().value;
@@ -231,9 +263,13 @@ export function createWhaleOutboxAndTransport({
 
   function enqueueAsyncTextMessage(arg1, arg2, arg3 = {}) {
     const isPositional = typeof arg1 === 'string' || typeof arg1 === 'number' || Boolean(arg1?.wxid && arg2 !== undefined);
-    const target = isPositional ? arg1 : arg1?.target;
-    const text = isPositional ? arg2 : arg1?.text;
-    const atName = isPositional ? (arg3?.atName ?? '') : (arg1?.atName ?? '');
+    const opts = isPositional ? (arg3 || {}) : (arg1 || {});
+    const target = isPositional ? arg1 : opts.target;
+    const text = isPositional ? arg2 : opts.text;
+    const atName = opts.atName ?? '';
+    const quoteMsgId = String(opts.quoteMsgId ?? opts.quote_msg_id ?? '').trim();
+    const mentions = Array.isArray(opts.mentions) ? opts.mentions.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 20) : [];
+    const syntheticMsgId = String(opts.syntheticMsgId || '').trim();
     pruneExpiredOutboxItems();
     const rec = resolveChatRecordOrThrow(target);
     const cleanText = String(text ?? '').trim();
@@ -246,10 +282,14 @@ export function createWhaleOutboxAndTransport({
       text: cleanText,
       chatType: rec.is_group ? 'group' : 'private',
       atName: rec.is_group ? String(atName || '').trim() : '',
+      quoteMsgId,
+      mentions: rec.is_group ? mentions : [],
+      syntheticMsgId,
       sessionKey: rec.sessionKey,
       createdAt: Date.now(),
       claimedAt: 0,
     };
+    if (syntheticMsgId) rememberSentMessageBinding(rec.sessionKey, syntheticMsgId, '');
     textOutboxQueue.set(id, item);
     notifyOutboxPollWaiters(reminderPollWaiters);
     return item;
@@ -304,6 +344,97 @@ export function createWhaleOutboxAndTransport({
     bridgeActionQueue.set(id, item);
     notifyOutboxPollWaiters(bridgeActionPollWaiters);
     const baseRes = { ok: true, queued: true, id, actionId: id, patId };
+    if (waitMs > 0) {
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(baseRes), waitMs);
+        timer.unref?.();
+        item.waiters.push((outcome) => {
+          clearTimeout(timer);
+          resolve({ ...baseRes, ...outcome });
+        });
+      });
+    }
+    return baseRes;
+  }
+
+  function enqueueRecallAction({ target, targetMsgId, waitMs = 0 } = {}) {
+    pruneExpiredOutboxItems();
+    const rec = resolveChatRecordOrThrow(target);
+    const cleanTargetMid = String(targetMsgId ?? '').trim();
+    if (!cleanTargetMid) throw new Error('待撤回的消息 ID 不能为空');
+    const id = `wxact_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+    const item = {
+      id,
+      kind: 'recall',
+      targetMsgId: cleanTargetMid,
+      chat: rec.name || rec.wxid,
+      chatUsername: rec.wxid || rec.key,
+      sessionKey: rec.sessionKey,
+      createdAt: Date.now(),
+      claimedAt: 0,
+      cleanupOnFinish: false,
+      stagedFilePath: '',
+      waiters: [],
+    };
+    bridgeActionQueue.set(id, item);
+    notifyOutboxPollWaiters(bridgeActionPollWaiters);
+    const baseRes = { ok: true, queued: true, id, actionId: id, targetMsgId: cleanTargetMid };
+    if (waitMs > 0) {
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(baseRes), waitMs);
+        timer.unref?.();
+        item.waiters.push((outcome) => {
+          clearTimeout(timer);
+          resolve({ ...baseRes, ...outcome });
+        });
+      });
+    }
+    return baseRes;
+  }
+
+  function enqueueShareCardAction({
+    target,
+    kind = 'send_share',
+    title = '',
+    desc = '',
+    url = '',
+    audioUrl = '',
+    thumbUrl = '',
+    syntheticMsgId = '',
+    waitMs = 0,
+  } = {}) {
+    pruneExpiredOutboxItems();
+    const rec = resolveChatRecordOrThrow(target);
+    const safeKind = kind === 'send_music' ? 'send_music' : 'send_share';
+    const cleanTitle = String(title || '').trim().slice(0, 160);
+    const cleanUrl = String(url || audioUrl || '').trim().slice(0, 600);
+    if (!cleanTitle && !cleanUrl) throw new Error('卡片分享必须提供标题或链接');
+    const id = `wxact_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+    const shareCard = {
+      title: cleanTitle || '分享卡片',
+      desc: String(desc || '').trim().slice(0, 240),
+      url: cleanUrl,
+      ...(audioUrl ? { audioUrl: String(audioUrl).trim().slice(0, 600) } : {}),
+      ...(thumbUrl ? { thumbUrl: String(thumbUrl).trim().slice(0, 600) } : {}),
+    };
+    const item = {
+      id,
+      kind: safeKind,
+      shareCard,
+      syntheticMsgId: String(syntheticMsgId || '').trim(),
+      chat: rec.name || rec.wxid,
+      chatUsername: rec.wxid || rec.key,
+      sessionKey: rec.sessionKey,
+      createdAt: Date.now(),
+      claimedAt: 0,
+      cleanupOnFinish: false,
+      stagedFilePath: '',
+      waiters: [],
+    };
+    if (item.syntheticMsgId) rememberSentMessageBinding(rec.sessionKey, item.syntheticMsgId, '');
+    bridgeActionQueue.set(id, item);
+    notifyOutboxPollWaiters(bridgeActionPollWaiters);
+    const baseRes = { ok: true, queued: true, id, actionId: id, kind: safeKind };
     if (waitMs > 0) {
       return new Promise((resolve) => {
         const timer = setTimeout(() => resolve(baseRes), waitMs);
@@ -549,6 +680,38 @@ export function createWhaleOutboxAndTransport({
           role: 'member',
         };
       }
+      if (cleanAct === 'get_forward_msg') {
+        const fwdId = String(params?.id ?? params?.message_id ?? '').trim();
+        const hit = fwdId && whaleForwardStore instanceof Map ? whaleForwardStore.get(fwdId) : null;
+        if (!hit) {
+          throw new Error(`未找到微信合并转发记录: ${fwdId}`);
+        }
+        return { messages: hit.messages || [] };
+      }
+      if (cleanAct === 'delete_msg') {
+        const rawMid = String(params?.message_id ?? '').trim();
+        if (!rawMid) throw new Error('message_id 不能为空');
+        let targetRec = null;
+        let realMid = rawMid;
+        const mapped = sentOutboxMsgMap.get(rawMid);
+        if (mapped?.sessionKey) {
+          targetRec = idStore.getBySessionKey(mapped.sessionKey);
+          if (mapped.realMsgId) realMid = mapped.realMsgId;
+        }
+        if (!targetRec) {
+          for (const rec of [...idStore.listGroups().map((g) => idStore.getByNumericId(Number(g.group_id))), ...idStore.listFriends().map((f) => idStore.getByNumericId(Number(f.user_id)))]) {
+            if (!rec) continue;
+            const st = typeof getSocialV2State === 'function' ? getSocialV2State(rec.sessionKey) : null;
+            if ((st?.recentMessages || []).some((m) => m && m.isSelf && String(m.messageId || '') === rawMid)) {
+              targetRec = rec;
+              break;
+            }
+          }
+        }
+        if (!targetRec) throw new Error(`未找到微信消息 ${rawMid} 所属会话映射，无法投递撤回动作`);
+        await enqueueRecallAction({ target: targetRec, targetMsgId: realMid, waitMs: 0 });
+        return { ok: true, message_id: realMid };
+      }
       if (cleanAct === 'group_poke' || cleanAct === 'send_poke' || cleanAct === 'friend_poke') {
         const gid = Number(params?.group_id);
         const uid = Number(params?.user_id);
@@ -568,20 +731,30 @@ export function createWhaleOutboxAndTransport({
         if (!rec) {
           throw new Error(`未找到微信 4.x ${isGroup ? '群' : '好友'}映射 ID=${numId}`);
         }
+        syntheticMsgSeq += 1;
+        const synMsgId = String(syntheticMsgSeq);
         const segs = normalizeMessage(params?.message);
         const segList = typeof segs === 'string' ? [{ type: 'text', data: { text: segs } }] : (Array.isArray(segs) ? segs : []);
         const textChunks = [];
+        const mentions = [];
+        let quoteMsgId = '';
         let atName = '';
         for (const seg of segList) {
           if (!seg || typeof seg !== 'object') continue;
           if (seg.type === 'text') {
             const t = String(seg.data?.text ?? '');
             if (t) textChunks.push(t);
+          } else if (seg.type === 'reply') {
+            const rid = String(seg.data?.id ?? '').trim();
+            if (rid) quoteMsgId = sentOutboxMsgMap.get(rid)?.realMsgId || rid;
           } else if (seg.type === 'at' && isGroup) {
             const atUid = String(seg.data?.qq ?? '').trim();
             if (atUid && atUid !== 'all') {
-              const memberRec = /^\d+$/.test(atUid) ? idStore.getByNumericId(Number(atUid)) : null;
-              atName = memberRec?.name || atUid;
+              const memberRec = /^\d+$/.test(atUid) ? idStore.getByNumericId(Number(atUid)) : idStore.findByWxid(atUid);
+              const obs = groupMembersByGroupId.get(numId)?.get(atUid);
+              const wxid = memberRec?.wxid || memberRec?.key || obs?.wxid || (/^wxid_/i.test(atUid) ? atUid : '');
+              if (wxid && !mentions.includes(wxid)) mentions.push(wxid);
+              if (!atName) atName = obs?.card || obs?.nickname || memberRec?.name || atUid;
             }
           } else if (seg.type === 'image') {
             const imgBuf = decodeOneBotImageFileRef(seg.data?.file);
@@ -590,6 +763,29 @@ export function createWhaleOutboxAndTransport({
               buffer: imgBuf,
               hintId: seg.data?.sub_type === 1 ? 'sticker' : 'image',
               initialStatus: 'pending',
+            });
+          } else if (seg.type === 'music') {
+            const d = seg.data || {};
+            enqueueShareCardAction({
+              target: rec,
+              kind: 'send_music',
+              title: d.title || (d.id ? `歌曲 ${d.id}` : '音乐分享'),
+              desc: d.content || d.singer || '',
+              url: d.url || '',
+              audioUrl: d.audio || '',
+              thumbUrl: d.image || '',
+              syntheticMsgId: synMsgId,
+            });
+          } else if (seg.type === 'share' || seg.type === 'json') {
+            const d = seg.data || {};
+            enqueueShareCardAction({
+              target: rec,
+              kind: 'send_share',
+              title: d.title || '链接分享',
+              desc: d.content || d.desc || '',
+              url: d.url || '',
+              thumbUrl: d.image || '',
+              syntheticMsgId: synMsgId,
             });
           } else if (seg.type === 'poke') {
             await enqueuePatAction({ target: rec, waitMs: 0 });
@@ -601,9 +797,11 @@ export function createWhaleOutboxAndTransport({
             target: rec,
             text: joinedText,
             atName,
+            quoteMsgId,
+            mentions,
+            syntheticMsgId: synMsgId,
           });
         }
-        syntheticMsgSeq += 1;
         return { message_id: syntheticMsgSeq };
       }
       throw new Error(`微信 4.x Webhook 兼容通道暂不支持 OneBot 动作: ${cleanAct}`);
@@ -617,6 +815,9 @@ export function createWhaleOutboxAndTransport({
     },
     async requestViaHttp(action, params = {}, options = {}) {
       return this.request(action, params, options);
+    },
+    deleteMsg(messageId, options = {}) {
+      return this.call('delete_msg', { message_id: messageId }, options);
     },
     sendPrivateMessage(userId, message, options = {}) {
       return this.call('send_private_msg', { user_id: Number(userId) || userId, message }, options);
@@ -659,6 +860,8 @@ export function createWhaleOutboxAndTransport({
         text: item.text,
         chatType: item.chatType,
         ...(item.atName ? { atName: item.atName } : {}),
+        ...(item.quoteMsgId ? { quote_msg_id: item.quoteMsgId } : {}),
+        ...(Array.isArray(item.mentions) && item.mentions.length ? { mentions: item.mentions } : {}),
       });
       if (items.length >= 6) break;
     }
@@ -995,9 +1198,13 @@ export function createWhaleOutboxAndTransport({
       const body = await readBody().catch(() => ({}));
       const id = String(body?.id ?? '').trim();
       const ok = body?.ok !== false;
+      const sentMsgId = String(body?.sent_msg_id ?? body?.sentMsgId ?? body?.msg_id ?? '').trim().slice(0, 180);
       const item = id ? textOutboxQueue.get(id) : null;
       if (item) {
         if (ok) {
+          if (sentMsgId && item.sessionKey) {
+            rememberSentMessageBinding(item.sessionKey, item.syntheticMsgId, sentMsgId);
+          }
           if (item.reminderClaim && reminderStore?.ackDue) {
             try { reminderStore.ackDue(item.reminderClaim, Date.now()); } catch {}
           }
@@ -1013,7 +1220,7 @@ export function createWhaleOutboxAndTransport({
           textOutboxQueue.delete(id);
         }
       }
-      sendJson({ ok: true }, 200);
+      sendJson({ ok: true, ...(sentMsgId ? { sentMsgId } : {}) }, 200);
       return true;
     }
 
@@ -1109,6 +1316,10 @@ export function createWhaleOutboxAndTransport({
             kind: act.kind,
             ...(act.path ? { path: act.path, fileName: act.fileName, mime: meta.mime, mediaKind: meta.mediaKind } : {}),
             ...(act.patId ? { patId: act.patId } : {}),
+            ...(act.targetUid ? { targetUid: act.targetUid } : {}),
+            ...(act.targetName ? { targetName: act.targetName } : {}),
+            ...(act.targetMsgId ? { targetMsgId: act.targetMsgId, msg_id: act.targetMsgId } : {}),
+            ...(act.shareCard ? act.shareCard : {}),
             chat: act.chat,
             chatUsername: act.chatUsername,
           });
@@ -1148,13 +1359,17 @@ export function createWhaleOutboxAndTransport({
       const id = String(body?.id ?? '').trim();
       const ok = body?.ok !== false;
       const errStr = String(body?.error || '').trim().slice(0, 180);
+      const sentMsgId = String(body?.sent_msg_id ?? body?.sentMsgId ?? body?.msg_id ?? '').trim().slice(0, 180);
       const act = id ? bridgeActionQueue.get(id) : null;
       if (act) {
         if (ok) {
           if (act.kind === 'send_file') runtimeState.totalFilesSent += 1;
           if (act.kind === 'pat') runtimeState.totalPatsSent += 1;
+          if (sentMsgId && act.sessionKey) {
+            rememberSentMessageBinding(act.sessionKey, act.syntheticMsgId, sentMsgId);
+          }
         }
-        act.waiters?.forEach((w) => w({ ok, error: errStr }));
+        act.waiters?.forEach((w) => w({ ok, error: errStr, ...(sentMsgId ? { sentMsgId } : {}) }));
         act.waiters = [];
         if (act.cleanupOnFinish) {
           unlinkQuietly(act.stagedFilePath);
@@ -1164,7 +1379,7 @@ export function createWhaleOutboxAndTransport({
         }
         bridgeActionQueue.delete(id);
       }
-      sendJson({ ok: true }, 200);
+      sendJson({ ok: true, ...(sentMsgId ? { sentMsgId } : {}) }, 200);
       return true;
     }
 
@@ -1176,13 +1391,17 @@ export function createWhaleOutboxAndTransport({
     textOutboxQueue,
     careOutboxQueue,
     bridgeActionQueue,
+    groupMembersByGroupId,
     noteObservedGroupMember,
+    rememberSentMessageBinding,
     unlinkQuietly,
     toPublicStickerJob,
     enqueueStickerOrImageBuffer,
     enqueueAsyncTextMessage,
     enqueueProactiveCare,
     enqueuePatAction,
+    enqueueRecallAction,
+    enqueueShareCardAction,
     enqueueFileSend,
     findOutboxMatchedRecord,
     handleOutboxHttpRoutes,

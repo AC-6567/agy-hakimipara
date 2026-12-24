@@ -21,6 +21,7 @@ import { parseQqJsonCard, parseQqMusicSegment, parseQqXmlCard } from '../qq-card
 import { forwardIdFromData } from '../forward.js';
 import { truncateText } from '../md-to-plain.js';
 import { makePlatformKey } from '../platform-key.js';
+import { formatInboundQqFace } from '../qq-faces.js';
 
 export const MODE_INPUT_ALIASES = Object.freeze({
   chat: 'chat',
@@ -146,7 +147,7 @@ export function isSuppressedSendToolArgs(rawArgs) {
   return obj?.sendToChat === false || obj?.previewOnly === true;
 }
 
-export function isSuppressedSendToolResult(resultText) {
+export function isSuppressedSendToolResult(resultText, toolName = '') {
   if (typeof resultText !== 'string') return false;
   const trimmed = resultText.trim();
   if (!trimmed.startsWith('{')) return false;
@@ -154,7 +155,16 @@ export function isSuppressedSendToolResult(resultText) {
     const parsed = JSON.parse(trimmed);
     return parsed?.sentToChat === false || parsed?.sent === false || parsed?.previewOnly === true;
   } catch {
-    return false;
+    // 仅观看时，视频工具在单行 JSON 后另附 read_file 提示。只信首行的明确回执。
+    if (!/^mcp__(?:onebot|onebot-safe)__qq_extract_and_send_video$/.test(toolName)) return false;
+    const lines = trimmed.split('\n', 3);
+    if (lines.length !== 2 || !lines[1].startsWith('[外链视频已提取落盘')) return false;
+    try {
+      const receipt = JSON.parse(lines[0]);
+      return receipt?.ok === true && receipt.sent === false && receipt.sentToChat !== true;
+    } catch {
+      return false;
+    }
   }
 }
 
@@ -424,7 +434,7 @@ export async function parseIncomingMessageSegments(segments, options = {}) {
         break;
       }
       case 'face': {
-        const piece = `[表情${d.id ?? ''}]`;
+        const piece = formatInboundQqFace(d.id);
         textOut.push(piece);
         plainOut.push(piece);
         break;

@@ -1500,6 +1500,8 @@ function resetMemLinkedGroupsForm() {
   setVal('memLgCooldownInput', '30');
   setChk('memLgShareSlangChk', true);
   setChk('memLgIncludeRecentChk', false);
+  setChk('memLgInheritLinksChk', true);
+  setVal('memLgNotePrioritySelect', 'manual_only');
   setVal('memLgAliasesInput', '');
   const saveBtn = document.getElementById('memLgSaveBtn');
   if (saveBtn) saveBtn.textContent = '保存联动规则';
@@ -1512,7 +1514,19 @@ function renderMemLinkedGroupsPanel(data) {
   if (!listEl) return;
   const rules = Array.isArray(data?.linkedGroups) ? data.linkedGroups : [];
   const avail = Array.isArray(data?.availableGroups) ? data.availableGroups : [];
+  const unresolved = Array.isArray(data?.unresolved) ? data.unresolved : [];
+  const candidates = Array.isArray(data?.candidateMatches) ? data.candidateMatches : [];
   const groupLabelMap = new Map(avail.map((g) => [g.scope, g.label]));
+  const candBar = document.getElementById('memLgCandidatesBar');
+  if (candBar) {
+    if (candidates.length) {
+      candBar.hidden = false;
+      candBar.innerHTML = '💡 发现双端同名好友候选（点击一键填入别名框）：' + candidates.slice(0, 6).map((c) => `<button type="button" class="small" style="margin:2px 4px" data-lg-cand-qq="${esc(c.qqUserId)}" data-lg-cand-wx="${esc(c.wxUserId)}" data-lg-cand-name="${esc(c.displayName)}">${esc(c.displayName)} (QQ:${esc(c.qqUserId)})</button>`).join('');
+    } else {
+      candBar.hidden = true;
+      candBar.innerHTML = '';
+    }
+  }
 
   const dl = document.getElementById('memLgGroupScopeDatalist');
   if (dl) {
@@ -1538,12 +1552,15 @@ function renderMemLinkedGroupsPanel(data) {
       ? '<span class="pill" style="margin-right:6px">已启用</span>'
       : '<span class="pill" style="margin-right:6px;opacity:.65">已暂停</span>';
     const aliasCnt = Array.isArray(item.memberAliases) ? item.memberAliases.length : 0;
+    const ruleUnres = unresolved.filter((u) => u.ruleId === item.id);
     const flags = [
       `最多 ${item.maxPeerFacts ?? 3} 条 / ${item.maxPeerChars ?? 240} 字`,
       `冷却 ${item.peerRepeatCooldownMin ?? 30}m`,
       item.shareSlang !== false ? '黑话互通' : '不传黑话',
       item.includePeerRecent ? '含近期原话' : '',
+      item.inheritIdentityLinks !== false ? '继承同人绑定' : '',
       aliasCnt ? `成员别名 ${aliasCnt} 项` : '',
+      ruleUnres.length ? `⚠️ 待解析微信ID(${ruleUnres.map((u) => u.wxUserId).join('/')})` : '',
     ].filter(Boolean).join(' · ');
     return `<div class="row" style="justify-content:space-between;align-items:center;padding:8px 10px;border-radius:10px;background:var(--surface-2,rgba(127,127,127,.08));gap:8px;flex-wrap:wrap;${item.enabled === false ? 'opacity:.72' : ''}">`
       + `<div style="min-width:220px;flex:1">`
@@ -1601,6 +1618,8 @@ document.getElementById('memLgSaveBtn')?.addEventListener('click', async () => {
     peerRepeatCooldownMin: Number(document.getElementById('memLgCooldownInput')?.value ?? 30),
     shareSlang: document.getElementById('memLgShareSlangChk')?.checked !== false,
     includePeerRecent: Boolean(document.getElementById('memLgIncludeRecentChk')?.checked),
+    inheritIdentityLinks: document.getElementById('memLgInheritLinksChk')?.checked !== false,
+    aliasNotePriority: String(document.getElementById('memLgNotePrioritySelect')?.value || 'manual_only'),
     memberAliases: parseMemLgAliasesText(document.getElementById('memLgAliasesInput')?.value || ''),
   };
   try {
@@ -1648,6 +1667,8 @@ document.getElementById('memLgList')?.addEventListener('click', async (ev) => {
       setVal('memLgCooldownInput', found.peerRepeatCooldownMin ?? 30);
       setChk('memLgShareSlangChk', found.shareSlang !== false);
       setChk('memLgIncludeRecentChk', Boolean(found.includePeerRecent));
+      setChk('memLgInheritLinksChk', found.inheritIdentityLinks !== false);
+      setVal('memLgNotePrioritySelect', found.aliasNotePriority || 'manual_only');
       setVal('memLgAliasesInput', formatMemLgAliasesText(found.memberAliases));
       const saveBtn = document.getElementById('memLgSaveBtn');
       if (saveBtn) saveBtn.textContent = '更新联动规则';
@@ -1671,6 +1692,15 @@ document.getElementById('memLgList')?.addEventListener('click', async (ev) => {
       if (msgEl) msgEl.textContent = '删除失败：' + (err?.message ?? err);
     }
   }
+});
+
+document.getElementById('memLgCandidatesBar')?.addEventListener('click', (ev) => {
+  const btn = ev.target.closest('[data-lg-cand-qq]');
+  if (!btn) return;
+  const ta = document.getElementById('memLgAliasesInput');
+  if (!ta) return;
+  const line = `${btn.getAttribute('data-lg-cand-qq')},${btn.getAttribute('data-lg-cand-wx')},${btn.getAttribute('data-lg-cand-name')}`;
+  ta.value = ta.value.trim() ? `${ta.value.trim()}\n${line}` : line;
 });
 
 // ── 猫的记忆 v20：天文农历与重要日子 / 未了约定账本 / 猫猫自述设定 / 跨天关联词图 ──

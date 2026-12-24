@@ -90,6 +90,7 @@ export const DEFAULT_WHALE_WEBHOOK_CONFIG = Object.freeze({
   dockerBindAll: false,
   replyTimeoutMs: 120_000,
   streamFirstBubble: true,
+  lazyInboundMedia: false,
   stickerStagingDir: '',
   managedLauncher: DEFAULT_WHALE_MANAGED_LAUNCHER_CONFIG,
 });
@@ -136,6 +137,7 @@ export function normalizeWhaleWebhookConfig(raw = {}, existing = DEFAULT_WHALE_W
     dockerBindAll: pickBool('dockerBindAll', false),
     replyTimeoutMs,
     streamFirstBubble: pickBool('streamFirstBubble', true),
+    lazyInboundMedia: pickBool('lazyInboundMedia', false),
     stickerStagingDir,
     managedLauncher: normalizeWhaleManagedLauncherConfig(
       src.managedLauncher !== undefined ? src.managedLauncher : prev.managedLauncher,
@@ -413,10 +415,12 @@ export class WhaleWeChatIdStore {
 
 export function parseWhaleModelReply(rawText = '') {
   let text = String(rawText ?? '').trim();
-  if (!text) return { silent: true, bubbles: [], reply: '', pat: false, stickerRef: '' };
+  if (!text) return { silent: true, bubbles: [], reply: '', pat: false, stickerRef: '', quoteMsgId: '', mentionsRaw: [] };
 
   let pat = false;
   let stickerRef = '';
+  let quoteMsgId = '';
+  const mentionsRaw = [];
 
   const catTagAttrs = [...text.matchAll(/<(?:cat-reply|cat-silent)\b([^>]*)>/gi)];
   for (const m of catTagAttrs) {
@@ -427,6 +431,16 @@ export function parseWhaleModelReply(rawText = '') {
     const stkAttr = /\bsticker(?:Id)?\s*=\s*["']([^"']+)["']/i.exec(attrStr);
     if (stkAttr?.[1]?.trim()) {
       stickerRef = stkAttr[1].trim();
+    }
+    const replyAttr = /\breply(?:ToMessageId)?\s*=\s*["']([^"']+)["']/i.exec(attrStr);
+    if (replyAttr?.[1]?.trim()) {
+      quoteMsgId = replyAttr[1].trim();
+    }
+    const atAttr = /\b(?:at|mention|mentions)\s*=\s*["']([^"']+)["']/i.exec(attrStr);
+    if (atAttr?.[1]?.trim()) {
+      for (const part of atAttr[1].split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean)) {
+        if (!mentionsRaw.includes(part)) mentionsRaw.push(part);
+      }
     }
   }
 
@@ -444,11 +458,11 @@ export function parseWhaleModelReply(rawText = '') {
 
   text = text.replace(BOND_TAG_STRIP_RE, ' ').trim();
   if (!text) {
-    return { silent: !pat && !stickerRef, bubbles: [], reply: '', pat, stickerRef };
+    return { silent: !pat && !stickerRef, bubbles: [], reply: '', pat, stickerRef, quoteMsgId, mentionsRaw };
   }
 
   if ((/<cat-silent\b[^>]*\/?>/i.test(text) && !/<cat-reply\b/i.test(text)) || /^\s*\[(?:SILENT|SKIP|NO_REPLY)\]\s*$/i.test(text)) {
-    return { silent: !pat && !stickerRef, bubbles: [], reply: '', pat, stickerRef };
+    return { silent: !pat && !stickerRef, bubbles: [], reply: '', pat, stickerRef, quoteMsgId, mentionsRaw };
   }
 
   const replyMatches = [...text.matchAll(/<cat-reply\b[^>]*>([\s\S]*?)<\/cat-reply>/gi)];
@@ -467,7 +481,7 @@ export function parseWhaleModelReply(rawText = '') {
     .trim();
 
   if (!text || /^\s*\[(?:SILENT|SKIP|NO_REPLY)\]\s*$/i.test(text) || /^[。\.…·\s]+$/.test(text)) {
-    return { silent: !pat && !stickerRef, bubbles: [], reply: '', pat, stickerRef };
+    return { silent: !pat && !stickerRef, bubbles: [], reply: '', pat, stickerRef, quoteMsgId, mentionsRaw };
   }
 
   const rawParts = text.includes('||')
@@ -487,7 +501,7 @@ export function parseWhaleModelReply(rawText = '') {
 
   const capped = bubbles.slice(0, 4);
   if (!capped.length) {
-    return { silent: !pat && !stickerRef, bubbles: [], reply: '', pat, stickerRef };
+    return { silent: !pat && !stickerRef, bubbles: [], reply: '', pat, stickerRef, quoteMsgId, mentionsRaw };
   }
   return {
     silent: false,
@@ -495,5 +509,7 @@ export function parseWhaleModelReply(rawText = '') {
     reply: capped.join('\n'),
     pat,
     stickerRef,
+    quoteMsgId,
+    mentionsRaw,
   };
 }
