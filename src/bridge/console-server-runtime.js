@@ -751,6 +751,7 @@ export function startConsoleServerRuntime(deps) {
     normalizeDouyinConfig,
     qzoneClient: deps.qzoneClient,
     runAutonomousQzonePost: deps.runAutonomousQzonePost,
+    resolveDynamicQzoneImages: deps.resolveDynamicQzoneImages,
     syncQzoneAutoScheduler: deps.syncQzoneAutoScheduler,
     desktopPetRuntime: deps.desktopPetRuntime,
     chatWithDesktopPet: deps.chatWithDesktopPet,

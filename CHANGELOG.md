@@ -1,5 +1,10 @@
 # Changelog
 
+## v4.5.8 (2026-12-24)
+
+- **群名片与群名称身份感知（Closes #246）**：群聊入站非阻塞预热机器人自身群名片缓存（`group-member-reply-resolver.js`），系统身份提示词 `selfIdentityTextV2(key)` 自动注入当前群名称、群名片与全局 QQ 昵称；同时将当前群名片并入 `getSelfNickCandidates(key)`，群友不 `@` 直接喊群名片也能准确触发名字唤醒与自我识别。
+- **QQ 空间发说说随文案动态配图（Closes #253）**：新增 `qzone.postImageMode` 配图策略（`dynamic` 随文案动态生图/降级选图、`gallery` 图库按文案关键词智能轮换且避免连续重复、`selfie` 固定主设图、`none` 纯文字），同时覆盖定时日程自主说说与智能体 `qq_qzone` 发布接口，并在控制台 QQ 空间页新增「说说配图策略」下拉项。
+
 ## v4.5.7 (2026-12-24)
 
 ### 核心新特性

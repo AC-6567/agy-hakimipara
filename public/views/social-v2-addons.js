@@ -1291,6 +1291,7 @@ function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
       setChk('qzEnabled', cfg.enabled === true);
       setChk('qzAllowAutoSchedulePost', cfg.allowAutoSchedulePost === true);
       setChk('qzLinkStudioSelfie', cfg.linkStudioSelfie !== false);
+      setVal('qzPostImageMode', cfg.postImageMode || (cfg.linkStudioSelfie === false ? 'none' : 'dynamic'));
       setChk('qzAutoBrowseEnabled', cfg.autoBrowseEnabled === true);
       setChk('qzRecordSightings', cfg.recordSightingsToSharedMemory !== false);
       setVal('qzCookieMode', cfg.cookieMode || 'onebot');
@@ -1338,6 +1339,7 @@ async function saveQzoneConfigFromUi({ silentToast = false } = {}) {
       enabled: Boolean(document.getElementById('qzEnabled')?.checked),
       allowAutoSchedulePost: Boolean(document.getElementById('qzAllowAutoSchedulePost')?.checked),
       linkStudioSelfie: Boolean(document.getElementById('qzLinkStudioSelfie')?.checked),
+      postImageMode: document.getElementById('qzPostImageMode')?.value || 'dynamic',
       autoBrowseEnabled: Boolean(document.getElementById('qzAutoBrowseEnabled')?.checked),
       recordSightingsToSharedMemory: Boolean(document.getElementById('qzRecordSightings')?.checked),
       cookieMode: document.getElementById('qzCookieMode')?.value || 'onebot',
@@ -1383,7 +1385,7 @@ document.getElementById('qzSaveConfigBtn')?.addEventListener('click', function (
   if (__qzAutoSaveTimer) { clearTimeout(__qzAutoSaveTimer); __qzAutoSaveTimer = null; }
   void saveQzoneConfigFromUi({ silentToast: false });
 });
-for (const id of ['qzEnabled', 'qzAllowAutoSchedulePost', 'qzLinkStudioSelfie', 'qzAutoBrowseEnabled', 'qzRecordSightings', 'qzCookieMode', 'qzDailyPostLimit', 'qzMinPostIntervalMin', 'qzDailyInteractLimit', 'qzAutoPostHour', 'qzFriendFilterMode', 'qzInteractStrategy', 'qzCommentProbability', 'qzBrowseActiveHours', 'qzBrowseMinIntervalMin', 'qzBrowseMaxIntervalMin', 'qzBrowseBatchSize', 'qzFriendWhitelist', 'qzFriendBlacklist', 'qzManualCookie', 'qzWebhookUrl']) {
+for (const id of ['qzEnabled', 'qzAllowAutoSchedulePost', 'qzLinkStudioSelfie', 'qzPostImageMode', 'qzAutoBrowseEnabled', 'qzRecordSightings', 'qzCookieMode', 'qzDailyPostLimit', 'qzMinPostIntervalMin', 'qzDailyInteractLimit', 'qzAutoPostHour', 'qzFriendFilterMode', 'qzInteractStrategy', 'qzCommentProbability', 'qzBrowseActiveHours', 'qzBrowseMinIntervalMin', 'qzBrowseMaxIntervalMin', 'qzBrowseBatchSize', 'qzFriendWhitelist', 'qzFriendBlacklist', 'qzManualCookie', 'qzWebhookUrl']) {
   document.getElementById(id)?.addEventListener('change', (ev) => {
     if (ev) ev.__v2AutoSaveHandled = true;
     if (typeof window !== 'undefined' && (window.__qzHydratingForm || window.__v2HydratingForm)) return;

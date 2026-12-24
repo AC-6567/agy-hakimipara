@@ -14,6 +14,8 @@ export function createSnapshotAndNoticesRuntime({
   getSocialV2,
   getSelfUserId,
   getSelfDisplayName,
+  getCachedSelfGroupCard = null,
+  getGroupNameByKey = null,
   getBot,
   getBotForKey,
   getJoinRequestManager,
@@ -1106,16 +1108,32 @@ export function createSnapshotAndNoticesRuntime({
     return { purpose: 'reply', quietMs, remainingQuietMs: Math.max(0, quietMs - elapsedMs) };
   }
 
-  function selfIdentityTextV2() {
+  function selfIdentityTextV2(key = '') {
     const name = String(getSelfDisplayName() || '').trim();
     const id = String(getSelfUserId() || '').trim();
-    if (!name && !id) return '';
-    const label = name ? `「${name}」` : '（昵称未取到）';
+    const isGroup = Boolean(key) && isGroupSessionKey(key);
+    const groupCard = isGroup && typeof getCachedSelfGroupCard === 'function'
+      ? String(getCachedSelfGroupCard(key) || '').trim()
+      : '';
+    const groupName = isGroup && typeof getGroupNameByKey === 'function'
+      ? String(getGroupNameByKey(key) || '').trim()
+      : '';
+    if (!name && !id && !groupCard) return '';
     const idText = id ? `（QQ ${id}）` : '';
-    const callBits = name
-      ? `消息里出现「@${name}」、有人叫「${name}」、或引用你的消息，指的都是你 —— 不要当成别人`
+    const hasDistinctCard = Boolean(groupCard && (!name || groupCard.toLowerCase() !== name.toLowerCase()));
+    const groupPrefix = groupName ? `当前群「${groupName}」中，` : '';
+    if (hasDistinctCard) {
+      const nickPart = name ? `，QQ 昵称是「${name}」` : '';
+      const callNames = name ? `「@${groupCard}」「@${name}」、有人叫「${groupCard}」或「${name}」` : `「@${groupCard}」或有人叫「${groupCard}」`;
+      return `【你的身份】${groupPrefix}你的群名片是「${groupCard}」${nickPart}${idText}。消息里出现${callNames}、或引用你的消息，指的都是你 —— 不要当成别人；at/引用段里带${id ? ` ${id} ` : '你的 QQ 号'}就是在叫你。\n\n`;
+    }
+    const displayName = groupCard || name;
+    const label = displayName ? `「${displayName}」` : '（昵称未取到）';
+    const callBits = displayName
+      ? `消息里出现「@${displayName}」、有人叫「${displayName}」、或引用你的消息，指的都是你 —— 不要当成别人`
       : '被 @、被叫到你的昵称、或引用你的消息，指的都是你 —— 不要当成别人';
-    return `【你的身份】你在 QQ 上的昵称是${label}${idText}。${callBits}；群名片可能与昵称不同，at/引用段里带${id ? ` ${id} ` : '你的 QQ 号'}就是在叫你。\n\n`;
+    const whereText = groupName ? `你在当前群「${groupName}」的群名片/昵称是` : '你在 QQ 上的昵称是';
+    return `【你的身份】${whereText}${label}${idText}。${callBits}；at/引用段里带${id ? ` ${id} ` : '你的 QQ 号'}就是在叫你。\n\n`;
   }
 
   return {

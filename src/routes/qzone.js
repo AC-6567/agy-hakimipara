@@ -98,8 +98,22 @@ export function createQzoneRoutes(ctx) {
         return true;
       }
 
+      let publishBody = body;
+      if (action === 'publish' && typeof ctx.resolveDynamicQzoneImages === 'function') {
+        const hasExplicitImgs = Array.isArray(body.imagePaths) && body.imagePaths.length > 0;
+        const explicitPrompt = String(body.imagePrompt || '').trim();
+        if (!hasExplicitImgs && (explicitPrompt || qCfg.postImageMode === 'dynamic' || qCfg.postImageMode === 'gallery')) {
+          const dynImgs = await ctx.resolveDynamicQzoneImages({
+            qCfg,
+            content: String(body.content || ''),
+            imagePrompt: explicitPrompt,
+          }).catch(() => []);
+          if (dynImgs.length > 0) publishBody = { ...body, imagePaths: dynImgs };
+        }
+      }
+
       const out = await qzoneClient.executeAction({
-        ...body,
+        ...publishBody,
         action,
         actorRole,
         isAutonomous: !isOwnerCaller,

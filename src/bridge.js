@@ -686,7 +686,7 @@ async function main() {
     genericAdapter, ncmTogether, companionState, agyDailySchedule, groupStyleManager,
     currentEmbeddingModelLabel, embedSingleFactQuietly, runSleepWithSemantic,
     drainSlowRuntimeQueue, autoHealWatchdog, douyinCdp, douyinWatch,
-    qzoneClient, runAutonomousQzonePost, syncQzoneAutoScheduler, stopQzoneAutoScheduler,
+    qzoneClient, runAutonomousQzonePost, resolveDynamicQzoneImages, syncQzoneAutoScheduler, stopQzoneAutoScheduler,
   } = createCompanionAndSlowRuntime({
     extensionManager,
     ROOT, CODE_ROOT, STATE_DIR,
@@ -846,6 +846,7 @@ async function main() {
     getSelfUserId: () => selfUserId,
     getSelfDisplayName: () => selfDisplayName,
     getSelfNickname: () => selfNickname,
+    getCachedSelfGroupCard: (k) => (typeof getCachedGroupMemberName === 'function' ? getCachedGroupMemberName(k, selfUserId) : ''),
     hasKnownTokenFragment, redactSensitiveText, canonicalV2Key, allowed, isOwnerQqSessionKey, isOwnerChatSessionKey,
     isOwnerPrivateSessionKey, getOwnerInteropContext,
     rememberSelfSentMessageId: (k, id) => rememberSelfSentMessageId(k, id),
@@ -1168,11 +1169,18 @@ async function main() {
   syncV1SocialLoopForMode({ currentMode, socialEnabled: cfg.social?.enabled !== false, social, startSocialLoop });
 
   const {
-    replyInfoCache, assertGroupMember, resolveGroupMemberName, rememberGroupMemberCard, listGroupMembersPublic,
+    replyInfoCache, assertGroupMember, getCachedGroupMemberName, resolveGroupMemberName, rememberGroupMemberCard, listGroupMembersPublic,
     resolveGroupMemberNamePublic, resolveReplyInfo, resolveReplyTargetV2, isQuoteTargetSelf,
   } = createGroupMemberAndReplyResolver({
     getBotForKey: (k) => getBotForKey(k), segmentsToText, extractMediaFromSegments, rememberSeenForwardIds, log,
   });
+  const getGroupNameByKey = (sessionKey) => {
+    const parsed = parsePlatformKey(sessionKey);
+    if (!parsed || parsed.kind !== 'group') return '';
+    const groups = Array.isArray(memContactsCache?.groups) ? memContactsCache.groups : [];
+    const hit = groups.find((g) => String(g?.group_id ?? g?.id ?? '') === String(parsed.id));
+    return String(hit?.group_name ?? hit?.name ?? '').trim();
+  };
   extGroupReaders = { name: resolveGroupMemberNamePublic, list: listGroupMembersPublic };
 
   const {
@@ -1188,6 +1196,8 @@ async function main() {
     getSocialV2: () => socialV2,
     getSelfUserId: () => selfUserId,
     getSelfDisplayName: () => selfDisplayName,
+    getCachedSelfGroupCard: (k) => getCachedGroupMemberName(k, selfUserId),
+    getGroupNameByKey,
     getBot: () => bot,
     getBotForKey: (k) => getBotForKey(k),
     getJoinRequestManager: () => joinRequestManager,
@@ -1397,7 +1407,7 @@ async function main() {
         getClosedAgentPreset: () => closedAgentPreset, setClosedAgentPreset: (v) => { closedAgentPreset = v; }, getSessionEpoch: () => sessionEpoch, setSessionEpoch: (v) => { sessionEpoch = v; }, getModelSelectionEpoch: () => modelSelectionEpoch, setModelSelectionEpoch: (v) => { modelSelectionEpoch = v; }, getRoleInjectMaxChars: () => roleInjectMaxChars, setRoleInjectMaxChars: (v) => { roleInjectMaxChars = v; }, getSelfDisplayName: () => selfDisplayName, setSelfDisplayName: (v) => { selfDisplayName = v; }, getSelfNickname: () => selfNickname, setSelfNickname: (v) => { selfNickname = v; }, getSelfUserId: () => selfUserId, setSelfUserId: (v) => { selfUserId = v; },
         getStickerEntries: () => stickerEntries, setStickerEntries: (v) => { stickerEntries = Array.isArray(v) ? v : []; }, getStickerStoreWritable: () => stickerStoreWritable, setStickerStoreWritable: (v) => { stickerStoreWritable = v; }, getStickerSyncedAt, setStickerSyncedAt, getSlangEntries: () => slangEntries, setSlangEntries: (v) => { slangEntries = v; }, getSlangStoreWritable: () => slangStoreWritable, setSlangStoreWritable: (v) => { slangStoreWritable = v; }, getInitialPromptsWritable, setInitialPromptsWritable, getPending: () => pending, setPending: (v) => { pending = v; }, setConsoleServerRef: (s) => { consoleServerRef = s; },
         social, socialV2, biliRuntime, activeWaits, sessionTransportMap, qqEntityIds, wechatEntityIds, collectors, feedbackTimes, forwardMediaRefs, initialPrompts, markReadCalledKeys, memContactsCache, messageMediaStore, modelAppliedSessions, pendingCarryoverReasons, pendingSendToolCalls, pendingWakeKeys, activeTurnReadOnlyLeases, queued, queuedHintAt, reverse, seenForwardIds, sendToolSucceededSessions, sessionModels, sessionPromises, slangExtractionCooldowns, slangResearchingIds, slangSubmitTimes, slangWindows, toolCallNames, turnLeaseNoted, v2TurnStartAt, wakeConfigMissCount, wakeConfigUpdatedKeys, selfRefShownSessions,
-        ownerContext, botPermissions, silenceJudge, sqliteMemory, semanticAux, sharedMemory, genericAdapter, whaleWechatAdapter, biliClient, BiliAuthError, companionState, agyDailySchedule, groupStyleManager, douyinCdp, douyinWatch, qzoneClient, runAutonomousQzonePost, syncQzoneAutoScheduler, tokenLedger, runtimeDb, slowWorkerPool, elasticRollover, promptAudit, runtimeMetrics, onebotLauncher, priceTable, extensionManager, extensionMarket, refImageStore, trpgStore, factCheckStore, idiomHistoryStore, reminderStore, musicClient, ncmTogether, autoHealWatchdog,
+        ownerContext, botPermissions, silenceJudge, sqliteMemory, semanticAux, sharedMemory, genericAdapter, whaleWechatAdapter, biliClient, BiliAuthError, companionState, agyDailySchedule, groupStyleManager, douyinCdp, douyinWatch, qzoneClient, runAutonomousQzonePost, resolveDynamicQzoneImages, syncQzoneAutoScheduler, tokenLedger, runtimeDb, slowWorkerPool, elasticRollover, promptAudit, runtimeMetrics, onebotLauncher, priceTable, extensionManager, extensionMarket, refImageStore, trpgStore, factCheckStore, idiomHistoryStore, reminderStore, musicClient, ncmTogether, autoHealWatchdog,
         drainSlowRuntimeQueue, readConfigObject, atomicWriteJson, atomicWriteText, readJsonSafe, normalizeSemanticAuxConfig, maskSemanticAuxConfig, runSleepWithSemantic, embedSingleFactQuietly, currentEmbeddingModelLabel, getMemContactsCached, getContactsCacheControls, setContactsCachePaused, dismissFriendProfile, undismissFriendProfile, sanitizeDisplayName, normalizeSharedMemoryConfig, normalizeGenericChannelConfig, getAllowedBiliMids, isOwnerBiliSessionKey, isOwnerQqSessionKey, isOwnerWechatSessionKey, isOwnerChatSessionKey, isOwnerPrivateSessionKey, isOwnerUser, resolveWechatUid, resolveOwnerWechatUid, getResolvedIdentityLinks, resolveLinkedPeer, sendToQQ, canonicalV2Key,
         normalizeBiliConfig, parseRoamShareTargets, normalizeCompanionConfig, normalizeGroupStyleConfig, getGroupRecentMessagesForStyle, getBiliShareCandidates, isSessionAllowedInCurrentMode, normalizeDouyinConfig, scheduleBiliWatch, triggerBiliRoamShare, resolveBiliStickerFilePath, rememberProtectedCredential, hasKnownTokenFragment, redactSensitiveText, redactKnownTokensOnly, onebotHealthSnapshot, wechatHealthSnapshot, isAgyEngineReady, getLocalVersionInfo, getInstalledPluginDir, checkPluginUpdate, performOnlineUpdate, discoverClientLanguageServer, callClientLsRpc,
         saveState, saveSocialV2State, syncStickerLibrary, scanLocalStickerEntries, saveStickerStoreSafe, readStickerImageBuffer, getSelfAvatarThumbForSession, releaseLock, spawnDetached, appendActivity, readActivityTail, log, acknowledgeMessagesV2, agyEffortOptions, allowSlangSubmit, allowed, appendFeedbackEntry, appendMemoryV2, applyContactsSnapshot, applyRoleInjectLimit, applyStickerNoteV2, assertGroupMember, backupPresetFile, invalidateRolePresetCache, resolveWechatLauncherConfig, normalizeWechatConfig, isWechatKey, getBotForKey, resolveSessionPlatform, parsePlatformKey, makePlatformKey, contactCompositeKey, isGroupSessionKey, isPrivateSessionKey,
@@ -1470,7 +1480,9 @@ async function main() {
     agyDailySchedule, ncmTogether, extensionManager, sqliteMemory, remoteTaskRunner, joinRequestManager, trpgStore, repeatChain, factCheckStore, idiomHistoryStore,
     factCheckAutoCooldown, pendingFactCheckPrevCooldown, pendingFactCheckByKey, pendingIdiomByKey, silenceJudge,
     semanticAux, convKey, matchesPlatformScopedList, modeAllowed, allowed, ignoredSender,
-    isSessionAllowedInCurrentMode, resolveGroupMemberName, rememberGroupMemberCard, resolveReplyInfo, segmentsToText,
+    isSessionAllowedInCurrentMode, resolveGroupMemberName, rememberGroupMemberCard, resolveReplyInfo,
+    warmSelfGroupCard: (k, uid) => resolveGroupMemberName(k, uid, 'qq'),
+    segmentsToText,
     extractMediaFromSegments, isQuoteTargetSelf, transcribeIncomingVoiceSegments,
     fetchOneBotAvBuffer, detectAudioFormat, readRoleState, writeRoleState, resolveSessionRole,
     sanitizeRoleName, currentRoleHint,

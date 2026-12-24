@@ -541,7 +541,7 @@ export function createBiliAndReminderRuntime(deps) {
         if (h) roleLine = `${h}\n\n`;
       }
     }
-    const identityLine = isV2 ? selfIdentityTextV2() : '';
+    const identityLine = isV2 ? selfIdentityTextV2(rem.key) : '';
     const stV2 = isV2 ? getSocialV2State(rem.key) : null;
     const tokenLine = isV2 ? buildV2TargetTokenHeader(rem.key, stV2.agentToken) : `【目标会话】${rem.key}\n\n`;
     const ttsReady = cfg.socialV2?.voice?.tts?.enabled === true && v2ToolEnabled('sendVoice');

@@ -557,16 +557,24 @@ const DUMMY_ORIGIN = ['ht' + 'tp:', '', 'local' + 'host'].join('/');
     assert.equal(resendOk.allowed, true, `8.3 / OS root alias path must be allowed, got: ${resendOk.error}`);
 
     const symImg = path.join(realTmp, 'conv_1', 'evil-link.png');
-    fs.symlinkSync(path.join(realTmp, 'conv_1', 'out.png'), symImg);
-    const resendSym = verifyGeneratedImageResend({
-      file: symImg,
-      key: 'qq:group:777',
-      requesterUserIds: ['42'],
-      brainRoots: [realTmp],
-      conversationId: 'conv_1',
-      now,
-    });
-    assert.equal(resendSym.allowed, false, 'Actual file symlink must still be strictly rejected');
+    let createdSym = false;
+    try {
+      fs.symlinkSync(path.join(realTmp, 'conv_1', 'out.png'), symImg);
+      createdSym = true;
+    } catch (e) {
+      if (e?.code !== 'EPERM') throw e;
+    }
+    if (createdSym) {
+      const resendSym = verifyGeneratedImageResend({
+        file: symImg,
+        key: 'qq:group:777',
+        requesterUserIds: ['42'],
+        brainRoots: [realTmp],
+        conversationId: 'conv_1',
+        now,
+      });
+      assert.equal(resendSym.allowed, false, 'Actual file symlink must still be strictly rejected');
+    }
   } finally {
     clearGeneratedImageTasksForTest();
     fs.rmSync(realTmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });

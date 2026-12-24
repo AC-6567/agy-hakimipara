@@ -325,7 +325,7 @@ export function createWakePromptAndScheduler(deps) {
           : `${rolePick.text}\n\n`)
         : '';
     }
-    const identityLine = selfIdentityTextV2();
+    const identityLine = selfIdentityTextV2(key);
     const tokenLine = isCliProcessIdentityBound()
       ? `【目标会话】${key}（会话身份令牌已由 CLI 进程环境变量安全绑定；调用二代工具时参数 key 请填 "${key}"）\n\n`
       : `【目标会话】${key}\n【会话令牌】${st.agentToken}（调用二代状态/发送工具时请在参数中带上 key="${key}" 与此令牌）\n\n`;

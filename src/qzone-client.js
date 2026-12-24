@@ -25,6 +25,7 @@ export const DEFAULT_QZONE_CONFIG = Object.freeze({
   allowAutoSchedulePost: false,
   autoPostHour: 20,
   linkStudioSelfie: true,
+  postImageMode: 'dynamic', // 'dynamic' | 'gallery' | 'selfie' | 'none'
   autoBrowseEnabled: false,
   friendFilterMode: 'all', // 'all' | 'whitelist' | 'blacklist'
   friendWhitelist: Object.freeze([]),
@@ -425,6 +426,14 @@ export function normalizeQzoneConfig(raw = {}, prev = DEFAULT_QZONE_CONFIG) {
     linkStudioSelfie: src.linkStudioSelfie !== undefined
       ? src.linkStudioSelfie !== false
       : (base.linkStudioSelfie !== false),
+    postImageMode: (() => {
+      const allowed = new Set(['dynamic', 'gallery', 'selfie', 'none']);
+      const rawVal = String(src.postImageMode ?? '').trim().toLowerCase();
+      if (allowed.has(rawVal)) return rawVal;
+      if (src.linkStudioSelfie === false && !rawVal) return 'none';
+      const baseVal = String(base.postImageMode ?? '').trim().toLowerCase();
+      return allowed.has(baseVal) ? baseVal : DEFAULT_QZONE_CONFIG.postImageMode;
+    })(),
     autoBrowseEnabled: src.autoBrowseEnabled !== undefined
       ? src.autoBrowseEnabled === true
       : (base.autoBrowseEnabled === true),

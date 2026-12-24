@@ -607,9 +607,12 @@ export function createSendChainAndPromptQueue(deps) {
   function getSelfNickCandidates(sessionKey = '') {
     const liveSelfNick = typeof getSelfNickname === 'function' ? getSelfNickname() : selfNickname;
     const k = String(sessionKey || '').trim().toLowerCase();
+    const groupCard = !k.startsWith('wechat:') && isGroupSessionKey(sessionKey) && typeof deps.getCachedSelfGroupCard === 'function'
+      ? String(deps.getCachedSelfGroupCard(sessionKey) || '').trim()
+      : '';
     const rawList = k.startsWith('wechat:')
       ? [wechatHealth?.nickname, cfg.wechat?.selfName, liveSelfNick]
-      : [liveSelfNick];
+      : [groupCard, liveSelfNick];
     return [...new Set(rawList.map((n) => String(n || '').trim().toLowerCase()).filter(Boolean))];
   }
 

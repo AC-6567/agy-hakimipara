@@ -143,6 +143,7 @@ export function createIncomingCommandAndChatHandler({
   resolveGroupMemberName,
   rememberGroupMemberCard = null,
   resolveReplyInfo,
+  warmSelfGroupCard = null,
   segmentsToText,
   extractMediaFromSegments,
   isQuoteTargetSelf,
@@ -1037,6 +1038,11 @@ export function createIncomingCommandAndChatHandler({
       roleState,
       resolvedAtNames = null,
     } = prep;
+
+    if (kind === 'group' && incomingChannel === 'qq' && typeof warmSelfGroupCard === 'function') {
+      const sid = String(event?.self_id ?? getSelfUserId?.() ?? '').trim();
+      if (sid && /^[1-9]\d{4,12}$/.test(sid)) void warmSelfGroupCard(key, sid).catch(() => {});
+    }
 
     if (remoteTaskRunner) {
       const allForwardIdsPre = [...new Set([...extractForwardIds(event.message ?? []), ...(quotedForwardIds || [])])];

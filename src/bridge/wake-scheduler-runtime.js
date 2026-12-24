@@ -1546,7 +1546,7 @@ export function createWakeTriggerAndDigestHelpers({
     const maskCtx = ownerContext?.isTargetKey?.(key) ? ownerContext.getLatestContext(key) : null;
     const activeRole = maskCtx ? maskCtx.name : (ownerContext?.isTargetKey?.(key) ? '' : resolveSessionRole(key));
     const roleLine = activeRole ? `【当前角色】${activeRole}（继续按角色卡说话）\n\n` : '';
-    const identityLine = selfIdentityTextV2();
+    const identityLine = selfIdentityTextV2(key);
     const st = getSocialV2State(key);
     const tokenLine = buildV2TargetTokenHeader(key, st.agentToken);
     const preSleepEnabled = cfg.socialV2?.wake?.preSleepWaitEnabled === true && !isPrivateSessionKey(key);

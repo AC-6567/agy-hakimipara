@@ -128,6 +128,16 @@ export function createGroupMemberAndReplyResolver({
     return cached.ids.has(uid) ? null : `ID ${uid} 不是群 ${bareGid} 的成员，已拒绝拍一拍`;
   }
 
+  function getCachedGroupMemberName(groupId, userId, platform = '') {
+    if (!groupId || userId == null || String(userId).trim() === '') return '';
+    const parsedG = parsePlatformKey(String(groupId));
+    const bareGid = parsedG ? parsedG.id : String(groupId);
+    const sKey = parsedG ? parsedG.key : (platform ? makePlatformKey(platform, 'group', bareGid) : `group:${bareGid}`);
+    const hit = groupMemberNameCache.get(`${sKey}:${String(userId).trim()}`);
+    if (hit && Date.now() - hit.ts < GROUP_MEMBER_NAME_TTL_MS) return String(hit.name || '').trim();
+    return '';
+  }
+
   async function resolveGroupMemberName(groupId, userId, platform = '', scope = null) {
     const parsedG = parsePlatformKey(String(groupId));
     const bareGid = parsedG ? parsedG.id : String(groupId);
@@ -517,6 +527,7 @@ export function createGroupMemberAndReplyResolver({
     replyInfoCache,
     pruneGroupMemberNameCache,
     assertGroupMember,
+    getCachedGroupMemberName,
     resolveGroupMemberName,
     rememberGroupMemberCard,
     listGroupMembersPublic,
