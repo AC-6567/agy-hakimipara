@@ -296,7 +296,24 @@ export function initSqliteMemorySchema(db, log = () => {}) {
     ['emotion_imprint_json', "TEXT NOT NULL DEFAULT '{}'"],
     ['milestones_json', "TEXT NOT NULL DEFAULT '[]'"],
     ['first_met_at', 'INTEGER NOT NULL DEFAULT 0'],
+    ['consolidated_at', 'INTEGER NOT NULL DEFAULT 0'],
+    ['profile_gen', "TEXT NOT NULL DEFAULT ''"],
   ]);
+
+  // 为每条画像实例分配不可复用的随机代际标识（同一事务执行回填与触发器创建，防止并发连接在间隙写入空代次行）
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`
+      UPDATE member_profiles SET profile_gen = lower(hex(randomblob(8))) WHERE profile_gen = '';
+      CREATE TRIGGER IF NOT EXISTS trg_member_profiles_gen AFTER INSERT ON member_profiles WHEN NEW.profile_gen = '' BEGIN
+        UPDATE member_profiles SET profile_gen = lower(hex(randomblob(8))) WHERE rowid = NEW.rowid;
+      END;
+    `);
+    db.exec('COMMIT');
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch {}
+    throw err;
+  }
 
   // 旧库只替换一次触发器。计数和时间戳变化无需重写 FTS，保留已有分词数据。
   const updateTrigger = db.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trg_facts_au'").get();

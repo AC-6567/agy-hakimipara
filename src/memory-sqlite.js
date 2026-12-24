@@ -1560,10 +1560,16 @@ export function createSqliteMemoryEngine({
     if (res.changes > 0 && cur) writeAudit('delete', 'fact', cur.scope, String(numId), cur.content.slice(0, 80));
     return res.changes > 0;
   }
-  function upsertFactEmbedding({ factId, model = '', vector = [], nowMs = Date.now() } = {}) {
+  function upsertFactEmbedding({ factId, model = '', vector = [], expectedContent = undefined, nowMs = Date.now() } = {}) {
     if (closed) return false;
     const fid = Number(factId);
     if (!Number.isSafeInteger(fid) || fid <= 0 || !Array.isArray(vector) || vector.length === 0) return false;
+    if (expectedContent !== undefined) {
+      const curFact = db.prepareCached('SELECT content, archived FROM memory_facts WHERE id = ?').get(fid);
+      if (!curFact || Number(curFact.archived) !== 0 || String(curFact.content ?? '') !== String(expectedContent)) {
+        return false;
+      }
+    }
     const cleanVec = vector.map((n) => Number(Number(n).toFixed(6)) || 0);
     const f32 = Float32Array.from(cleanVec);
     const vecBlob = new Uint8Array(f32.buffer, f32.byteOffset, f32.byteLength);
@@ -1685,6 +1691,53 @@ export function createSqliteMemoryEngine({
       ...(lastError ? { lastError } : {}),
     };
   }
+  let profileDeleteSeq = 0;
+  const profileDeleteEpoch = new Map();
+  const profileDeleteEpochPins = new Map();
+  function normalizeDeleteEpochKey(groupId = '', userId = '') {
+    const gid = normalizeProfileGroupId(groupId);
+    const rawUid = String(userId || '').trim();
+    const digitUid = rawUid.replace(/\D/g, '');
+    const uid = rawUid.startsWith('name:') ? rawUid : (digitUid || rawUid);
+    return (gid && uid) ? `${gid}:${uid}` : '';
+  }
+  function evictUnpinnedDeleteEpochs() {
+    if (profileDeleteEpoch.size <= 1000) return;
+    for (const k of profileDeleteEpoch.keys()) {
+      if (profileDeleteEpoch.size <= 1000) break;
+      if ((profileDeleteEpochPins.get(k) || 0) > 0) continue;
+      profileDeleteEpoch.delete(k);
+    }
+  }
+  function pinProfileDeleteEpoch(groupId = '', userId = '') {
+    const key = normalizeDeleteEpochKey(groupId, userId);
+    if (!key) return 0;
+    profileDeleteEpochPins.set(key, (profileDeleteEpochPins.get(key) || 0) + 1);
+    if (!profileDeleteEpoch.has(key)) profileDeleteEpoch.set(key, 0);
+    return profileDeleteEpoch.get(key) || 0;
+  }
+  function unpinProfileDeleteEpoch(groupId = '', userId = '') {
+    const key = normalizeDeleteEpochKey(groupId, userId);
+    if (!key) return;
+    const next = (profileDeleteEpochPins.get(key) || 0) - 1;
+    if (next > 0) profileDeleteEpochPins.set(key, next);
+    else profileDeleteEpochPins.delete(key);
+    evictUnpinnedDeleteEpochs();
+  }
+  function markProfileDeleted(groupId = '', userId = '') {
+    const key = normalizeDeleteEpochKey(groupId, userId);
+    if (!key) return 0;
+    profileDeleteSeq += 1;
+    profileDeleteEpoch.delete(key);
+    profileDeleteEpoch.set(key, profileDeleteSeq);
+    evictUnpinnedDeleteEpochs();
+    return profileDeleteSeq;
+  }
+  function getProfileDeleteEpoch(groupId = '', userId = '') {
+    const key = normalizeDeleteEpochKey(groupId, userId);
+    return key ? (profileDeleteEpoch.get(key) || 0) : 0;
+  }
+
   const {
     upsertProfile,
     deleteProfile,
@@ -1711,6 +1764,7 @@ export function createSqliteMemoryEngine({
     getIdentityCluster,
     buildClusterWhereSql,
     syncUserAffectionRows,
+    markProfileDeleted,
     writeAudit,
   });
   const DEFAULT_AUTO_INJECT_MIN_EVIDENCE_C = 0.25;
@@ -3033,6 +3087,7 @@ export function createSqliteMemoryEngine({
     getMemberAffinity,
     getMemberDetail,
     collectMemberContextBundle,
+    listStaleProfilesForConsolidation,
     consolidateMember,
     consolidateMemberAsync,
     flushBacklog,
@@ -3048,6 +3103,9 @@ export function createSqliteMemoryEngine({
     buildClusterWhereSql,
     isMergedOwner,
     isMergedUser,
+    getProfileDeleteEpoch,
+    pinProfileDeleteEpoch,
+    unpinProfileDeleteEpoch,
     safeParseJsonArray,
     writeAudit,
     stmtInsertFact,
@@ -3211,6 +3269,7 @@ export function createSqliteMemoryEngine({
     deleteFact,
     upsertProfile,
     deleteProfile,
+    markProfileDeleted,
     listProfiles,
     listMemberEvents,
     searchHistory,
@@ -3224,6 +3283,7 @@ export function createSqliteMemoryEngine({
     getMemberDetail,
     getMemberAffinity,
     collectMemberContextBundle,
+    listStaleProfilesForConsolidation,
     listConflicts,
     resolveConflict,
     consolidateMember,

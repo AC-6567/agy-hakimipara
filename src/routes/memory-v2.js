@@ -54,6 +54,22 @@ export function createMemoryV2Routes(ctx) {
     log = () => {},
   } = ctx;
 
+  // 进程内记录 /api/memory-v2/flush 的无可用语料跳过状态、瞬时失败退避与轮转游标，避免坏候选长期霸占前 3 槽位饿死其他成员
+  const FLUSH_ERROR_BACKOFF_MS = 5 * 60_000;
+  const FLUSH_NO_EVENTS_TTL_MS = 30 * 60_000;
+  const FLUSH_CACHE_LIMIT = 500;
+  const flushNoEventsState = new Map();
+  const flushErrorBackoff = new Map();
+  let flushNextScanKey = '';
+  const putBoundedMap = (map, key, val) => {
+    map.delete(key);
+    map.set(key, val);
+    if (map.size > FLUSH_CACHE_LIMIT) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey !== undefined) map.delete(oldestKey);
+    }
+  };
+
   return async function handleMemoryV2Routes(req, _res, url, { readBody, sendJson }) {
     const cfg = getCfg();
 
@@ -713,43 +729,180 @@ export function createMemoryV2Routes(ctx) {
       return true;
     }
 
+    const formatRouteMemberScope = (gid, uid) => {
+      const cleanGid = String(gid || '').trim();
+      const cleanUid = String(uid || '').trim();
+      if (cleanGid === 'wechat:private') return `wechat:private:${cleanUid}`;
+      if (cleanGid === 'private') return `private:${cleanUid}`;
+      if (/^wechat:/i.test(cleanGid)) return `wechat:group:${cleanGid.slice('wechat:'.length)}`;
+      return `group:${cleanGid}`;
+    };
+    const embedRecentMemberFacts = (gid, uid, addedFacts = null) => {
+      if (typeof embedSingleFactQuietly !== 'function') return;
+      try {
+        const seenIds = new Set();
+        if (Array.isArray(addedFacts) && addedFacts.length > 0) {
+          for (const f of addedFacts) {
+            if (f?.id && f?.content && !seenIds.has(f.id)) {
+              seenIds.add(f.id);
+              void embedSingleFactQuietly(f.id, f.content);
+            }
+          }
+        }
+        const cleanGid = String(gid || '').trim();
+        const cleanUid = String(uid || '').trim();
+        const scopeNow = formatRouteMemberScope(cleanGid, cleanUid);
+        const isPriv = cleanGid === 'private' || cleanGid === 'wechat:private';
+        const validScopes = new Set([
+          scopeNow,
+          ...(!/^wechat:/i.test(scopeNow) ? [`qq:${scopeNow}`] : []),
+        ]);
+        const det = sqliteMemory.getMemberDetail({ groupId: cleanGid, userId: cleanUid });
+        const list = isPriv ? (det?.dmFacts || []) : (det?.publicFacts || []);
+        for (const f of list.filter((x) => x?.id && x?.content && validScopes.has(String(x.scope || ''))).slice(0, 8)) {
+          if (!seenIds.has(f.id)) {
+            seenIds.add(f.id);
+            void embedSingleFactQuietly(f.id, f.content);
+          }
+        }
+      } catch {}
+    };
+
     if (req.method === 'POST' && url.pathname === '/api/memory-v2/flush') {
       const base = sqliteMemory.flushBacklog();
       const sc = cfg?.semanticAux || {};
       const canUseLlm = typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
         && (sc.backend !== 'openai-compatible' || Boolean(String(sc.openaiBaseUrl || '').trim()));
+      const canScanProfiles = typeof sqliteMemory.listStaleProfilesForConsolidation === 'function'
+        || typeof sqliteMemory.listProfiles === 'function';
+      const deepChecked = Boolean(base?.ok && canUseLlm && canScanProfiles);
       let deepConsolidated = 0;
-      if (base?.ok && canUseLlm && typeof sqliteMemory.listProfiles === 'function') {
+      let deepPendingProfiles = 0;
+      if (deepChecked) {
         const autoSummaryRe = /^(?:私聊好友|私聊常联系好友|私聊认识的好友|高频互动活跃群友|熟识群友|群里冒泡群友|群聊成员)(?:（群内常称[^）]*）)?（累计 \d+ 条发言/;
         const isPrioritySummary = (p) => {
           const isPriv = p?.groupId === 'private' || p?.groupId === 'wechat:private';
           const sum = String((isPriv ? p?.dmSummary : p?.summary) || '').trim();
           return !sum || autoSummaryRe.test(sum);
         };
-        const candidates = sqliteMemory.listProfiles({ limit: 40 })
-          .filter((p) => {
-            if ((Number(p?.msgCount) || 0) < 5) return false;
-            const isPriv = p?.groupId === 'private' || p?.groupId === 'wechat:private';
-            const src = String((isPriv ? p?.dmSummarySource : p?.summarySource) || '');
-            if (src === 'manual') return false;
-            return isPrioritySummary(p) || (Number(p?.lastSeenAt) || 0) > (Number(p?.updatedAt) || 0) || src !== 'llm';
-          })
-          .sort((a, b) => Number(isPrioritySummary(b)) - Number(isPrioritySummary(a)))
-          .slice(0, 3);
-        for (const p of candidates) {
+        const isNeedsUpgrade = (p) => {
+          const isPriv = p?.groupId === 'private' || p?.groupId === 'wechat:private';
+          const src = String((isPriv ? p?.dmSummarySource : p?.summarySource) || '');
+          return src !== 'llm';
+        };
+        const profileKeyOf = (p) => `${String(p?.groupId || '')}:${String(p?.userId || '')}`;
+        const isErrorBackedOff = (p, nowTs) => {
+          const entry = flushErrorBackoff.get(profileKeyOf(p));
+          if (!entry) return false;
+          const curSeen = Number(p?.lastSeenAt) || 0;
+          if (curSeen > entry.lastSeenAt || (nowTs - entry.attemptedAt) >= FLUSH_ERROR_BACKOFF_MS) {
+            flushErrorBackoff.delete(profileKeyOf(p));
+            return false;
+          }
+          return true;
+        };
+        const isNoEventsCached = (p, nowTs) => {
+          const key = profileKeyOf(p);
+          const skipEntry = flushNoEventsState.get(key);
+          if (!skipEntry) return false;
+          const curSeen = Number(p?.lastSeenAt) || 0;
+          if (curSeen <= skipEntry.lastSeenAt && (nowTs - skipEntry.attemptedAt) < FLUSH_NO_EVENTS_TTL_MS) {
+            return true;
+          }
+          flushNoEventsState.delete(key);
+          return false;
+        };
+        // 返回不因无语料缓存而删元素的稳定队列，避免缓存淘汰引发游标坐标漂移
+        const collectStableFlushQueue = (nowTs) => {
+          const rawList = typeof sqliteMemory.listStaleProfilesForConsolidation === 'function'
+            ? sqliteMemory.listStaleProfilesForConsolidation({ minMsgCount: 5 })
+            : sqliteMemory.listProfiles({ limit: 300 }).filter((p) => {
+                if ((Number(p?.msgCount) || 0) < 5) return false;
+                const isPriv = p?.groupId === 'private' || p?.groupId === 'wechat:private';
+                const src = String((isPriv ? p?.dmSummarySource : p?.summarySource) || '');
+                if (src === 'manual') return false;
+                const lastSeenAt = Number(p?.lastSeenAt) || 0;
+                const consolidatedAt = Number(p?.consolidatedAt) || 0;
+                return isPrioritySummary(p) || src !== 'llm' || (lastSeenAt > 0 && lastSeenAt > consolidatedAt);
+              });
+          return rawList.sort((a, b) => (
+            (Number(isErrorBackedOff(a, nowTs)) - Number(isErrorBackedOff(b, nowTs)))
+            || (Number(isPrioritySummary(b)) - Number(isPrioritySummary(a)))
+            || (Number(isNeedsUpgrade(b)) - Number(isNeedsUpgrade(a)))
+            || ((Number(a?.consolidatedAt) || 0) - (Number(b?.consolidatedAt) || 0))
+            || ((Number(b?.lastSeenAt) || 0) - (Number(a?.lastSeenAt) || 0))
+            || profileKeyOf(a).localeCompare(profileKeyOf(b))
+          ));
+        };
+
+        const scanNow = Date.now();
+        const stableQueue = collectStableFlushQueue(scanNow);
+        const MAX_LLM_ATTEMPTS = 3;
+        const MAX_PROBES = 200;
+        let startIdx = 0;
+        if (flushNextScanKey && stableQueue.length > 0) {
+          const nextIdx = stableQueue.findIndex((x) => profileKeyOf(x) === flushNextScanKey);
+          if (
+            nextIdx >= 0
+            && !(isErrorBackedOff(stableQueue[nextIdx], scanNow) && !isErrorBackedOff(stableQueue[0], scanNow))
+          ) {
+            startIdx = nextIdx;
+          }
+        }
+        let llmAttempts = 0;
+        let probes = 0;
+        let visited = 0;
+        for (; visited < stableQueue.length && probes < MAX_PROBES && llmAttempts < MAX_LLM_ATTEMPTS; visited += 1) {
+          const idx = (startIdx + visited) % stableQueue.length;
+          const p = stableQueue[idx];
+          const key = profileKeyOf(p);
+          if (isNoEventsCached(p, scanNow)) continue;
+          probes += 1;
           try {
             const cr = await sqliteMemory.consolidateMemberAsync({
               groupId: p.groupId,
               userId: p.userId,
+              requireLlmEvents: true,
               llmConsolidate: (args) => semanticAux.consolidateMemberProfileWithLlm(args),
             });
-            if (cr?.ok && cr.mode === 'llm') deepConsolidated += 1;
-          } catch {}
+            if (cr?.insufficientEvents) {
+              putBoundedMap(flushNoEventsState, key, { attemptedAt: Date.now(), lastSeenAt: Number(p.lastSeenAt) || 0 });
+              continue;
+            }
+            llmAttempts += 1;
+            if (cr?.ok && cr.factsAdded > 0) {
+              embedRecentMemberFacts(p.groupId, p.userId, cr.addedFacts);
+            }
+            if (cr?.ok && cr.mode === 'llm') {
+              deepConsolidated += 1;
+              flushNoEventsState.delete(key);
+              flushErrorBackoff.delete(key);
+            } else {
+              putBoundedMap(flushErrorBackoff, key, { attemptedAt: Date.now(), lastSeenAt: Number(p.lastSeenAt) || 0 });
+            }
+          } catch {
+            llmAttempts += 1;
+            putBoundedMap(flushErrorBackoff, key, { attemptedAt: Date.now(), lastSeenAt: Number(p.lastSeenAt) || 0 });
+          }
         }
+        if (visited >= stableQueue.length || stableQueue.length === 0) {
+          flushNextScanKey = '';
+        } else {
+          const resumeItem = stableQueue[(startIdx + visited) % stableQueue.length];
+          flushNextScanKey = resumeItem ? profileKeyOf(resumeItem) : '';
+        }
+        const afterNow = Date.now();
+        deepPendingProfiles = collectStableFlushQueue(afterNow)
+          .filter((p) => !isNoEventsCached(p, afterNow))
+          .length;
       }
       if (base?.sleep && deepConsolidated > 0) {
         base.sleep.updatedProfiles = (Number(base.sleep.updatedProfiles) || 0) + deepConsolidated;
+      }
+      if (base && typeof base === 'object') {
+        base.deepChecked = deepChecked;
         base.deepConsolidated = deepConsolidated;
+        base.deepPendingProfiles = deepPendingProfiles;
       }
       sendJson(base);
       return true;
@@ -875,9 +1028,10 @@ export function createMemoryV2Routes(ctx) {
         sendJson({ ok: false, error: '语义评估客户端未就绪' }, 503);
         return true;
       }
-      const scope = groupId === 'private' ? `private:${userId}` : `group:${groupId}`;
+      const isPrivEval = groupId === 'private' || groupId === 'wechat:private';
+      const scope = formatRouteMemberScope(groupId, userId);
       let dialogueEvents = [];
-      if (groupId !== 'private' && typeof sqliteMemory.collectMemberContextBundle === 'function') {
+      if (!isPrivEval && typeof sqliteMemory.collectMemberContextBundle === 'function') {
         const bundle = sqliteMemory.collectMemberContextBundle({
           groupId,
           userId,
@@ -936,6 +1090,7 @@ export function createMemoryV2Routes(ctx) {
       const groupId = String(body?.groupId || '').trim();
       const userId = String(body?.userId || '').trim();
       const deletedRow = sqliteMemory.deleteProfile({ groupId, userId });
+      sqliteMemory.markProfileDeleted?.(groupId, userId);
       const dismissed = (groupId === 'private' && userId)
         ? Boolean(dismissFriendProfile(userId))
         : false;
@@ -950,22 +1105,20 @@ export function createMemoryV2Routes(ctx) {
       const useSemantic = body?.ruleOnly !== true
         && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
         && (sc.backend !== 'openai-compatible' || Boolean(String(sc.openaiBaseUrl || '').trim()));
+      const targetGroupId = String(body?.groupId || '').trim();
+      const targetUserId = String(body?.userId || '').trim();
       const res = await sqliteMemory.consolidateMemberAsync({
-        groupId: String(body?.groupId || '').trim(),
-        userId: String(body?.userId || '').trim(),
+        groupId: targetGroupId,
+        userId: targetUserId,
         forceOverwrite: body?.forceOverwrite === true,
+        allowBootstrapPrivate: true,
         llmConsolidate: useSemantic ? (args) => semanticAux.consolidateMemberProfileWithLlm(args) : null,
       });
-      if (res?.ok && res.factsAdded > 0 && typeof embedSingleFactQuietly === 'function') {
-        try {
-          const gidNow = String(body?.groupId || '').trim();
-          const uidNow = String(body?.userId || '').trim();
-          const scopeNow = gidNow === 'private' ? `private:${uidNow}` : `group:${gidNow}`;
-          const det = sqliteMemory.getMemberDetail({ groupId: gidNow, userId: uidNow });
-          for (const f of [...(det?.publicFacts || []), ...(det?.dmFacts || [])].slice(0, 8)) {
-            if (f?.id && f?.content && f.scope === scopeNow) void embedSingleFactQuietly(f.id, f.content);
-          }
-        } catch {}
+      if (res?.ok && targetGroupId === 'private' && targetUserId) {
+        undismissFriendProfile(targetUserId);
+      }
+      if (res?.ok && res.factsAdded > 0) {
+        embedRecentMemberFacts(targetGroupId, targetUserId, res.addedFacts);
       }
       sendJson(res, res.ok ? 200 : 400);
       return true;

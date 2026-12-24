@@ -349,7 +349,7 @@ export function createCompanionAndSlowRuntime({
     try {
       const vec = await semanticAux.embedText(content);
       if (Array.isArray(vec) && vec.length > 0) {
-        sqliteMemory.upsertFactEmbedding({ factId, model: currentEmbeddingModelLabel(), vector: vec });
+        sqliteMemory.upsertFactEmbedding({ factId, model: currentEmbeddingModelLabel(), vector: vec, expectedContent: content });
       }
     } catch {}
   }

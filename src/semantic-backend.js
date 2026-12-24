@@ -415,7 +415,7 @@ export function createSemanticAuxClient({
     const hasDialogue = Array.isArray(dialogueEvents) && dialogueEvents.length > 0;
     const rawOwnList = Array.isArray(messages) ? messages.slice(-50) : [];
     if (!hasDialogue && !rawOwnList.length) {
-      return { relation: '', aliases: [], tags: [], summary: '', facts: [], jokes: [], relations: [] };
+      return { relation: '', aliases: [], tags: [], summary: '', facts: [], jokes: [], relations: [], skipped: true };
     }
 
     const fmtTime = (ms) => {
@@ -458,7 +458,7 @@ export function createSemanticAuxClient({
         .join('\n');
 
     if (!chatLines) {
-      return { relation: '', aliases: [], tags: [], summary: '', facts: [], jokes: [], relations: [] };
+      return { relation: '', aliases: [], tags: [], summary: '', facts: [], jokes: [], relations: [], skipped: true };
     }
 
     const peerBlock = Array.isArray(peerDirectory) && peerDirectory.length > 0
@@ -482,8 +482,14 @@ export function createSemanticAuxClient({
       '严格返回 JSON：{"relation":"","aliases":[],"tags":[],"summary":"","facts":[],"jokes":[],"relations":[]}',
     ].join('\n');
 
+    const rawGid = String(groupId || '').trim();
+    const sceneLabel = rawGid === 'private'
+      ? 'QQ私聊'
+      : (rawGid === 'wechat:private'
+        ? '微信私聊'
+        : (/^wechat:/i.test(rawGid) ? `微信群(${rawGid.slice('wechat:'.length)})` : `QQ群(${rawGid})`));
     const userPrompt = [
-      `【目标成员】昵称=${nickname || userId} | UID=${userId} | 场景=${groupId === 'private' ? '私聊' : `QQ群(${groupId})`} | 累计发言=${stats?.msgCount || rawOwnList.length} | 互动=${stats?.interactionCount || 0}`,
+      `【目标成员】昵称=${nickname || userId} | UID=${userId} | 场景=${sceneLabel} | 累计发言=${stats?.msgCount || rawOwnList.length} | 互动=${stats?.interactionCount || 0}`,
       `【同群互动成员名录】${peerBlock}`,
       `【现有画像参考】${JSON.stringify({
         relation: currentProfile?.relation || '',

@@ -63,6 +63,9 @@ export function createSleepConsolidationMethods({
   buildClusterWhereSql,
   isMergedOwner,
   isMergedUser,
+  getProfileDeleteEpoch = () => 0,
+  pinProfileDeleteEpoch = null,
+  unpinProfileDeleteEpoch = () => {},
   safeParseJsonArray,
   writeAudit,
   stmtInsertFact,
@@ -688,6 +691,7 @@ export function createSleepConsolidationMethods({
           linkedIdentity,
           lastSeenAt: profRow.last_seen_at,
           updatedAt: profRow.updated_at,
+          consolidatedAt: Number(profRow.consolidated_at) || 0,
         }
       : null;
 
@@ -754,15 +758,15 @@ export function createSleepConsolidationMethods({
       SELECT * FROM memory_audits
       WHERE target_id = ?
          OR target_id = ?
-         OR scope = ?
+         OR scope IN (${dmPlaceholders})
          OR (target_type = 'fact' AND target_id IN (
-               SELECT CAST(id AS TEXT) FROM memory_facts WHERE owner_uid = ? OR scope = ?
+               SELECT CAST(id AS TEXT) FROM memory_facts WHERE owner_uid = ? OR scope IN (${dmPlaceholders})
              ))
          OR (target_type = 'relation' AND target_id IN (
                SELECT CAST(id AS TEXT) FROM member_relations WHERE owner_uid = ?
              ))
       ORDER BY created_at DESC, id DESC LIMIT 40
-    `).all(uid, `${gid}:${uid}`, dmScope, uid, dmScope, uid);
+    `).all(uid, `${gid}:${uid}`, ...dmScopes, uid, ...dmScopes, uid);
 
     const events = listMemberEvents({ groupId: gid, userId: uid, limit: 30 });
     const ctxBundle = collectMemberContextBundle({
@@ -821,13 +825,15 @@ export function createSleepConsolidationMethods({
 
     if (isPrivateProfileGroupId(gid)) {
       const dmScope = isWechatGroupId(gid) ? `wechat:private:${uid}` : `private:${uid}`;
+      const dmScopes = expandQqCompatibleScopes(dmScope);
+      const dmHolders = dmScopes.map(() => '?').join(', ');
       const dmRows = db.prepareCached(`
         SELECT id, scope, group_id, user_id, nickname, text, is_self, created_at
         FROM raw_events
-        WHERE scope = ? OR (group_id = ? AND user_id = ?)
+        WHERE scope IN (${dmHolders}) OR (group_id = ? AND user_id = ?)
         ORDER BY created_at DESC, id DESC
         LIMIT ?
-      `).all(dmScope, gid, uid, contextLimit).map(mapRow).reverse();
+      `).all(...dmScopes, gid, uid, contextLimit).map(mapRow).reverse();
       return {
         ownEvents,
         mentionEvents: dmRows.filter((e) => e.userId !== uid),
@@ -932,26 +938,214 @@ export function createSleepConsolidationMethods({
     };
   }
 
+  function selectProfileForConsolidation(gid, uid) {
+    return db.prepareCached(`
+      SELECT profile_gen, nickname, relation, relation_source, aliases_json, tags_json, summary, summary_source, jokes_json, archived_jokes_json,
+             dm_relation, dm_relation_source, dm_summary, dm_summary_source, msg_count, interaction_count, affinity, consolidated_at
+      FROM member_profiles WHERE group_id = ? AND user_id = ?
+    `).get(gid, uid);
+  }
+
+  function probePrivateBootstrapCandidate(gid, uid) {
+    if (!isPrivateProfileGroupId(gid)) return null;
+    const probe = collectMemberContextBundle({ groupId: gid, userId: uid, ownLimit: 20, contextLimit: 20 });
+    if (probe.ownEvents.length === 0 && probe.dialogueEvents.length === 0) return null;
+    const isWc = isWechatGroupId(gid);
+    const peerNickRow = db.prepareCached(`
+      SELECT nickname FROM member_profiles
+      WHERE user_id = ? AND nickname <> ''
+        AND ((? = 1 AND LOWER(group_id) LIKE 'wechat:%') OR (? = 0 AND LOWER(group_id) NOT LIKE 'wechat:%'))
+      ORDER BY updated_at DESC LIMIT 1
+    `).get(uid, isWc ? 1 : 0, isWc ? 1 : 0);
+    const evNick = probe.ownEvents.find((e) => e.nickname)?.nickname || '';
+    const nick = sanitizeDisplayName(evNick || peerNickRow?.nickname || uid, 40) || uid;
+    let authRow = null;
+    if (isMergedUser(uid, isWc)) {
+      const cw = buildClusterWhereSql(getIdentityCluster(uid, isWc).members, 'user_id', 'group_id');
+      authRow = db.prepareCached(`
+        SELECT affinity, trust, intimacy, affinity_locked, affinity_note, affinity_updated_at,
+               streak_days, last_interaction_date, emotion_imprint_json, milestones_json, first_met_at
+        FROM member_profiles
+        WHERE ${cw.sql}
+        ORDER BY affinity_locked DESC, affinity DESC, updated_at DESC, rowid ASC
+        LIMIT 1
+      `).get(...cw.args);
+    }
+    return {
+      profile_gen: '',
+      _syntheticBootstrap: true,
+      nickname: nick,
+      relation: '',
+      relation_source: '',
+      aliases_json: '[]',
+      tags_json: '[]',
+      summary: '',
+      summary_source: '',
+      jokes_json: '[]',
+      archived_jokes_json: '[]',
+      dm_relation: '',
+      dm_relation_source: '',
+      dm_summary: '',
+      dm_summary_source: '',
+      msg_count: probe.ownEvents.length,
+      interaction_count: 0,
+      affinity: roundAffectionScore(authRow?.affinity ?? 0),
+      consolidated_at: 0,
+    };
+  }
+
+  function ensurePrivateProfileForConsolidation(gid, uid, nowMs = Date.now()) {
+    const existing = selectProfileForConsolidation(gid, uid);
+    if (existing || !isPrivateProfileGroupId(gid)) return existing || null;
+    const probe = collectMemberContextBundle({ groupId: gid, userId: uid, ownLimit: 20, contextLimit: 20 });
+    if (probe.ownEvents.length === 0 && probe.dialogueEvents.length === 0) return null;
+    const isWc = isWechatGroupId(gid);
+    const peerNickRow = db.prepareCached(`
+      SELECT nickname FROM member_profiles
+      WHERE user_id = ? AND nickname <> ''
+        AND ((? = 1 AND LOWER(group_id) LIKE 'wechat:%') OR (? = 0 AND LOWER(group_id) NOT LIKE 'wechat:%'))
+      ORDER BY updated_at DESC LIMIT 1
+    `).get(uid, isWc ? 1 : 0, isWc ? 1 : 0);
+    const evNick = probe.ownEvents.find((e) => e.nickname)?.nickname || '';
+    const nick = sanitizeDisplayName(evNick || peerNickRow?.nickname || uid, 40) || uid;
+    const latestTs = Math.max(
+      ...probe.ownEvents.map((e) => Number(e.createdAt) || 0),
+      ...probe.dialogueEvents.map((e) => Number(e.createdAt) || 0),
+      0,
+    ) || nowMs;
+    let authRow = null;
+    if (isMergedUser(uid, isWc)) {
+      const cw = buildClusterWhereSql(getIdentityCluster(uid, isWc).members, 'user_id', 'group_id');
+      authRow = db.prepareCached(`
+        SELECT affinity, trust, intimacy, affinity_locked, affinity_note, affinity_updated_at,
+               streak_days, last_interaction_date, emotion_imprint_json, milestones_json, first_met_at
+        FROM member_profiles
+        WHERE ${cw.sql}
+        ORDER BY affinity_locked DESC, affinity DESC, updated_at DESC, rowid ASC
+        LIMIT 1
+      `).get(...cw.args);
+    }
+    db.prepareCached(`
+      INSERT OR IGNORE INTO member_profiles(
+        group_id, user_id, nickname, summary, tags_json,
+        msg_count, interaction_count, affinity, trust, intimacy,
+        affinity_locked, affinity_note, affinity_updated_at,
+        streak_days, last_interaction_date, emotion_imprint_json, milestones_json, first_met_at,
+        last_seen_at, updated_at
+      )
+      VALUES (?, ?, ?, '', '[]', ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      gid,
+      uid,
+      nick,
+      probe.ownEvents.length,
+      roundAffectionScore(authRow?.affinity ?? 0),
+      roundDimensionScore(authRow?.trust ?? 0),
+      roundDimensionScore(authRow?.intimacy ?? 0),
+      Number(authRow?.affinity_locked) ? 1 : 0,
+      String(authRow?.affinity_note || ''),
+      Number(authRow?.affinity_updated_at) || 0,
+      Number(authRow?.streak_days) || 0,
+      String(authRow?.last_interaction_date || ''),
+      String(authRow?.emotion_imprint_json || '{}'),
+      String(authRow?.milestones_json || '[]'),
+      Number(authRow?.first_met_at) || 0,
+      latestTs,
+      nowMs,
+    );
+    return selectProfileForConsolidation(gid, uid) || null;
+  }
+
+  function listStaleProfilesForConsolidation({ minMsgCount = 5 } = {}) {
+    if (isClosed()) return [];
+    const minMsgs = Math.max(0, Number(minMsgCount) || 0);
+    const rows = db.prepareCached(`
+      SELECT group_id, user_id, summary, summary_source, dm_summary, dm_summary_source,
+             msg_count, last_seen_at, consolidated_at
+      FROM member_profiles
+      WHERE msg_count >= ?
+        AND (
+          CASE
+            WHEN group_id IN ('private', 'wechat:private') THEN COALESCE(dm_summary_source, '')
+            ELSE COALESCE(summary_source, '')
+          END
+        ) <> 'manual'
+    `).all(minMsgs);
+    const autoSummaryRe = /^(?:私聊好友|私聊常联系好友|私聊认识的好友|高频互动活跃群友|熟识群友|群里冒泡群友|群聊成员)(?:（群内常称[^）]*）)?（累计 \d+ 条发言/;
+    const out = [];
+    for (const r of rows) {
+      const isPriv = isPrivateProfileGroupId(r.group_id);
+      const sum = String((isPriv ? r.dm_summary : r.summary) || '').trim();
+      const src = String((isPriv ? r.dm_summary_source : r.summary_source) || '');
+      const lastSeenAt = Number(r.last_seen_at) || 0;
+      const consolidatedAt = Number(r.consolidated_at) || 0;
+      const isPriority = !sum || autoSummaryRe.test(sum);
+      if (isPriority || src !== 'llm' || (lastSeenAt > 0 && lastSeenAt > consolidatedAt)) {
+        out.push({
+          groupId: r.group_id,
+          userId: r.user_id,
+          summary: r.summary || '',
+          summarySource: r.summary_source || '',
+          dmSummary: r.dm_summary || '',
+          dmSummarySource: r.dm_summary_source || '',
+          msgCount: Number(r.msg_count) || 0,
+          lastSeenAt,
+          consolidatedAt,
+        });
+      }
+    }
+    return out;
+  }
+
   function consolidateMember({
     groupId = '',
     userId = '',
     nowMs = Date.now(),
     llmResult = null,
     forceOverwrite = false,
+    allowBootstrapPrivate = false,
+    requireAbsentBeforeBootstrap = false,
+    expectedProfileGen = '',
   } = {}) {
     if (isClosed()) return { ok: false, tagsAdded: 0 };
     const gid = normalizeProfileGroupId(groupId);
     const rawUid = String(userId || '').trim();
     const uid = rawUid.startsWith('name:') ? rawUid : (rawUid.replace(/\D/g, '') || rawUid);
     if (!gid || !uid) return { ok: false, tagsAdded: 0 };
-    const cur = db.prepareCached(`
-      SELECT nickname, relation, relation_source, aliases_json, tags_json, summary, summary_source, jokes_json, archived_jokes_json,
-             dm_relation, dm_relation_source, dm_summary, dm_summary_source, msg_count, interaction_count, affinity
-      FROM member_profiles WHERE group_id = ? AND user_id = ?
-    `).get(gid, uid);
-    if (!cur) return { ok: false, tagsAdded: 0 };
-
     const isPrivate = isPrivateProfileGroupId(gid);
+    let cur = null;
+    if (isPrivate && allowBootstrapPrivate) {
+      if (requireAbsentBeforeBootstrap && selectProfileForConsolidation(gid, uid)) {
+        return {
+          ok: false,
+          reason: 'profile_replaced',
+          error: '该成员私聊画像档案在整理期间已由其他操作创建，已取消覆盖',
+          tagsAdded: 0,
+        };
+      }
+      cur = ensurePrivateProfileForConsolidation(gid, uid, nowMs);
+    } else {
+      cur = selectProfileForConsolidation(gid, uid);
+    }
+    if (!cur) {
+      if (isPrivate) {
+        return allowBootstrapPrivate
+          ? { ok: false, reason: 'no_private_history', error: '该成员暂无私聊互动记录，无法整理私聊画像', tagsAdded: 0 }
+          : { ok: false, reason: 'profile_not_found', error: '该成员私聊画像档案已不存在，已取消写入', tagsAdded: 0 };
+      }
+      return { ok: false, tagsAdded: 0 };
+    }
+    const wantGen = String(expectedProfileGen || '').trim();
+    const curGen = String(cur.profile_gen || '').trim();
+    if (wantGen && curGen !== wantGen) {
+      return {
+        ok: false,
+        reason: 'profile_replaced',
+        error: '该成员画像档案在整理期间已被重建，已取消旧结果写入',
+        tagsAdded: 0,
+      };
+    }
+
     const ctxBundle = collectMemberContextBundle({
       groupId: gid,
       userId: uid,
@@ -1030,6 +1224,8 @@ export function createSleepConsolidationMethods({
       ...extractMemberFactsFromTexts(msgs, 4),
     ];
     let factsAdded = 0;
+    let llmFactsAdded = 0;
+    const addedFacts = [];
     let groundingDropped = 0;
     const groundingCorpus = ctxBundle.dialogueEvents.length ? ctxBundle.dialogueEvents : events;
     const seenFactContent = new Set();
@@ -1068,6 +1264,8 @@ export function createSleepConsolidationMethods({
       });
       if (added?.ok && added?.id && !added?.merged) {
         factsAdded += 1;
+        if (isLlmFact) llmFactsAdded += 1;
+        addedFacts.push({ id: added.id, content });
       }
     }
 
@@ -1166,43 +1364,77 @@ export function createSleepConsolidationMethods({
       }
     }
 
-    if (isPrivate) {
-      db.prepareCached(`
-        UPDATE member_profiles
-        SET tags_json = ?, aliases_json = ?, jokes_json = ?, dm_relation = ?, dm_relation_source = ?, dm_summary = ?, dm_summary_source = ?, updated_at = ?
-        WHERE group_id = ? AND user_id = ?
-      `).run(
-        JSON.stringify(mergedTags),
-        JSON.stringify(mergedAliases),
-        JSON.stringify(mergedJokes),
-        finalRelation,
-        nextRelationSource,
-        finalSummary,
-        nextSummarySource,
-        nowMs,
-        gid,
-        uid,
-      );
-    } else {
-      db.prepareCached(`
-        UPDATE member_profiles
-        SET tags_json = ?, aliases_json = ?, jokes_json = ?, relation = ?, relation_source = ?, summary = ?, summary_source = ?, updated_at = ?
-        WHERE group_id = ? AND user_id = ?
-      `).run(
-        JSON.stringify(mergedTags),
-        JSON.stringify(mergedAliases),
-        JSON.stringify(mergedJokes),
-        finalRelation,
-        nextRelationSource,
-        finalSummary,
-        nextSummarySource,
-        nowMs,
-        gid,
-        uid,
-      );
+    const llmHasAnyField = Boolean(
+      llmSummaryText
+      || llmRelationText
+      || llmTags.length > 0
+      || llmAliases.length > 0
+      || llmFactList.length > 0
+      || llmJokes.length > 0
+      || relationsAdded > 0,
+    );
+    const hasUsableLlmOutput = Boolean(
+      llmResult
+      && llmResult.skipped !== true
+      && llmHasAnyField
+      && (
+        Boolean(llmSummaryText)
+        || existingSummarySource === 'manual'
+        || (Boolean(llmRelationText) && relationUpdated)
+        || llmFactsAdded > 0
+        || (llmJokes.length > 0 && jokesAdded > 0)
+        || relationsAdded > 0
+      ),
+    );
+    const isLlmMode = hasUsableLlmOutput;
+    const nextConsolidatedAt = isLlmMode ? nowMs : (Number(cur.consolidated_at) || 0);
+    const updRes = isPrivate
+      ? db.prepareCached(`
+          UPDATE member_profiles
+          SET tags_json = ?, aliases_json = ?, jokes_json = ?, dm_relation = ?, dm_relation_source = ?, dm_summary = ?, dm_summary_source = ?, updated_at = ?, consolidated_at = ?
+          WHERE group_id = ? AND user_id = ? AND profile_gen = ?
+        `).run(
+          JSON.stringify(mergedTags),
+          JSON.stringify(mergedAliases),
+          JSON.stringify(mergedJokes),
+          finalRelation,
+          nextRelationSource,
+          finalSummary,
+          nextSummarySource,
+          nowMs,
+          nextConsolidatedAt,
+          gid,
+          uid,
+          curGen,
+        )
+      : db.prepareCached(`
+          UPDATE member_profiles
+          SET tags_json = ?, aliases_json = ?, jokes_json = ?, relation = ?, relation_source = ?, summary = ?, summary_source = ?, updated_at = ?, consolidated_at = ?
+          WHERE group_id = ? AND user_id = ? AND profile_gen = ?
+        `).run(
+          JSON.stringify(mergedTags),
+          JSON.stringify(mergedAliases),
+          JSON.stringify(mergedJokes),
+          finalRelation,
+          nextRelationSource,
+          finalSummary,
+          nextSummarySource,
+          nowMs,
+          nextConsolidatedAt,
+          gid,
+          uid,
+          curGen,
+        );
+    if (Number(updRes?.changes) === 0) {
+      return {
+        ok: false,
+        reason: 'profile_replaced',
+        error: '该成员画像档案已变更，已取消写入',
+        tagsAdded: 0,
+      };
     }
 
-    const mode = llmResult ? 'llm' : 'rule';
+    const mode = isLlmMode ? 'llm' : 'rule';
     writeAudit(
       'consolidate',
       'profile',
@@ -1214,11 +1446,14 @@ export function createSleepConsolidationMethods({
     return {
       ok: true,
       mode,
+      noEvents: events.length === 0 && ctxBundle.dialogueEvents.length === 0,
+      consolidatedAt: nextConsolidatedAt,
       tagsAdded,
       dirtyTagsRemoved,
       aliasesAdded,
       jokesAdded,
       factsAdded,
+      addedFacts,
       groundingDropped,
       relationsAdded,
       relationUpdated,
@@ -1241,6 +1476,9 @@ export function createSleepConsolidationMethods({
     llmConsolidate = null,
     forceOverwrite = false,
     recordDlqOnError = true,
+    allowBootstrapPrivate = false,
+    requireLlmEvents = false,
+    expectedProfileGen = '',
     offThreadSanitizeFn = null,
   } = {}) {
     if (isClosed()) return { ok: false, tagsAdded: 0 };
@@ -1249,56 +1487,89 @@ export function createSleepConsolidationMethods({
     const uid = rawUid.startsWith('name:') ? rawUid : (rawUid.replace(/\D/g, '') || rawUid);
     if (!gid || !uid) return { ok: false, tagsAdded: 0 };
 
+    const isPrivate = isPrivateProfileGroupId(gid);
+    const existingCur = selectProfileForConsolidation(gid, uid);
+    // 延迟建档：缺行私聊请求仅做只读预检，待模型完成后才在提交阶段落库，避免中途中断留空行或产生无效死信
+    const cur = existingCur || ((isPrivate && allowBootstrapPrivate) ? probePrivateBootstrapCandidate(gid, uid) : null);
+    if (!cur) {
+      if (isPrivate) {
+        return allowBootstrapPrivate
+          ? { ok: false, reason: 'no_private_history', error: '该成员暂无私聊互动记录，无法整理私聊画像', tagsAdded: 0 }
+          : { ok: false, reason: 'profile_not_found', error: '该成员私聊画像档案已不存在，已取消写入', tagsAdded: 0 };
+      }
+      return { ok: false, reason: 'profile_not_found', tagsAdded: 0 };
+    }
+    const isSyntheticBootstrap = Boolean(cur._syntheticBootstrap);
+    const callerExpectedGen = String(expectedProfileGen || '').trim();
+    if (!isSyntheticBootstrap && callerExpectedGen && String(cur.profile_gen || '').trim() !== callerExpectedGen) {
+      return {
+        ok: false,
+        reason: 'profile_replaced',
+        error: '该成员画像档案已重建，跳过旧任务',
+        tagsAdded: 0,
+      };
+    }
+    const commitProfileGen = isSyntheticBootstrap ? '' : String(cur.profile_gen || '').trim();
+    const startDeleteEpoch = isSyntheticBootstrap
+      ? (typeof pinProfileDeleteEpoch === 'function' ? (Number(pinProfileDeleteEpoch(gid, uid)) || 0) : (Number(getProfileDeleteEpoch(gid, uid)) || 0))
+      : 0;
+    try {
     let llmResult = null;
     let llmFallbackReason = '';
     let dlqId = 0;
+    let insufficientEvents = false;
     if (typeof llmConsolidate === 'function') {
-      const cur = db.prepareCached(`
-        SELECT nickname, relation, aliases_json, tags_json, summary, jokes_json, dm_relation, dm_summary, msg_count, interaction_count, affinity
-        FROM member_profiles WHERE group_id = ? AND user_id = ?
-      `).get(gid, uid);
-      if (cur) {
-        const ctxBundle = collectMemberContextBundle({
-          groupId: gid,
-          userId: uid,
-          nickname: cur.nickname || '',
-          ownLimit: 60,
-          contextLimit: 85,
-        });
-        if (ctxBundle.ownEvents.length >= 1 || ctxBundle.dialogueEvents.length >= 2) {
-          const scopeKey = formatProfileScope(gid, uid);
-          let fwDialogue = null;
-          if (typeof offThreadSanitizeFn === 'function') {
-            try {
-              const off = await offThreadSanitizeFn(ctxBundle.dialogueEvents);
-              if (Array.isArray(off?.events)) fwDialogue = { events: off.events };
-            } catch {}
-          }
-          if (!fwDialogue) fwDialogue = filterEventsWithAntiFeedbackFirewall(ctxBundle.dialogueEvents);
+      const ctxBundle = collectMemberContextBundle({
+        groupId: gid,
+        userId: uid,
+        nickname: cur.nickname || '',
+        ownLimit: 60,
+        contextLimit: 85,
+      });
+      const validOwnEvents = ctxBundle.ownEvents.filter((e) => String(e?.text || '').trim().length > 0);
+      if (validOwnEvents.length >= 1 || ctxBundle.dialogueEvents.length >= 2) {
+        const scopeKey = formatProfileScope(gid, uid);
+        let fwDialogue = null;
+        if (typeof offThreadSanitizeFn === 'function') {
           try {
-            const isPrivate = isPrivateProfileGroupId(gid);
+            const off = await offThreadSanitizeFn(ctxBundle.dialogueEvents);
+            if (Array.isArray(off?.events)) fwDialogue = { events: off.events };
+          } catch {}
+        }
+        if (!fwDialogue) fwDialogue = filterEventsWithAntiFeedbackFirewall(ctxBundle.dialogueEvents);
+        const validDialogueEvents = (Array.isArray(fwDialogue?.events) ? fwDialogue.events : [])
+          .filter((e) => String(e?.text || '').trim().length > 0);
+        if (validOwnEvents.length >= 1 || validDialogueEvents.length >= 2) {
+          try {
+            const compatScopes = expandQqCompatibleScopes(scopeKey);
+            const compatHolders = compatScopes.map(() => '?').join(', ');
+            const wcFlag = isWechatGroupId(gid) ? 1 : 0;
             const existingFacts = isPrivate
               ? db.prepareCached(`
                   SELECT category, fact_key AS factKey, content FROM memory_facts
-                  WHERE archived = 0 AND NOT (kind = 'habit' AND category = '候选习惯') AND (owner_uid = ? OR scope = ?) AND COALESCE(visibility, 'public') = 'dm'
+                  WHERE archived = 0 AND NOT (kind = 'habit' AND category = '候选习惯')
+                    AND (owner_uid = ? OR scope IN (${compatHolders}))
+                    AND COALESCE(visibility, 'public') = 'dm'
+                    AND ((? = 1 AND LOWER(scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(scope) NOT LIKE 'wechat:%'))
                   ORDER BY importance DESC, updated_at DESC LIMIT 20
-                `).all(uid, scopeKey)
+                `).all(uid, ...compatScopes, wcFlag, wcFlag)
               : db.prepareCached(`
                   SELECT category, fact_key AS factKey, content FROM memory_facts
-                  WHERE archived = 0 AND NOT (kind = 'habit' AND category = '候选习惯') AND owner_uid = ? AND scope IN (?, 'global')
+                  WHERE archived = 0 AND NOT (kind = 'habit' AND category = '候选习惯')
+                    AND owner_uid = ? AND scope IN (${compatHolders}, 'global')
                     AND COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%'
                   ORDER BY importance DESC, updated_at DESC LIMIT 20
-                `).all(uid, scopeKey);
-            llmResult = await llmConsolidate({
+                `).all(uid, ...compatScopes);
+            const rawLlm = await llmConsolidate({
               groupId: gid,
               userId: uid,
               nickname: sanitizeDisplayName(cur.nickname, 40) || uid,
-              messages: ctxBundle.ownEvents.map((e) => ({ text: e.text, ts: e.createdAt })),
-              dialogueEvents: fwDialogue.events,
+              messages: validOwnEvents.map((e) => ({ text: e.text, ts: e.createdAt })),
+              dialogueEvents: validDialogueEvents,
               peerDirectory: ctxBundle.peerDirectory,
               existingFacts,
               stats: {
-                msgCount: Math.max(Number(cur.msg_count) || 0, ctxBundle.ownEvents.length),
+                msgCount: Math.max(Number(cur.msg_count) || 0, validOwnEvents.length),
                 interactionCount: Number(cur.interaction_count) || 0,
                 affinity: Number(cur.affinity) || 0,
               },
@@ -1311,15 +1582,22 @@ export function createSleepConsolidationMethods({
                 jokes: safeParseJsonArray(cur.jokes_json, 12),
               },
             });
+            if (rawLlm && typeof rawLlm === 'object') {
+              if (rawLlm.skipped === true) {
+                insufficientEvents = true;
+              } else {
+                llmResult = rawLlm;
+              }
+            }
           } catch (err) {
             llmFallbackReason = String(err?.message ?? err).slice(0, 160);
-            if (recordDlqOnError) {
+            if (recordDlqOnError && !isSyntheticBootstrap) {
               const dlqRes = enqueueDlq({
                 taskType: 'member_consolidate_llm',
                 scope: scopeKey,
                 groupId: gid,
                 userId: uid,
-                payload: { groupId: gid, userId: uid },
+                payload: { groupId: gid, userId: uid, profileGen: commitProfileGen },
                 errorMessage: llmFallbackReason,
                 nowMs,
               });
@@ -1327,16 +1605,74 @@ export function createSleepConsolidationMethods({
             }
             log(`[memory-sqlite] 单人画像语义归纳降级为本地规则${dlqId ? ` (已入 DLQ #${dlqId})` : ''}: ${llmFallbackReason}`);
           }
+        } else {
+          insufficientEvents = true;
         }
+      } else {
+        insufficientEvents = true;
       }
     }
-    const res = consolidateMember({ groupId: gid, userId: uid, nowMs, llmResult, forceOverwrite });
+    if (requireLlmEvents && insufficientEvents) {
+      return {
+        ok: true,
+        mode: 'skipped',
+        noEvents: true,
+        insufficientEvents: true,
+        tagsAdded: 0,
+        factsAdded: 0,
+        addedFacts: [],
+      };
+    }
+    // 从缺行开始的私聊整理若模型调用异常，不强行落库半成品档案，也不解除好友隐藏
+    if (isSyntheticBootstrap && llmFallbackReason) {
+      return {
+        ok: false,
+        reason: 'llm_failed_no_bootstrap',
+        error: `AI 整理暂不可用，未新建私聊档案：${llmFallbackReason}`,
+        llmFallbackReason,
+        tagsAdded: 0,
+        factsAdded: 0,
+        addedFacts: [],
+      };
+    }
+    // 缺行整理期间若用户显式删除/隐藏了该好友，取消建档，避免撤销删除操作
+    if (isSyntheticBootstrap && (Number(getProfileDeleteEpoch(gid, uid)) || 0) !== startDeleteEpoch) {
+      return {
+        ok: false,
+        reason: 'profile_deleted',
+        error: '该成员私聊画像档案在整理期间已被删除，已取消建档',
+        tagsAdded: 0,
+        factsAdded: 0,
+        addedFacts: [],
+      };
+    }
+    // 已有行在提交阶段严禁再次补建且校验 profile_gen；缺行请求在提交前亦要求仍为缺行，防止并发新建被旧上下文覆盖
+    const res = consolidateMember({
+      groupId: gid,
+      userId: uid,
+      nowMs,
+      llmResult,
+      forceOverwrite,
+      allowBootstrapPrivate: isSyntheticBootstrap && allowBootstrapPrivate,
+      requireAbsentBeforeBootstrap: isSyntheticBootstrap,
+      expectedProfileGen: commitProfileGen,
+    });
+    if (insufficientEvents && res && typeof res === 'object') {
+      res.insufficientEvents = true;
+    }
     if (llmFallbackReason) {
       res.llmFallbackReason = llmFallbackReason;
       if (dlqId) res.dlqId = dlqId;
     }
-    try { rebuildWikiPages({ nowMs, maxPages: 16 }); } catch {}
+    if (res?.ok) {
+      try { rebuildWikiPages({ nowMs, maxPages: 16 }); } catch {}
+    }
     return res;
+    } finally {
+      if (isSyntheticBootstrap) {
+        try { unpinProfileDeleteEpoch(gid, uid); } catch {}
+      }
+    }
   }
 
   function flushBacklog({ nowMs = Date.now() } = {}) {
@@ -1369,6 +1705,7 @@ export function createSleepConsolidationMethods({
     getMemberAffinity,
     getMemberDetail,
     collectMemberContextBundle,
+    listStaleProfilesForConsolidation,
     consolidateMember,
     consolidateMemberAsync,
     flushBacklog,

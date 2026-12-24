@@ -37,6 +37,7 @@ export function createAffectionAndProfileMethods({
   getIdentityCluster,
   buildClusterWhereSql,
   syncUserAffectionRows,
+  markProfileDeleted = () => 0,
   writeAudit,
 }) {
   function upsertProfile({
@@ -104,14 +105,22 @@ export function createAffectionAndProfileMethods({
     };
 
     const cur = db.prepareCached(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(gid, uid);
+    const privGid = isWechatGroupId(gid) ? 'wechat:private' : 'private';
+    const privCur = gid !== privGid && (cleanDmNick !== null || cleanDmRel !== null || cleanDmSum !== null)
+      ? db.prepareCached(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(privGid, uid)
+      : null;
     if (!cur) {
       const initAff = affinity !== undefined ? roundAffectionScore(affinity) : 0;
       const initLock = affinityLocked ? 1 : 0;
       const initNote = affinityNote !== undefined ? String(affinityNote || '').trim().slice(0, 120) : '';
       const initSumSrc = resolveEditedSource(summary !== undefined, cleanSum, '', '', AUTO_RULE_SUM_RE);
       const initRelSrc = resolveEditedSource(cleanRel !== null, cleanRel || '', '', '');
-      const initDmSumSrc = resolveEditedSource(cleanDmSum !== null, cleanDmSum || '', '', '', AUTO_RULE_SUM_RE);
-      const initDmRelSrc = resolveEditedSource(cleanDmRel !== null, cleanDmRel || '', '', '');
+      const initDmSumSrc = cleanDmSum !== null
+        ? resolveEditedSource(true, cleanDmSum, privCur?.dm_summary || '', privCur?.dm_summary_source || '', AUTO_RULE_SUM_RE)
+        : '';
+      const initDmRelSrc = cleanDmRel !== null
+        ? resolveEditedSource(true, cleanDmRel, privCur?.dm_relation || '', privCur?.dm_relation_source || '')
+        : '';
       db.prepareCached(`
         INSERT INTO member_profiles(
           group_id, user_id, nickname, summary, summary_source, tags_json,
@@ -137,9 +146,13 @@ export function createAffectionAndProfileMethods({
       const nextRelSrc = resolveEditedSource(cleanRel !== null, nextRel, cur.relation, cur.relation_source);
       const nextDmNick = cleanDmNick !== null ? cleanDmNick : (cur.dm_nickname || '');
       const nextDmRel = cleanDmRel !== null ? cleanDmRel : (cur.dm_relation || '');
-      const nextDmRelSrc = resolveEditedSource(cleanDmRel !== null, nextDmRel, cur.dm_relation, cur.dm_relation_source);
+      const baseDmRel = (cleanDmRel !== null && privCur) ? privCur.dm_relation : cur.dm_relation;
+      const baseDmRelSrc = (cleanDmRel !== null && privCur) ? privCur.dm_relation_source : cur.dm_relation_source;
+      const nextDmRelSrc = resolveEditedSource(cleanDmRel !== null, nextDmRel, baseDmRel, baseDmRelSrc);
       const nextDmSum = cleanDmSum !== null ? cleanDmSum : (cur.dm_summary || '');
-      const nextDmSumSrc = resolveEditedSource(cleanDmSum !== null, nextDmSum, cur.dm_summary, cur.dm_summary_source, AUTO_RULE_SUM_RE);
+      const baseDmSum = (cleanDmSum !== null && privCur) ? privCur.dm_summary : cur.dm_summary;
+      const baseDmSumSrc = (cleanDmSum !== null && privCur) ? privCur.dm_summary_source : cur.dm_summary_source;
+      const nextDmSumSrc = resolveEditedSource(cleanDmSum !== null, nextDmSum, baseDmSum, baseDmSumSrc, AUTO_RULE_SUM_RE);
       const nextAff = affinity !== undefined ? roundAffectionScore(affinity) : roundAffectionScore(cur.affinity);
       const nextLock = affinityLocked !== undefined ? (affinityLocked ? 1 : 0) : Number(cur.affinity_locked || 0);
       const nextNote = affinityNote !== undefined ? String(affinityNote || '').trim().slice(0, 120) : (cur.affinity_note || '');
@@ -174,9 +187,7 @@ export function createAffectionAndProfileMethods({
       );
     }
     // 私聊专属字段（dm_*）同步维护到对应平台的 private 权威行（QQ -> private，微信 -> wechat:private），防止跨平台串线
-    const privGid = isWechatGroupId(gid) ? 'wechat:private' : 'private';
     if (gid !== privGid && (cleanDmNick !== null || cleanDmRel !== null || cleanDmSum !== null)) {
-      const privCur = db.prepareCached(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(privGid, uid);
       if (!privCur) {
         if (cleanDmNick || cleanDmRel || cleanDmSum) {
           const pDmRelSrc = resolveEditedSource(cleanDmRel !== null, cleanDmRel || '', '', '');
@@ -228,6 +239,7 @@ export function createAffectionAndProfileMethods({
     const digitUid = rawUid.replace(/\D/g, '');
     const uid = rawUid.startsWith('name:') ? rawUid : (digitUid || rawUid);
     if (!gid || !uid) return false;
+    markProfileDeleted(gid, uid);
     const res = db.prepareCached(`DELETE FROM member_profiles WHERE group_id = ? AND user_id = ?`).run(gid, uid);
     return Number(res.changes) > 0;
   }
@@ -282,16 +294,17 @@ export function createAffectionAndProfileMethods({
     return rows.map((r) => {
       const wcFlag = isWechatGroupId(r.group_id) ? 1 : 0;
       const dmScope = wcFlag ? `wechat:private:${r.user_id}` : `private:${r.user_id}`;
+      const dmScopeAlt = wcFlag ? dmScope : `qq:private:${r.user_id}`;
       const dmFactsRow = db.prepareCached(`
         SELECT COUNT(*) AS c FROM memory_facts
-        WHERE archived = 0 AND visibility = 'dm' AND (owner_uid = ? OR scope = ?)
+        WHERE archived = 0 AND visibility = 'dm' AND (owner_uid = ? OR scope = ? OR scope = ?)
           AND ((? = 1 AND LOWER(scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(scope) NOT LIKE 'wechat:%'))
-      `).get(r.user_id, dmScope, wcFlag, wcFlag);
+      `).get(r.user_id, dmScope, dmScopeAlt, wcFlag, wcFlag);
       const factCntRow = db.prepareCached(`
         SELECT COUNT(*) AS c FROM memory_facts
-        WHERE archived = 0 AND (owner_uid = ? OR scope = ?)
+        WHERE archived = 0 AND (owner_uid = ? OR scope = ? OR scope = ?)
           AND ((? = 1 AND LOWER(scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(scope) NOT LIKE 'wechat:%'))
-      `).get(r.user_id, dmScope, wcFlag, wcFlag);
+      `).get(r.user_id, dmScope, dmScopeAlt, wcFlag, wcFlag);
       return {
         groupId: r.group_id,
         userId: r.user_id,
@@ -336,6 +349,7 @@ export function createAffectionAndProfileMethods({
         })(),
         lastSeenAt: r.last_seen_at,
         updatedAt: r.updated_at,
+        consolidatedAt: Number(r.consolidated_at) || 0,
       };
     });
   }

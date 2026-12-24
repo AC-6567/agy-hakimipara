@@ -453,11 +453,14 @@ function mergeProfilesByUser(rows) {
       if (aHasSum !== bHasSum) return bHasSum - aHasSum;
       return (Number(b.msgCount) || 0) - (Number(a.msgCount) || 0);
     })[0];
-    const privItem = arr.find((x) => isPrivGid(x.groupId)) || null;
-    const hasPriv = Boolean(privItem);
+    const isWcRow = (x) => String(x?.groupId || '').toLowerCase().startsWith('wechat:');
+    const primaryIsWc = isWcRow(primary);
+    const samePlatformArr = arr.filter((x) => isWcRow(x) === primaryIsWc);
+    const privItem = samePlatformArr.find((x) => isPrivGid(x.groupId)) || null;
+    const hasPriv = arr.some((x) => isPrivGid(x.groupId));
     const groupRows = arr.filter((x) => x.groupId && !isPrivGid(x.groupId));
-    const hasDualPlatform = arr.some((x) => String(x.groupId || '').toLowerCase().startsWith('wechat:'))
-      && arr.some((x) => !String(x.groupId || '').toLowerCase().startsWith('wechat:'));
+    const hasDualPlatform = arr.some((x) => isWcRow(x))
+      && arr.some((x) => !isWcRow(x));
     const dualPrefix = hasDualPlatform ? 'QQ+微信互通 · ' : '';
     let scopeSummary = '';
     if (hasPriv && groupRows.length > 0) {
@@ -469,8 +472,8 @@ function mergeProfilesByUser(rows) {
     } else if (hasDualPlatform) {
       scopeSummary = 'QQ + 微信双端互通';
     }
-    const pickFirst = (fn) => {
-      for (const x of arr) {
+    const pickFirst = (fn, list = arr) => {
+      for (const x of list) {
         const v = fn(x);
         if (v) return v;
       }
@@ -488,9 +491,10 @@ function mergeProfilesByUser(rows) {
       aliases: Array.isArray(primary.aliases) ? [...primary.aliases] : [],
       jokes: Array.isArray(primary.jokes) ? [...primary.jokes] : [],
       archivedJokes: Array.isArray(primary.archivedJokes) ? [...primary.archivedJokes] : [],
-      dmNickname: cleanRealNick(privItem?.dmNickname) || pickFirst((x) => cleanRealNick(x.dmNickname)),
-      dmRelation: String(privItem?.dmRelation || '').trim() || pickFirst((x) => String(x.dmRelation || '').trim()),
-      dmSummary: String(privItem?.dmSummary || '').trim() || pickFirst((x) => String(x.dmSummary || '').trim()),
+      // 私聊字段与下方「整理私聊画像 / 添加私聊事实 / 保存」严格绑定到 primary 同平台，避免 QQ+微信合并卡渲染跨平台错位
+      dmNickname: cleanRealNick(privItem?.dmNickname) || pickFirst((x) => cleanRealNick(x.dmNickname), samePlatformArr),
+      dmRelation: String(privItem?.dmRelation || '').trim() || pickFirst((x) => String(x.dmRelation || '').trim(), samePlatformArr),
+      dmSummary: String(privItem?.dmSummary || '').trim() || pickFirst((x) => String(x.dmSummary || '').trim(), samePlatformArr),
       isFriend: arr.some((x) => x.isFriend),
       hasDm: arr.some((x) => x.hasDm),
       factCount: arr.reduce((mx, x) => Math.max(mx, Number(x.factCount) || 0), 0),
@@ -874,6 +878,8 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
   const uidDisplay = String(prof.userId || '').startsWith('name:') ? '仅昵称索引' : prof.userId;
   const scopeKey = memScopeKey(prof);
   const scopeLabel = memScopeLabel(prof);
+  const isPrivProf = prof.groupId === 'private' || prof.groupId === 'wechat:private';
+  const dmGroupId = String(prof.groupId || '').toLowerCase().startsWith('wechat:') ? 'wechat:private' : 'private';
   const titleName = memDisplayTitle(prof);
   const origNick = cleanDisplayName(prof.qqNickname) || cleanDisplayName(prof.nickname);
   const showOrigNick = Boolean(cleanDisplayName(prof.remark) && origNick && cleanDisplayName(prof.remark) !== origNick);
@@ -1023,8 +1029,9 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
       </div>
 
       <div class="mem-sub-section mem-dm-section">
-        <div class="mem-card-head">
+        <div class="mem-card-head" style="flex-wrap:wrap;gap:8px">
           <strong>🔒 私聊专属记忆 <span class="mem-sec-badge">仅私聊可见 · 绝不泄露至群聊</span></strong>
+          <button type="button" class="small primary" id="memConsolidateDmBtn" title="仅基于私聊聊天记录深度提炼私聊关系、专属摘要与私聊事实（按住 Shift 点击可强制重写手写私聊关系/摘要）">⚡ 整理私聊画像</button>
         </div>
         <div class="mem-field-grid">
           <div class="mem-field">
@@ -1151,7 +1158,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
         </div>
       </div>
       <div class="row" style="gap:6px">
-        <button type="button" class="small primary" id="memConsolidateBtn" title="结合本人发言与群友互动上下文深度提炼外号、画像、事实与关系网（按住 Shift 点击可强制重写手写关系/摘要）">⚡ 整理画像</button>
+        <button type="button" class="small primary" id="memConsolidateBtn" title="${isPrivProf ? '结合私聊对话上下文深度提炼私聊关系、专属摘要与私聊事实（按住 Shift 点击可强制重写手写关系/摘要）' : `结合当前群聊（${esc(scopeLabel)}）发言与互动上下文深度提炼外号、公开画像、事实与关系网（按住 Shift 点击可强制重写手写关系/摘要；私聊记忆请点下方「整理私聊画像」）`}">${isPrivProf ? '⚡ 整理私聊画像' : '⚡ 整理群聊画像'}</button>
         <button type="button" class="small danger" id="memDeleteProfileBtn">🗑 删除档案</button>
       </div>
     </div>
@@ -1194,17 +1201,16 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
     animateMemPane(pane, subOnly);
   }
 
-  const consBtn = document.getElementById('memConsolidateBtn');
-  consBtn?.addEventListener('click', async (ev) => {
-    if (consBtn.disabled) return;
-    const prevText = consBtn.textContent;
-    consBtn.disabled = true;
-    consBtn.textContent = 'AI 深度整理中…';
+  const runMemberConsolidate = async (btn, targetGroupId, scopeTitle, forceOverwrite) => {
+    if (!btn || btn.disabled) return;
+    const prevText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'AI 深度整理中…';
     try {
       const r = await api('/api/memory-v2/member-consolidate', 'POST', {
-        groupId: prof.groupId,
+        groupId: targetGroupId,
         userId: prof.userId,
-        forceOverwrite: Boolean(ev?.shiftKey),
+        forceOverwrite: Boolean(forceOverwrite),
       });
       if (r?.ok) {
         const parts = [];
@@ -1217,24 +1223,40 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
         if (r.jokesAdded) parts.push(`梗 +${r.jokesAdded}`);
         if (r.relationsAdded) parts.push(`关系网 +${r.relationsAdded}`);
         const modeLabel = r.mode === 'llm' ? 'AI 深度归纳' : '本地增强规则';
-        const detail = parts.length ? parts.join(' · ') : '画像已是最新';
+        const isDmTarget = targetGroupId === 'private' || targetGroupId === 'wechat:private';
+        const emptyHint = r.noEvents ? (isDmTarget ? '暂无私聊互动记录' : '暂无近期发言记录') : '画像已是最新';
+        const detail = parts.length ? parts.join(' · ') : emptyHint;
         const fallbackTip = r.llmFallbackReason ? `（AI 通道暂不可用，已回退规则：${r.llmFallbackReason.slice(0, 42)}）` : '';
-        showConsoleToast(`⚡ 画像整理完成（${modeLabel}）：${detail}${fallbackTip}`);
+        showConsoleToast(`⚡ ${scopeTitle}整理完成（${modeLabel}）：${detail}${fallbackTip}`);
         memUiState.memberDetail = null;
         await refreshSqliteMemoryOverview();
         if (typeof fetchSelectedMemberDetail === 'function') {
           await fetchSelectedMemberDetail(prof);
         }
       } else {
-        showConsoleToast('⚠️ 请先保存一次该成员档案后再执行整理');
+        showConsoleToast('⚠️ ' + (r?.error || '请先保存一次该成员档案后再执行整理'));
       }
     } finally {
-      if (consBtn.isConnected) {
-        consBtn.disabled = false;
-        consBtn.textContent = prevText;
+      if (btn.isConnected) {
+        btn.disabled = false;
+        btn.textContent = prevText;
       }
     }
-  });
+  };
+  const consBtn = document.getElementById('memConsolidateBtn');
+  consBtn?.addEventListener('click', (ev) => void runMemberConsolidate(
+    consBtn,
+    prof.groupId,
+    isPrivProf ? '私聊画像' : '群聊画像',
+    ev?.shiftKey,
+  ));
+  const consDmBtn = document.getElementById('memConsolidateDmBtn');
+  consDmBtn?.addEventListener('click', (ev) => void runMemberConsolidate(
+    consDmBtn,
+    dmGroupId,
+    '私聊画像',
+    ev?.shiftKey,
+  ));
 
   const delBtn = document.getElementById('memDeleteProfileBtn');
   delBtn?.addEventListener('click', async () => {
@@ -1659,7 +1681,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
       const content = inp?.value?.trim() || '';
       if (!content) return;
       const r = await api('/api/memory-v2/fact', 'POST', {
-        scope: `private:${prof.userId}`,
+        scope: `${dmGroupId}:${prof.userId}`,
         category: '隐私',
         ownerUid: prof.userId,
         visibility: 'dm',

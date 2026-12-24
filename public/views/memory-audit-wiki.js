@@ -881,7 +881,14 @@ document.getElementById('memV2FlushBtn')?.addEventListener('click', async () => 
   try {
     const r = await api('/api/memory-v2/flush', 'POST', {});
     if (r?.ok) {
-      showConsoleToast(`⚡ 消化积压完成：更新画像 ${r.sleep?.updatedProfiles || 0} 位，新发现冲突 ${r.newConflicts || 0} 条`);
+      const deepCnt = Number(r.deepConsolidated) || 0;
+      const pendingCnt = Number(r.deepPendingProfiles) || 0;
+      const deepNote = r.deepChecked === false
+        ? '（语义模型未就绪，本次仅执行基础规则整理）'
+        : (deepCnt > 0
+          ? `（AI 深度画像 ${deepCnt} 位${pendingCnt > 0 ? `，另有 ${pendingCnt} 位待继续消化` : ''}）`
+          : (pendingCnt > 0 ? `（本轮未新增 AI 深度画像，仍有 ${pendingCnt} 位待继续消化）` : ''));
+      showConsoleToast(`⚡ 消化积压完成：更新画像 ${r.sleep?.updatedProfiles || 0} 位${deepNote}，新发现冲突 ${r.newConflicts || 0} 条`);
       void refreshSqliteMemoryOverview();
     }
   } finally {
