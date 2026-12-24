@@ -292,9 +292,9 @@ test('Issue #239: 跨群互通成员微信非数字别名解析、identityLinks 
       maxChars: 640,
       linkedGroups: rules,
     });
-    assert.ok(block.includes('大学室友李明'), 'injected private remark fallback for non-numeric wx alias');
+    assert.ok(!block.includes('大学室友李明'), '群聊上下文必须代码层硬隔离私聊好友备注原文，严禁泄露');
+    assert.ok(block.includes('跨群同人'), '私聊备注被拦截后应降级为脱敏跨群同人身份标记');
     assert.ok(block.includes('跨端老王'), 'inherited global identityLinks label without duplicate memberAliases entry');
-    assert.ok(block.includes(PRIVATE_REMARK_PRIVACY_GUARDRAIL), 'appended 1-line remark privacy guardrail');
   } finally {
     mem.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

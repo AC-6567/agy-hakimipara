@@ -351,3 +351,79 @@ export function resolveScopedExtensionCommand(plainContent, extensionManager) {
     innerCommand: `${normalizedCmd}${restPart}`,
   };
 }
+
+/**
+ * 为仅通过 onMessage 处理纯文字触发的旧插件补齐：
+ * 1) 定向重名消歧：`/插件名 决斗 @某人` 或 `/<插件ID> 决斗 @某人` -> 仅调度该插件 onMessage("决斗 @某人")；
+ * 2) 统一 `/` 推荐别名：`/决斗 @某人` -> 若唯一匹配某插件在 menuCommands 声明的纯文字触发词则定向调度，若多个插件重名则返回消歧提示。
+ */
+export function resolveOnMessagePluginSlash(plainContent, extensionManager) {
+  const raw = String(plainContent || '').trim();
+  if (!raw.startsWith('/') || typeof extensionManager?.list !== 'function') return null;
+  const list = extensionManager.list().filter((item) => item && item.enabled && !item.loadFailed);
+  if (!list.length) return null;
+
+  const menuCatalog = typeof extensionManager.getMenuCatalog === 'function' ? extensionManager.getMenuCatalog() : [];
+  const menuById = new Map(menuCatalog.filter((e) => e && e.id).map((e) => [e.id, e]));
+
+  const getPlainMenuTriggers = (item) => {
+    const entry = menuById.get(item.id) || item;
+    const mcs = Array.isArray(entry?.menuCommands) ? entry.menuCommands : [];
+    const registeredSlash = new Set(Array.isArray(item.commands) ? item.commands : []);
+    const out = [];
+    for (const mc of mcs) {
+      const cmd = String(mc?.cmd || '').trim();
+      if (!cmd || cmd.startsWith('/') || registeredSlash.has(`/${cmd}`)) continue;
+      out.push(cmd);
+    }
+    return out;
+  };
+
+  // 1) 定向消歧：/插件名|插件ID <纯文字命令> [参数]
+  const scopedM = /^\/([^\s]+)\s+([^\s]+)([\s\S]*)$/.exec(raw);
+  if (scopedM) {
+    const targetToken = String(scopedM[1] || '').trim().toLowerCase();
+    const cmdPart = stripLeadingPrefix(scopedM[2]);
+    const restPart = String(scopedM[3] || '');
+    const hit = list.find((item) => {
+      const entry = menuById.get(item.id) || item;
+      const aliases = Array.isArray(entry?.menuAliases) ? entry.menuAliases : (Array.isArray(item.menuAliases) ? item.menuAliases : []);
+      return String(item.id || '').toLowerCase() === targetToken
+        || String(item.name || '').toLowerCase() === targetToken
+        || String(item.capsuleLabel || '').toLowerCase() === targetToken
+        || aliases.some((a) => String(a || '').toLowerCase() === targetToken);
+    });
+    if (hit && cmdPart) {
+      const triggers = getPlainMenuTriggers(hit);
+      const matchedTrig = triggers.find((t) => t.toLowerCase() === cmdPart.toLowerCase());
+      if (matchedTrig) {
+        return { mode: 'scoped', extensionId: hit.id, rewrittenText: `${matchedTrig}${restPart}` };
+      }
+    }
+  }
+
+  // 2) 统一 `/` 前缀：/<纯文字命令> [参数]
+  const headM = /^\/([^\s]+)([\s\S]*)$/.exec(raw);
+  if (!headM) return null;
+  const cmdBare = String(headM[1] || '').trim();
+  const rest = String(headM[2] || '');
+  if (!cmdBare) return null;
+
+  const matches = [];
+  for (const item of list) {
+    const triggers = getPlainMenuTriggers(item);
+    const matchedTrig = triggers.find((t) => t.toLowerCase() === cmdBare.toLowerCase());
+    if (matchedTrig) matches.push({ item, trigger: matchedTrig });
+  }
+  if (matches.length === 1) {
+    return { mode: 'unified', extensionId: matches[0].item.id, rewrittenText: `${matches[0].trigger}${rest}` };
+  }
+  if (matches.length > 1) {
+    const hints = matches.map((x) => `/${x.item.id} ${x.trigger}`).join('、');
+    return {
+      mode: 'ambiguous',
+      reply: `多个插件均支持「${cmdBare}」命令，请指定插件名消歧：${hints}`,
+    };
+  }
+  return null;
+}

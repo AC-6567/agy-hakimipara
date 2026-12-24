@@ -22,6 +22,7 @@ on:
 permissions:
   contents: write
   pull-requests: read
+  checks: read
 
 concurrency:
   group: auto-github-release-${{ github.event_name == 'push' && github.ref_name || inputs.tag || github.event_name }}
@@ -162,6 +163,59 @@ jobs:
           setOutput('is_prerelease', targetIsPre ? 'true' : 'false');
           setOutput('should_generate', 'true');
           setOutput('should_publish', (!releaseExists && !dryRun) ? 'true' : 'false');
+          EOF
+
+      - name: Verify CI passed for target tag commit
+        if: steps.resolve.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ steps.resolve.outputs.target_tag }}
+          TARGET_SHA: ${{ steps.resolve.outputs.target_sha }}
+        run: |
+          node --input-type=module <<'EOF'
+          import { execFileSync } from 'node:child_process';
+
+          const repo = process.env.GITHUB_REPOSITORY || '';
+          const sha = String(process.env.TARGET_SHA || '').trim();
+          const tag = String(process.env.TARGET_TAG || '').trim();
+          const requiredChecks = [
+            'test-and-audit (ubuntu-latest)',
+            'test-and-audit (windows-latest)',
+          ];
+          const maxWaitMs = 6 * 60 * 1000;
+          const pollMs = 15 * 1000;
+          const startedAt = Date.now();
+
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          while (true) {
+            const raw = execFileSync(
+              'gh',
+              ['api', `repos/${repo}/commits/${sha}/check-runs?per_page=100`],
+              { encoding: 'utf8' },
+            );
+            const runs = Array.isArray(JSON.parse(raw)?.check_runs) ? JSON.parse(raw).check_runs : [];
+            const summary = requiredChecks.map((name) => {
+              const matched = runs.filter((r) => r?.name === name);
+              const latest = matched.sort((a, b) => String(b.started_at || '').localeCompare(String(a.started_at || '')))[0] || null;
+              return { name, status: latest?.status || 'missing', conclusion: latest?.conclusion || '' };
+            });
+
+            const failed = summary.filter((s) => s.status === 'completed' && s.conclusion !== 'success');
+            if (failed.length > 0) {
+              console.error(`发布门禁拦截：${tag} (${sha.slice(0, 7)}) 存在未通过的 CI 检查：`, JSON.stringify(failed));
+              process.exit(1);
+            }
+            if (summary.every((s) => s.status === 'completed' && s.conclusion === 'success')) {
+              console.log(`✅ CI 门禁通过：${tag} (${sha.slice(0, 7)}) 双平台 test-and-audit 均已 success。`);
+              break;
+            }
+            if (Date.now() - startedAt >= maxWaitMs) {
+              console.error(`发布门禁超时：等待 ${tag} (${sha.slice(0, 7)}) CI 通过超时，当前状态：`, JSON.stringify(summary));
+              process.exit(1);
+            }
+            console.log(`等待 ${tag} (${sha.slice(0, 7)}) CI 完成中...`, JSON.stringify(summary));
+            await sleep(pollMs);
+          }
           EOF
 
       - name: Generate release notes

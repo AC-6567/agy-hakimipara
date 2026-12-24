@@ -1,11 +1,20 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import {
   buildGlobalCommandCatalog,
   handleGlobalHelpCommand,
+  resolveOnMessagePluginSlash,
   resolveScopedExtensionCommand,
   rewriteUnifiedSlashForBuiltin,
 } from '../src/command-hub.js';
+import {
+  authorizeGeneratedImageTask,
+  clearGeneratedImageTasksForTest,
+  verifyGeneratedImageResend,
+} from '../src/generated-preview.js';
 import { handleTrpgCommand } from '../src/trpg-dice.js';
 import { createIncomingCommandAndChatHandler } from '../src/bridge/incoming-command-and-chat-handler.js';
 
@@ -219,4 +228,67 @@ test('Issue #255: 真实入站链路 0-Token 拦截 /help 且不唤醒模型，�
   assert.equal(sent[1], 'pong from demo-ext: /ping hi');
   assert.equal(testedCalls.length, 1);
   assert.match(sent[2], /跑团骰娘指令速查/);
+});
+
+test('Issue #255 补齐: 仅通过 onMessage 处理的旧插件支持统一 / 别名转发与重名消歧', () => {
+  const singleMgr = makeFakeExtensionManager([
+    {
+      id: 'group-duel',
+      name: '恶魔轮盘',
+      menuAliases: ['轮盘'],
+      menuCommands: [{ cmd: '决斗', desc: '发起决斗', scope: 'group' }],
+      commands: [],
+    },
+  ]);
+  const u1 = resolveOnMessagePluginSlash('/决斗 @小明 10', singleMgr);
+  assert.deepEqual(u1, { mode: 'unified', extensionId: 'group-duel', rewrittenText: '决斗 @小明 10' });
+
+  const conflictMgr = makeFakeExtensionManager([
+    { id: 'group-duel', name: '恶魔轮盘', menuCommands: [{ cmd: '决斗', scope: 'group' }], commands: [] },
+    { id: 'duel-v2', name: '西部决斗', menuCommands: [{ cmd: '决斗', scope: 'group' }], commands: [] },
+  ]);
+  const amb = resolveOnMessagePluginSlash('/决斗 @小明', conflictMgr);
+  assert.equal(amb?.mode, 'ambiguous');
+  assert.match(amb.reply, /\/group-duel 决斗/);
+  assert.match(amb.reply, /\/duel-v2 决斗/);
+
+  const scoped = resolveOnMessagePluginSlash('/duel-v2 决斗 @小明', conflictMgr);
+  assert.deepEqual(scoped, { mode: 'scoped', extensionId: 'duel-v2', rewrittenText: '决斗 @小明' });
+});
+
+test('Issue #165 补齐: 群聊并发多用户未绑定成图禁止按 mtime 推测归属', () => {
+  clearGeneratedImageTasksForTest();
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-165-conc-'));
+  const convDir = path.join(tmpRoot, 'conv_conc');
+  fs.mkdirSync(convDir, { recursive: true });
+  const imgFile = path.join(convDir, 'unbound.png');
+  fs.writeFileSync(imgFile, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  const now = Date.now();
+  try {
+    authorizeGeneratedImageTask({ key: 'qq:group:888', requesterUserId: '101', conversationId: 'conv_conc', now: now - 5000 });
+    authorizeGeneratedImageTask({ key: 'qq:group:888', requesterUserId: '202', conversationId: 'conv_conc', now: now - 1000 });
+
+    const resA = verifyGeneratedImageResend({
+      file: imgFile,
+      key: 'qq:group:888',
+      requesterUserIds: ['202'],
+      brainRoots: [tmpRoot],
+      conversationId: 'conv_conc',
+      now,
+    });
+    assert.equal(resA.allowed, false, '存在多位群成员并发活跃任务时，未绑定图片禁止按 mtime 推测归属');
+    assert.equal(resA.code, 'resend_unbound_artifact');
+    assert.match(resA.error, /并发/);
+  } finally {
+    clearGeneratedImageTasksForTest();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Issue #256 补齐: release.yml 包含 checks:read 权限与目标 tag CI 全绿发布门禁', () => {
+  const wf = fs.readFileSync(path.join(process.cwd(), '.github/workflows/release.yml'), 'utf8');
+  assert.match(wf, /checks:\s*read/);
+  assert.match(wf, /Verify CI passed for target tag commit/);
+  assert.match(wf, /test-and-audit \(ubuntu-latest\)/);
+  assert.match(wf, /test-and-audit \(windows-latest\)/);
 });

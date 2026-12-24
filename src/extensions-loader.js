@@ -1115,13 +1115,14 @@ export function createExtensionManager({
     );
   }
 
-  function runHook(hookName, ctx = {}, { tickAllowlist = [], heartSnapshot = null, heartOnly = false, replySource, admitEpoch } = {}) {
+  function runHook(hookName, ctx = {}, { tickAllowlist = [], onlyPluginIds = null, heartSnapshot = null, heartOnly = false, replySource, admitEpoch } = {}) {
     // Never allow broadcast, including when called manually without a ticket.
     if (hookName === 'onReplyDelivered') return Promise.resolve({});
     if (hookName === 'onMessage') subscriptions.incoming(ctx, replySource, { admitEpoch });
     const offer = hookName === 'onBeforeWake' ? subscriptions.wake(ctx, replySource) : null;
-    const selected = hookName === 'onTick' ? new Set(tickAllowlist) :
-      hookName === 'onBeforeWake' && heartOnly ? new Set(['hakimi-heart']) : null;
+    const selected = Array.isArray(onlyPluginIds) && onlyPluginIds.length > 0
+      ? new Set(onlyPluginIds)
+      : (hookName === 'onTick' ? new Set(tickAllowlist) : (hookName === 'onBeforeWake' && heartOnly ? new Set(['hakimi-heart']) : null));
     const dispatch = async () => {
       await servingBarrier;
       if (hookName === 'onMessage') enqueueObservations(ctx);

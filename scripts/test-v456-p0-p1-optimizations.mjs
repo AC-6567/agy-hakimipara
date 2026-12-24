@@ -572,7 +572,7 @@ test('Issues #165, #205 & #206: 同群多用户生图产物独立绑定 + 扩展
       taskId: taskB.taskId,
     });
 
-    // 共享 brain/<conversationId> 目录下未走 recordGenerated 的原生落盘产物同样按最近前置任务归属隔离
+    // 共享 brain/<conversationId> 目录下未走 recordGenerated 的原生落盘产物：并发多用户时严禁按 mtime 推测归属
     const brainFileB = path.join(sharedConvDir, 'native_b.png');
     fs.writeFileSync(brainFileB, pngTiny);
     const bTime = (nowBase + 3000) / 1000;
@@ -582,8 +582,11 @@ test('Issues #165, #205 & #206: 同群多用户生图产物独立绑定 + 扩展
     assert.equal(verifyGeneratedImageResend({ file: fileB, key: 'group:90001', requesterUserIds: ['22222'], now: nowBase + 4000 }).allowed, true);
     assert.equal(verifyGeneratedImageResend({ file: fileB, key: 'group:90001', requesterUserIds: ['11111'], now: nowBase + 4000 }).allowed, false, '用户 A 不得补发用户 B 的成图');
     assert.equal(verifyGeneratedImageResend({ file: fileA, key: 'group:90001', requesterUserIds: ['22222'], now: nowBase + 4000 }).allowed, false, '用户 B 不得补发用户 A 的成图');
-    assert.equal(verifyGeneratedImageResend({ file: brainFileB, key: 'group:90001', requesterUserIds: ['11111'], brainRoots: [brainRoot], conversationId: 'conv_shared_group', now: nowBase + 4000 }).allowed, false, '共享 brain 目录下较新的用户 B 产物不得被用户 A 冒领');
-    assert.equal(verifyGeneratedImageResend({ file: brainFileB, key: 'group:90001', requesterUserIds: ['22222'], brainRoots: [brainRoot], conversationId: 'conv_shared_group', now: nowBase + 4000 }).allowed, true, '用户 B 本人可正常补发共享 brain 目录产物');
+    assert.equal(verifyGeneratedImageResend({ file: brainFileB, key: 'group:90001', requesterUserIds: ['11111'], brainRoots: [brainRoot], conversationId: 'conv_shared_group', now: nowBase + 4000 }).allowed, false, '共享 brain 目录下未绑定产物不得被用户 A 按时间冒领');
+    assert.equal(verifyGeneratedImageResend({ file: brainFileB, key: 'group:90001', requesterUserIds: ['22222'], brainRoots: [brainRoot], conversationId: 'conv_shared_group', now: nowBase + 4000 }).allowed, false, '同群多用户并发时未绑定产物亦禁止按 mtime 推测归属给用户 B');
+    recordGenerated(tmpImgRoot, 'qq:group:90001', `Saved to ${brainFileB}`, nowBase + 3500, { requesterUserIds: ['22222'], taskId: taskB.taskId });
+    assert.equal(verifyGeneratedImageResend({ file: brainFileB, key: 'group:90001', requesterUserIds: ['22222'], brainRoots: [brainRoot], conversationId: 'conv_shared_group', now: nowBase + 4000 }).allowed, true, '显式绑定至任务 B 后用户 B 可正常补发');
+    assert.equal(verifyGeneratedImageResend({ file: brainFileB, key: 'group:90001', requesterUserIds: ['11111'], brainRoots: [brainRoot], conversationId: 'conv_shared_group', now: nowBase + 4000 }).allowed, false, '显式绑定至任务 B 后用户 A 仍被拦截');
     assert.equal(verifyGeneratedImageResend({ file: fileB, key: 'group:90001', requesterUserIds: ['99999'], isOwner: true, now: nowBase + 4000 }).allowed, true, '管理员可跨任务补发');
   } finally {
     clearGeneratedImageTasksForTest();

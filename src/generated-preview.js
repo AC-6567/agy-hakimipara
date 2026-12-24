@@ -221,12 +221,18 @@ export function recordGenerated(root, key, output, now = Date.now(), meta = {}) 
   const { metaTaskId, reqIds, strictBinding } = extractTaskMeta(meta, now);
   const activeList = (authorizedTasks.get(normKey) || [])
     .filter((t) => now <= t.expiresAt && now + 1000 >= t.authorizedAt);
+  const distinctActiveRequesters = new Set();
+  for (const t of activeList) {
+    if (t.requesterSet.size === 0) distinctActiveRequesters.add('*');
+    else for (const uid of t.requesterSet) distinctActiveRequesters.add(uid);
+  }
+  const hasConcurrentMultiUser = distinctActiveRequesters.size > 1;
   let targetTask = null;
   if (metaTaskId) {
     targetTask = activeList.find((t) => t.id === metaTaskId) || null;
   } else if (reqIds.length > 0) {
     targetTask = activeList.findLast((t) => reqIds.some((uid) => t.requesterSet.has(uid)))
-      || activeList.findLast((t) => t.requesterSet.size === 0)
+      || (!hasConcurrentMultiUser ? activeList.findLast((t) => t.requesterSet.size === 0) : null)
       || null;
   } else if (!strictBinding && activeList.length > 0) {
     targetTask = activeList[activeList.length - 1];
@@ -248,7 +254,7 @@ export function recordGenerated(root, key, output, now = Date.now(), meta = {}) 
         size: stat.size,
         taskId: effectiveTaskId,
         requesterSet: effectiveReqIds.length ? new Set(effectiveReqIds) : null,
-        strictUnbound: Boolean(strictBinding && !effectiveTaskId && effectiveReqIds.length === 0),
+        strictUnbound: Boolean((strictBinding || hasConcurrentMultiUser) && !effectiveTaskId && effectiveReqIds.length === 0),
       });
       if (receipts.size > 128) receipts.delete(receipts.keys().next().value);
       if (targetTask) {
@@ -396,6 +402,18 @@ export function verifyGeneratedImageResend({
       return stat.mtimeMs >= t.authorizedAt - 2000 && stat.mtimeMs <= t.expiresAt;
     });
     if (mtimeCandidates.length > 0) {
+      // 并发安全隔离（#165）：群聊中存在多个不同请求者的活跃任务时，禁止对未绑定产物按 mtime 猜测归属
+      const candidateOwnerSigs = new Set(
+        mtimeCandidates.map((t) => (t.requesterSet.size > 0 ? [...t.requesterSet].sort().join(',') : '*')),
+      );
+      if (isGroup && !isOwner && candidateOwnerSigs.size > 1) {
+        return {
+          allowed: false,
+          status: 403,
+          code: 'resend_unbound_artifact',
+          error: '补发成图拦截：同群存在多位成员并发生成的未绑定图片，无法安全确认归属，禁止按时间推测补发。',
+        };
+      }
       const preceding = mtimeCandidates.filter((t) => t.authorizedAt <= stat.mtimeMs + 500);
       const pool = preceding.length > 0 ? preceding : mtimeCandidates;
       const closestTask = pool.reduce((best, cur) => (cur.authorizedAt >= best.authorizedAt ? cur : best), pool[0]);

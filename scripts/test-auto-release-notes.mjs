@@ -347,7 +347,7 @@ test('release.yml and workflows/release.yml are valid YAML with minimal permissi
 
   const wfRaw = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'release.yml'), 'utf8');
   const wf = yaml.load(wfRaw);
-  assert.deepEqual(wf.permissions, { contents: 'write', 'pull-requests': 'read' });
+  assert.deepEqual(wf.permissions, { contents: 'write', 'pull-requests': 'read', checks: 'read' });
   assert.deepEqual(wf.on.push.tags, ['v*']);
   assert.ok(Array.isArray(wf.on.schedule));
   assert.ok(wf.on.workflow_dispatch);

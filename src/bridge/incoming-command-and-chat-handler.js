@@ -10,6 +10,7 @@ import { isPrivateSessionKey } from '../platform-key.js';
 import { handleTrpgCommand } from '../trpg-dice.js';
 import {
   handleGlobalHelpCommand,
+  resolveOnMessagePluginSlash,
   resolveScopedExtensionCommand,
   rewriteUnifiedSlashForBuiltin,
 } from '../command-hub.js';
@@ -1349,6 +1350,28 @@ export function createIncomingCommandAndChatHandler({
           const cmdSummary = formatExtActivity(cmdRes.historySummary || cmdRes.reply, 60);
           appendActivity?.(`${key} [ext:${cmdRes.extensionId || 'cmd'}] ${extSenderLabel}：${formatExtActivity(plainContent, 60)}${cmdSummary ? ` -> ${cmdSummary}` : ''}`);
           return;
+        }
+        const onMsgSlash = resolveOnMessagePluginSlash(plainContent, extensionManager);
+        if (onMsgSlash?.mode === 'ambiguous') {
+          await sendToQQ(key, onMsgSlash.reply);
+          return;
+        }
+        if (onMsgSlash?.extensionId && onMsgSlash.rewrittenText) {
+          const targetedCtx = { ...extCtx, text: onMsgSlash.rewrittenText, rawText: onMsgSlash.rewrittenText };
+          const targetedHook = await extensionManager.runHook('onMessage', targetedCtx, {
+            onlyPluginIds: [onMsgSlash.extensionId],
+            replySource: ticket.replySource,
+            admitEpoch: ticket.admitEpoch,
+          });
+          if (Array.isArray(targetedHook?.replies)) {
+            for (const r of targetedHook.replies) {
+              if (r?.reply) await sendToQQ(key, r.reply);
+            }
+          }
+          if (targetedHook?.blocked || targetedHook?.block || (Array.isArray(targetedHook?.replies) && targetedHook.replies.some((r) => r?.reply))) {
+            appendActivity?.(`${key} [ext:${onMsgSlash.extensionId}] 统一斜杠转 onMessage：${formatExtActivity(plainContent, 60)}`);
+            return;
+          }
         }
       }
       const msgHook = await extensionManager.runHook('onMessage', extCtx, { replySource: ticket.replySource, admitEpoch: ticket.admitEpoch });

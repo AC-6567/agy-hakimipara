@@ -387,14 +387,27 @@ export function appendLinkedGroupInjections({
         lookupGroupCard,
       }) : null;
       const baseOwnerNick = pOwner ? resolveFactOwnerLabel(pOwner, pf.scope || peerScope) : '';
+      // #239 硬隐私隔离：私聊好友备注原文绝不进入群聊模型上下文，仅允许公开群名片/手动群内别名或脱敏标记
+      const isTargetGroup = /(?:^|:)group:/i.test(String(sc || ''));
+      let safeAliasNote = '';
+      if (aliasHit?.note) {
+        if (aliasHit.fromPrivateRemark && isTargetGroup) {
+          const publicCard = typeof lookupGroupCard === 'function'
+            ? String(lookupGroupCard(pOwner, aliasHit, rule) || '').trim().slice(0, 40)
+            : '';
+          safeAliasNote = publicCard || '跨群同人';
+        } else {
+          safeAliasNote = aliasHit.note;
+          if (aliasHit.fromPrivateRemark) usedPrivateRemark = true;
+        }
+      }
       const ownerTag = pOwner
-        ? (aliasHit?.note ? `[${baseOwnerNick}（${aliasHit.note}）] ` : `[${baseOwnerNick}] `)
+        ? (safeAliasNote ? `[${baseOwnerNick}（${safeAliasNote}）] ` : `[${baseOwnerNick}] `)
         : '';
       const renderedPeer = formatFactByClarity(pf, nowMs, { dmTag: peerPrefix, ownerTag });
       if (!renderedPeer) continue;
       if (peerUsed + renderedPeer.length > peerBudget) break;
       lines.push(renderedPeer);
-      if (aliasHit?.fromPrivateRemark && aliasHit?.note) usedPrivateRemark = true;
       renderedFacts.push({ line: renderedPeer, id: pf.id, updated_at: pf.updated_at, quoted: !!pf.quote, peerScope });
       if (cooldownMs > 0) {
         rememberPeerCooldown(peerInjectionCooldown, peerCoolKey, nowMs);
