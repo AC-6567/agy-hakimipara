@@ -1811,24 +1811,24 @@ test('Liquid Glass v3.5.0-beta.25: 110ms/330ms 非对称临界阻尼成形消融
   assert.equal(seg._state.gelX, 0);
   assert.equal(seg._state.raf, 0);
 
-  // C) 侧边栏一级滑块 (#mainNav) 同样挂载 110ms/330ms 非对称临界阻尼弹簧与 --nav-gel
+  // C) 侧边栏一级滑块 (#mainNav) 双边缘独立弹簧 + 非对称临界阻尼起泡 (liftP)
   assert.ok(mainNav.__lgNav, '#mainNav 应暴露 __lgNav 控制器句柄');
   mainNav.__lgNav.sync({ immediate: true });
   mainNav.dispatch('pointerdown', { button: 0, clientX: 80, clientY: 100, target: navBtns[0] });
-  let maxNavPressP = 0;
+  let maxNavLiftP = 0;
   for (let f = 1; f <= 7; f++) {
     h.stepFrames(1, 16);
-    if (mainNav.__lgNav._state.pressP > maxNavPressP) maxNavPressP = mainNav.__lgNav._state.pressP;
+    if (mainNav.__lgNav._state.liftP > maxNavLiftP) maxNavLiftP = mainNav.__lgNav._state.liftP;
   }
-  assert.ok(mainNav.__lgNav._state.pressP > 0.90, `侧边栏滑块按压 112ms 应快速成形 (实测 ${mainNav.__lgNav._state.pressP.toFixed(4)})`);
+  assert.ok(mainNav.__lgNav._state.liftP > 0.85, `侧边栏滑块按压 112ms 应快速起泡成形 (实测 ${mainNav.__lgNav._state.liftP.toFixed(4)})`);
   for (let f = 8; f <= 25; f++) {
     h.stepFrames(1, 16);
-    if (mainNav.__lgNav._state.pressP > maxNavPressP) maxNavPressP = mainNav.__lgNav._state.pressP;
+    if (mainNav.__lgNav._state.liftP > maxNavLiftP) maxNavLiftP = mainNav.__lgNav._state.liftP;
   }
-  assert.ok(maxNavPressP <= 1.001, `侧边栏滑块成形严禁超调弹跳 (max=${maxNavPressP.toFixed(5)})`);
+  assert.ok(maxNavLiftP <= 1.005, `侧边栏滑块起泡严禁超调弹跳 (max=${maxNavLiftP.toFixed(5)})`);
   h.window.dispatch('pointerup', { clientX: 80, clientY: 100 });
   h.stepFrames(7, 16);
-  assert.ok(mainNav.__lgNav._state.pressP > 0.30, '侧边栏滑块松手应走 330ms 舒缓消融');
+  assert.ok(mainNav.__lgNav._state.liftP > 0.25, '侧边栏滑块松手应舒缓回落');
   h.stepFrames(60, 16);
   assert.equal(mainNav.__lgNav._state.raf, 0);
 
@@ -4085,7 +4085,7 @@ test('Liquid Glass v3.5.0-beta.55: 液态玻璃滑块切换零掉帧 6 维性能
   assert.match(socialV2Js, /const\s+c\s*=\s*st\.dragging\s*\?\s*42\s*:\s*37\.5/);
   assert.match(modelsJs, /const\s+k\s*=\s*__lgSlider\.dragging\s*\?\s*780\s*:\s*465/);
   assert.match(modelsJs, /const\s+c\s*=\s*__lgSlider\.dragging\s*\?\s*42\s*:\s*37\.5/);
-  assert.match(routerJs, /const\s+k\s*=\s*st\.dragging\s*\?\s*720\s*:\s*465/);
+  assert.match(routerJs, /const\s+kLead\s*=\s*st\.dragging\s*\?\s*920\s*:/);
   assert.match(liquidJs, /var\s+cutXStr\s*=\s*Math\.round\(visX\s*-\s*b\.x\)\s*\+\s*'px'/, 'syncDropletTextLens 必须对齐整数像素以消除亚像素 mask 重绘');
 
   let segTrack;

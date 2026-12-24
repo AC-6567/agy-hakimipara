@@ -1656,16 +1656,17 @@ window.setConsolePage = setConsolePage;
   nav.classList?.add('has-lg-nav-thumb');
 
   const st = {
-    x: 0, y: 0, w: 0, h: 0,
-    tx: 0, ty: 0, tw: 0, th: 0,
-    vx: 0, vy: 0, vw: 0, vh: 0,
-    pressP: 0, vPress: 0,
-    gelY: 0, vGelY: 0,
+    x: 0, y: 0, y2: 0, w: 0, h: 0,
+    tx: 0, ty: 0, ty2: 0, tw: 0, th: 0,
+    vx: 0, vy: 0, vy2: 0, vw: 0,
+    liftP: 0, vLift: 0,
     ready: false,
     raf: 0,
     lastTs: 0,
     pressing: false,
     dragging: false,
+    fromDrag: false,
+    travelDir: 1,
   };
 
   function getActiveBtn() {
@@ -1678,6 +1679,7 @@ window.setConsolePage = setConsolePage;
     );
   }
 
+  let cachedNavBtns = null;
   let lastNavW = -1;
   let lastNavH = -1;
   let lastNavLive = false;
@@ -1688,24 +1690,64 @@ window.setConsolePage = setConsolePage;
     lastNavVars[prop] = val;
     thumb.style.setProperty?.(prop, val);
   };
-  const qNavPress = (v) => (v <= 0.004 ? '0' : (v >= 0.985 ? '1' : (Math.round(v * 40) / 40).toFixed(3)));
-  const qNavGel = (v) => (v <= 0.003 ? '0' : (Math.round(v * 60) / 60).toFixed(3));
-  const qNavFlight = (v) => (v <= 0.01 ? '0' : (Math.round(v * 32) / 32).toFixed(3));
+  const qNavVal = (v, steps = 40) => (v <= 0.004 ? '0' : (v >= 0.992 ? '1' : (Math.round(v * steps) / steps).toFixed(3)));
+
+  function refreshCachedNavBtns() {
+    cachedNavBtns = Array.from(nav.querySelectorAll?.('.nav-item') || [])
+      .filter((b) => b && !b.hidden && b.style?.display !== 'none' && Number(b.offsetHeight) > 0)
+      .map((el) => {
+        const p = getNavOffset(el);
+        return { el, top: p.y, bottom: p.y + el.offsetHeight, h: el.offsetHeight };
+      });
+  }
+
+  function clearNavOverlapVars() {
+    nav.querySelectorAll?.('.nav-item').forEach((el) => {
+      if (el.style?.getPropertyValue?.('--lg-nav-cov')) el.style.removeProperty('--lg-nav-cov');
+    });
+  }
+
+  function syncNavOverlapVars(curTop, curBottom) {
+    if (!cachedNavBtns || !cachedNavBtns.length) refreshCachedNavBtns();
+    for (const item of (cachedNavBtns || [])) {
+      const ov = Math.max(0, Math.min(curBottom, item.bottom) - Math.max(curTop, item.top));
+      const ratio = item.h > 0 ? Math.min(1, ov / item.h) : 0;
+      const q = ratio <= 0.02 ? '0' : (ratio >= 0.98 ? '1' : (Math.round(ratio * 20) / 20).toFixed(2));
+      if (item.el._lgLastCov !== q) {
+        item.el._lgLastCov = q;
+        item.el.style.setProperty('--lg-nav-cov', q);
+      }
+    }
+  }
 
   function renderThumb() {
-    const speed = Math.hypot(st.vx, st.vy);
-    const dist = Math.hypot(st.tx - st.x, st.ty - st.y);
-    const glideP = Math.min(1, dist / 26);
-    const gelClamped = Math.max(0, Math.min(0.11, st.gelY));
-    const flight = Math.max(st.pressing || st.dragging ? 1 : 0, Math.min(1, Math.max(speed / 420, glideP, gelClamped * 9)));
-    const pClamped = Math.max(0, Math.min(1.02, st.pressP));
-    const stretchY = (1 + 0.085 * pClamped) * (1 + gelClamped);
-    const stretchX = (1 + 0.028 * pClamped) / Math.sqrt(1 + gelClamped);
-    const isLive = Boolean(st.pressing || st.dragging || pClamped > 0.06 || flight > 0.05 || gelClamped > 0.008);
-    // 仅在按住侧栏胶囊慢速拖拽放大镜时启用三通道 SVG 位移透镜与逐项 mask-image 镂空；普通点击切页快速飞行走纯 GPU 变换，0 滤镜重算
+    const baseH = Math.max(24, st.th || st.h || 36);
+    const rawTop = Math.min(st.y, st.y2 - baseH * 0.85);
+    const rawBottom = Math.max(st.y2, rawTop + baseH * 0.92);
+    const rawSpan = rawBottom - rawTop;
+    const maxSpan = baseH * 1.6;
+    let curTop = rawTop;
+    let curH = rawSpan;
+    if (curH > maxSpan) {
+      // 跨远距离跳跃时限制液滴最大拉长到 1.6x，锚定在前沿方向
+      if (st.travelDir >= 0) curTop = rawBottom - maxSpan;
+      curH = maxSpan;
+    }
+    const stretchRatio = Math.max(1, curH / baseH);
+    const squeezePx = Math.min(4, Math.max(0, st.w - st.w / Math.sqrt(stretchRatio)));
+    const curW = Math.max(0, st.w - squeezePx);
+    const curX = st.x + squeezePx * 0.5;
+    const leadSpeed = Math.max(Math.abs(st.vy), Math.abs(st.vy2));
+    const dist = Math.max(Math.abs(st.ty - st.y), Math.abs(st.ty2 - st.y2));
+    const speedNorm = Math.min(1, leadSpeed / 680);
+    const stretchNorm = Math.min(1, (stretchRatio - 1) / 0.45);
+    const liftClamped = Math.max(0, Math.min(1, st.liftP));
+    const flight = Math.max(st.pressing || st.dragging ? 0.88 : 0, Math.min(1, Math.max(speedNorm, stretchNorm * 0.9, dist > 2 ? Math.min(0.85, dist / 42) : 0, liftClamped * 0.85)));
+    // 等比微起泡（1.0 -> 1.036），不改变宽高比以严格保持 11px 真圆角
+    const bubbleScale = 1 + 0.036 * liftClamped;
+    const isLive = Boolean(st.pressing || st.dragging || liftClamped > 0.03 || flight > 0.04 || dist > 0.5);
     const liveTextLens = Boolean(st.pressing || st.dragging);
-    const curW = Math.max(0, st.w);
-    const curH = Math.max(0, st.h);
+
     if (Math.abs(curW - lastNavW) >= 0.1) {
       thumb.style.width = `${curW.toFixed(1)}px`;
       lastNavW = curW;
@@ -1714,11 +1756,18 @@ window.setConsolePage = setConsolePage;
       thumb.style.height = `${curH.toFixed(1)}px`;
       lastNavH = curH;
     }
-    thumb.style.transform = `translate3d(${st.x.toFixed(2)}px, ${st.y.toFixed(2)}px, 0) scale(${stretchX.toFixed(3)}, ${stretchY.toFixed(3)})`;
-    setNavVar('--nav-flight', qNavFlight(flight));
-    setNavVar('--nav-press-p', qNavPress(pClamped));
-    setNavVar('--nav-gel', qNavGel(gelClamped));
-    if (Math.abs(st.vy) > 4) setNavVar('--nav-dir', st.vy >= 0 ? '1' : '-1');
+    thumb.style.transform = `translate3d(${curX.toFixed(2)}px, ${curTop.toFixed(2)}px, 0) scale(${bubbleScale.toFixed(4)})`;
+    setNavVar('--nav-flight', qNavVal(flight, 36));
+    setNavVar('--nav-chroma', qNavVal(Math.min(1, speedNorm * 0.85 + (st.dragging ? 0.35 : 0)), 32));
+    setNavVar('--nav-lift', qNavVal(liftClamped, 36));
+    if (leadSpeed > 8) setNavVar('--nav-dir', (st.vy + st.vy2) >= 0 ? '1' : '-1');
+
+    if (isLive) {
+      syncNavOverlapVars(curTop, curTop + curH);
+    } else if (lastNavLive) {
+      clearNavOverlapVars();
+      cachedNavBtns = null;
+    }
     if (lastNavLive !== isLive) {
       lastNavLive = isLive;
       nav.classList?.toggle?.('is-nav-live', isLive);
@@ -1733,12 +1782,12 @@ window.setConsolePage = setConsolePage;
       window.__lgSyncDropletLens(nav, {
         active: lensOn,
         items: lensOn ? getNavTrackItems() : null,
-        x: st.x,
-        y: st.y,
+        x: curX,
+        y: curTop,
         w: curW,
         h: curH,
-        sx: stretchX,
-        sy: stretchY,
+        sx: bubbleScale,
+        sy: bubbleScale,
         skewDeg: 0,
         radiusPx: 11,
       });
@@ -1750,35 +1799,46 @@ window.setConsolePage = setConsolePage;
     const dt = st.lastTs ? Math.min(0.032, Math.max(0.004, (ts - st.lastTs) / 1000)) : 0.016;
     st.lastTs = ts;
     const sub = dt * 0.25;
-    const k = st.dragging ? 720 : 465;
-    const c = st.dragging ? 42 : 38.5;
-    const dist = Math.hypot(st.tx - st.x, st.ty - st.y);
-    const tPress = (st.pressing || st.dragging) ? 1 : (dist > 4 ? Math.min(0.92, dist / 34) : 0);
     const noMag = Boolean(document.documentElement?.dataset?.noMagnetic === '1');
-    // 4 子步积分：~110ms 成形 (1850/86) / ~330ms 消融 (210/29) 非对称临界阻尼弹簧 + 滞后 gelSpring (240/31)
+    // 按触发方式选阻尼：点击 ζ=1.0（零回弹），拖拽松手 ζ=0.80（动量回弹），跟手 1:1 紧随
+    const kLead = st.dragging ? 920 : (st.fromDrag ? 520 : 560);
+    const cLead = st.dragging ? 60.66 : (st.fromDrag ? 36.49 : 47.33);
+    const kTrail = st.dragging ? 920 : (noMag ? kLead : (st.fromDrag ? 300 : 260));
+    const cTrail = st.dragging ? 60.66 : (noMag ? cLead : (st.fromDrag ? 27.71 : 32.25));
+    const movingDown = st.travelDir >= 0;
+    const kTop = movingDown ? kTrail : kLead;
+    const cTop = movingDown ? cTrail : cLead;
+    const kBot = movingDown ? kLead : kTrail;
+    const cBot = movingDown ? cLead : cTrail;
+    const kBox = 520;
+    const cBox = 45.6;
+
+    const dist = Math.max(Math.abs(st.ty - st.y), Math.abs(st.ty2 - st.y2));
+    const tLift = (st.pressing || st.dragging) ? 1 : (dist > 3 ? Math.min(0.85, dist / 46) : 0);
     for (let s = 0; s < 4; s += 1) {
-      for (const [p, tp, vp] of [['x', 'tx', 'vx'], ['y', 'ty', 'vy'], ['w', 'tw', 'vw'], ['h', 'th', 'vh']]) {
-        const force = (st[tp] - st[p]) * k - st[vp] * c;
-        st[vp] += force * sub;
-        st[p] += st[vp] * sub;
-      }
-      const kPress = tPress > st.pressP ? 1850 : 210;
-      const cPress = tPress > st.pressP ? 86.0 : 29.0;
-      st.vPress += ((tPress - st.pressP) * kPress - st.vPress * cPress) * sub;
-      st.pressP += st.vPress * sub;
-      const tGelY = noMag ? 0 : Math.min(0.082, Math.abs(st.vy) * 0.000052);
-      st.vGelY += ((tGelY - st.gelY) * 240 - st.vGelY * 31.0) * sub;
-      st.gelY += st.vGelY * sub;
+      st.vy += ((st.ty - st.y) * kTop - st.vy * cTop) * sub;
+      st.y += st.vy * sub;
+      st.vy2 += ((st.ty2 - st.y2) * kBot - st.vy2 * cBot) * sub;
+      st.y2 += st.vy2 * sub;
+      st.vx += ((st.tx - st.x) * kBox - st.vx * cBox) * sub;
+      st.x += st.vx * sub;
+      st.vw += ((st.tw - st.w) * kBox - st.vw * cBox) * sub;
+      st.w += st.vw * sub;
+      const kL = tLift > st.liftP ? 1200 : 240;
+      const cL = tLift > st.liftP ? 69.3 : 31.0;
+      st.vLift += ((tLift - st.liftP) * kL - st.vLift * cL) * sub;
+      st.liftP += st.vLift * sub;
     }
-    const err = Math.abs(st.tx - st.x) + Math.abs(st.ty - st.y) + Math.abs(st.tw - st.w) + Math.abs(st.th - st.h);
-    const vel = Math.abs(st.vx) + Math.abs(st.vy) + Math.abs(st.vw) + Math.abs(st.vh);
-    const pressSettled = Math.abs(st.pressP - tPress) < 0.005 && Math.abs(st.vPress) < 0.03;
-    const gelSettled = Math.abs(st.gelY) < 0.0025 && Math.abs(st.vGelY) < 0.018;
-    if (err < 0.25 && vel < 0.85 && pressSettled && gelSettled && !st.dragging && !st.pressing) {
-      st.x = st.tx; st.y = st.ty; st.w = st.tw; st.h = st.th;
-      st.vx = 0; st.vy = 0; st.vw = 0; st.vh = 0;
-      st.pressP = 0; st.vPress = 0;
-      st.gelY = 0; st.vGelY = 0;
+    st.h = Math.max(20, st.y2 - st.y);
+
+    const err = Math.abs(st.tx - st.x) + Math.abs(st.ty - st.y) + Math.abs(st.ty2 - st.y2) + Math.abs(st.tw - st.w);
+    const vel = Math.abs(st.vx) + Math.abs(st.vy) + Math.abs(st.vy2) + Math.abs(st.vw);
+    const liftSettled = Math.abs(st.liftP - tLift) < 0.005 && Math.abs(st.vLift) < 0.03;
+    if (err < 0.22 && vel < 0.8 && liftSettled && !st.dragging && !st.pressing) {
+      st.x = st.tx; st.y = st.ty; st.y2 = st.ty2; st.w = st.tw; st.h = st.th;
+      st.vx = 0; st.vy = 0; st.vy2 = 0; st.vw = 0;
+      st.liftP = 0; st.vLift = 0;
+      st.fromDrag = false;
       st.lastTs = 0;
       renderThumb();
       return;
@@ -1805,7 +1865,7 @@ window.setConsolePage = setConsolePage;
     return { x, y };
   }
 
-  function sync({ immediate = false } = {}) {
+  function sync({ immediate = false, fromDrag = false } = {}) {
     const btn = getActiveBtn();
     if (!btn) {
       if (st.ready && thumb.style.opacity !== '0') thumb.style.opacity = '0';
@@ -1818,20 +1878,27 @@ window.setConsolePage = setConsolePage;
     st.ty = pos.y;
     st.tw = btn.offsetWidth;
     st.th = btn.offsetHeight;
+    st.ty2 = pos.y + btn.offsetHeight;
     const reduced = Boolean((__reducedMotionQuery && __reducedMotionQuery.matches) || document.documentElement?.classList?.contains('spring-reduced-motion'));
     if (!st.ready || immediate || reduced) {
-      st.x = st.tx; st.y = st.ty; st.w = st.tw; st.h = st.th;
-      st.vx = 0; st.vy = 0; st.vw = 0; st.vh = 0;
-      st.pressP = 0; st.vPress = 0;
-      st.gelY = 0; st.vGelY = 0;
+      st.x = st.tx; st.y = st.ty; st.y2 = st.ty2; st.w = st.tw; st.h = st.th;
+      st.vx = 0; st.vy = 0; st.vy2 = 0; st.vw = 0;
+      st.liftP = 0; st.vLift = 0;
+      st.fromDrag = false;
       st.ready = true;
       if (st.raf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(st.raf); st.raf = 0; }
       st.lastTs = 0;
+      clearNavOverlapVars();
+      cachedNavBtns = null;
       renderThumb();
       return;
     }
-    if (!st.dragging && Math.hypot(st.tx - st.x, st.ty - st.y) > 8) {
-      st.vPress = Math.max(st.vPress, 3.5);
+    const deltaY = st.ty - st.y;
+    if (Math.abs(deltaY) > 1) st.travelDir = deltaY >= 0 ? 1 : -1;
+    st.fromDrag = Boolean(fromDrag);
+    refreshCachedNavBtns();
+    if (!st.dragging && Math.abs(deltaY) > 8) {
+      st.vLift = Math.max(st.vLift, 2.8);
     }
     if (!st.raf && typeof requestAnimationFrame === 'function') {
       st.lastTs = 0;
@@ -1909,6 +1976,7 @@ window.setConsolePage = setConsolePage;
     if (targetY < minY) targetY = minY - (1 - Math.exp(-(minY - targetY) / 28)) * 7;
     else if (targetY > maxY) targetY = maxY + (1 - Math.exp(-(targetY - maxY) / 28)) * 7;
     st.ty = targetY;
+    st.ty2 = targetY + st.th;
     if (!st.raf && typeof requestAnimationFrame === 'function') st.raf = requestAnimationFrame(stepSpring);
   });
   const finishDrag = (ev) => {
@@ -1933,7 +2001,7 @@ window.setConsolePage = setConsolePage;
       return;
     }
     const items = snap ? snap.boxes.map((x) => x.el) : Array.from(nav.querySelectorAll('.nav-item')).filter((b) => !b.hidden && b.offsetHeight > 0 && b.style.display !== 'none');
-    if (!items.length) { sync(); return; }
+    if (!items.length) { sync({ fromDrag: true }); return; }
     const projectedCenterY = st.y + st.h * 0.5 + Math.max(-180, Math.min(180, dragVy * 0.085));
     let best = items[0];
     let bestDist = Infinity;
@@ -1943,14 +2011,16 @@ window.setConsolePage = setConsolePage;
       const d = Math.abs(cY - projectedCenterY);
       if (d < bestDist) { bestDist = d; best = b; }
     }
-    st.vy += Math.max(-900, Math.min(900, dragVy * 0.42));
+    const handoffVy = Math.max(-960, Math.min(960, dragVy * 0.55));
+    st.vy += handoffVy;
+    st.vy2 += handoffVy;
     if (best?.dataset?.view) {
       nav.__suppressNextClick = true;
       setTimeout(() => { nav.__suppressNextClick = false; }, 60);
       setConsolePage(best.dataset.view, { focus: false });
-      sync();
+      sync({ fromDrag: true });
     } else {
-      sync();
+      sync({ fromDrag: true });
     }
   };
   window.addEventListener?.('pointerup', finishDrag);
