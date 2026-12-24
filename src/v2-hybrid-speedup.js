@@ -823,6 +823,7 @@ const ROUTE_PATH_TO_MCP_TOOL = Object.freeze({
   '/api/socialV2/send-generated-image': 'qq_send_generated_image',
   '/api/socialV2/codex-generate-image': 'qq_codex_generate_image',
   '/api/socialV2/extract-and-send-video': 'qq_extract_and_send_video',
+  '/api/socialV2/send-bili-digest-forward': 'qq_send_bili_digest_forward',
   '/api/socialV2/send-self-image': 'qq_send_self_image',
   '/api/images/generate': 'codex_generate_image',
   '/api/socialV2/share-music': 'qq_share_music',
@@ -857,6 +858,7 @@ const ACTION_TOOL_TO_CATEGORY = new Map([
   ['qq_codex_generate_image', 'imageGen'],
   ['qq_send_self_image', 'imageGen'],
   ['qq_extract_and_send_video', 'videoExtract'],
+  ['qq_send_bili_digest_forward', 'bili'],
   ['codex_generate_image', 'imageGen'],
   ['qq_share_music', 'music'],
   ['qq_compose_music', 'music'],
@@ -1284,7 +1286,8 @@ export async function executeHostLookupAsync({
 
 const BILI_INTENT_RE = /bilibili\.com|b23\.tv|bili2233\.cn|\bBV[0-9A-Za-z]{10}\b|\bav\d{4,}\b|B站|哔哩哔哩|看片|刷视频|UP主|弹幕/i;
 const BILI_VIDEO_TARGET_RE = /bilibili\.com\/video\/|b23\.tv\/|bili2233\.cn\/|\bBV[0-9A-Za-z]{10}\b|\bav\d{4,}\b|哔哩哔哩/i;
-const BILI_WATCH_REQUEST_RE = /(?:看(?:一?[下眼]|看|完|片|视频|这个|这[条个段])|帮我?看|总结|讲(?:了|的)?啥|什么内容|好(?:不好)?看|好笑|评价|锐评|点评|解析|分析|瞅一?[眼下]|品鉴|鉴赏|测评|听一?[下听]|怎么看|咋样|怎么样|啥意思|什么情况|发个?评论|说说|聊聊|点播)/i;
+const BILI_WATCH_REQUEST_RE = /(?:看(?:一?[下眼]|看|完|片|视频|这个|这[条个段])|帮我?看|总结|省(?:个|一?下)?流|帮省流|概括|剧透|速览|课代表|讲(?:了|的)?啥|什么内容|好(?:不好)?看|好笑|评价|锐评|点评|解析|分析|瞅一?[眼下]|品鉴|鉴赏|测评|听一?[下听]|怎么看|咋样|怎么样|啥意思|什么情况|发个?评论|说说|聊聊|点播)/i;
+export const BILI_DIGEST_REQUEST_RE = /(?:省(?:个|一?下)?流|帮省流|总结|概括|课代表|剧透|速览|打包(?:成)?(?:聊天记录|合并转发|转发))/i;
 const BILI_DIRECT_WAKE_REASON_RE = /^(?:at|mention|reply|name|keyword|direct|private|owner|poke|bili)/i;
 
 export function hasExplicitBiliWatchIntent({
@@ -1328,6 +1331,14 @@ export function hasExplicitBiliWatchIntent({
   if (directCallout && hasVideoLinkOrCard) return true;
   if (hasVideoLinkOrCard && hasWatchVerb) return true;
   return BILI_INTENT_RE.test(combinedText) && hasWatchVerb;
+}
+
+export function hasExplicitBiliDigestIntent(opts = {}) {
+  if (!hasExplicitBiliWatchIntent(opts)) return false;
+  const unreadList = Array.isArray(opts.unreadMessages) ? opts.unreadMessages.filter((m) => m && !m.isSelf) : [];
+  const stripCardBlocks = (txt) => String(txt || '').replace(/\[(?:分享卡片|音乐分享|转发消息)[^\]]*\]/g, ' ');
+  const humanUnreadText = unreadList.map((m) => stripCardBlocks(m.plain || m.text || '')).join('\n');
+  return BILI_DIGEST_REQUEST_RE.test(humanUnreadText);
 }
 
 const LOCAL_VIDEO_PLACEHOLDER_RE = /\[(?:视频|短视频)(?:\s|\]|:|：|\|)/i;

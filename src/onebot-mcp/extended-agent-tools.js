@@ -52,6 +52,53 @@ export function registerExtendedMediaTools({ server, cfg, agentApi, agentApiLong
     );
   }
 
+  if (cfg.bilibili?.enabled === true && cfg.bilibili?.digestForwardEnabled === true) {
+    server.tool(
+      'qq_send_bili_digest_forward',
+      '将 B 站视频链接、已缓存/提取的 MP4 视频文件与省流总结打包成合并转发聊天记录发送到当前会话（协议端不支持转发内嵌视频时自动降级为「合并转发 + 单独补发视频」）。请先用 bili_read_video + read_file（或复用 3 天看片笔记）了解视频内容后再调用本工具，并可传 throughSeq 一步标已读收尾。',
+      {
+        key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID'),
+        token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+        target: z.string().describe('B 站视频 BV 号、av 号或完整视频链接'),
+        summary: z.string().min(1).max(2400).describe('结构化省流总结（建议含核心要点、时间线或结论）'),
+        title: z.string().max(120).optional().describe('可选：视频标题（留空自动尝试从缓存/接口补全）'),
+        author: z.string().max(48).optional().describe('可选：UP 主名称'),
+        durationText: z.string().max(24).optional().describe('可选：时长文本（如 03:45）'),
+        includeVideo: z.boolean().optional().describe('可选：是否在本次转发中附带 MP4 视频（默认遵循控制台开关）'),
+        replyToMessageId: z.union([z.string(), z.number()]).optional().describe('可选：关联消息 id'),
+        atUserId: z.union([z.string(), z.number()]).optional().describe('可选：关联群友 QQ 号'),
+        throughSeq: z.number().optional().describe('可选：传入快照 readThroughSeq 一步标已读收尾'),
+      },
+      async ({ key, token, target, summary, title, author, durationText, includeVideo, replyToMessageId, atUserId, throughSeq }) => {
+        try {
+          const body = { key, target, summary };
+          if (title) body.title = title;
+          if (author) body.author = author;
+          if (durationText) body.durationText = durationText;
+          if (includeVideo !== undefined) body.includeVideo = includeVideo;
+          if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
+            body.replyToMessageId = String(replyToMessageId).trim();
+          }
+          if (atUserId !== undefined && atUserId !== null && String(atUserId).trim() !== '') {
+            body.atUserId = String(atUserId).trim();
+          }
+          if (throughSeq !== undefined && throughSeq !== null) {
+            body.throughSeq = throughSeq;
+          }
+          const data = await agentApiLongPoll('/api/socialV2/send-bili-digest-forward', {
+            method: 'POST',
+            body: JSON.stringify(body),
+            headers: { 'x-agent-token': token },
+            timeoutMs: 120000,
+          });
+          return { content: [{ type: 'text', text: serializeModelData(data) }] };
+        } catch (error) {
+          return { content: [{ type: 'text', text: `发送 B 站省流合并转发失败：${error?.message ?? error}` }], isError: true };
+        }
+      },
+    );
+  }
+
   if (cfg.socialV2?.tools?.sendWebImage !== false) {
   server.tool(
     'qq_send_web_image',

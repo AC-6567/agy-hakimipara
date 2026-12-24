@@ -417,7 +417,10 @@
       "标题党",
       "纯搬运"
     ],
-    "roamShareTarget": ""
+    "roamShareTarget": "",
+    "digestForwardEnabled": false,
+    "digestForwardIncludeVideo": true,
+    "digestForwardMaxVideoSec": 300
   },
   "douyin": {
     "enabled": true,

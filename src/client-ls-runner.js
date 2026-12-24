@@ -737,7 +737,7 @@ async function runClientTurn({
   const toolTimeoutFor = (name, args) => {
     const tool = String(name || '').toLowerCase().split('__').at(-1);
     const agentType = String(args.TypeName || args.typeName || args.type_name || '').toLowerCase().trim();
-    return /^(?:(?:qq_)?(?:codex_|comfyui_)?generate_image|(?:qq_)?(?:read|analyze)_video|bili_read_video|qq_get_message_video|qq_extract_and_send_video)$/.test(tool)
+    return /^(?:(?:qq_)?(?:codex_|comfyui_)?generate_image|(?:qq_)?(?:read|analyze)_video|bili_read_video|qq_get_message_video|qq_extract_and_send_video|qq_send_bili_digest_forward)$/.test(tool)
       || (tool === 'invoke_subagent' && agentType === 'image-generator') ? slowToolLimit : regularToolLimit;
   };
   let sawRunningOrNewStep = false;

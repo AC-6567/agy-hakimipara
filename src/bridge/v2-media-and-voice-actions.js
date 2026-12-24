@@ -33,6 +33,102 @@ import { shouldAttachSelfRefForMessage } from '../ref-image-lib.js';
 import { extractRoleMetadata } from '../role-card.js';
 import { escapeCqText, sleep } from './bootstrap-fs-and-lock.js';
 
+const BILI_NATIVE_CACHE_FILE_RE = /^bili_[0-9a-f]{16}\.mp4$/i;
+
+function makeForwardNode(uin, name, content) {
+  return {
+    type: 'node',
+    data: {
+      user_id: uin,
+      uin,
+      nickname: name,
+      name,
+      content,
+    },
+  };
+}
+
+function splitDigestSummaryChunks(summary, maxChars = 900) {
+  const raw = String(summary ?? '').trim();
+  if (!raw) return [];
+  const limit = Math.max(200, Math.min(1200, Number(maxChars) || 900));
+  const paragraphs = raw.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+  const chunks = [];
+  let buf = '';
+  for (const para of paragraphs) {
+    if (!buf) {
+      if (para.length <= limit) {
+        buf = para;
+      } else {
+        for (let i = 0; i < para.length; i += limit) {
+          chunks.push(para.slice(i, i + limit));
+        }
+      }
+    } else if (buf.length + 2 + para.length <= limit) {
+      buf += `\n\n${para}`;
+    } else {
+      chunks.push(buf);
+      if (para.length <= limit) {
+        buf = para;
+      } else {
+        buf = '';
+        for (let i = 0; i < para.length; i += limit) {
+          chunks.push(para.slice(i, i + limit));
+        }
+      }
+    }
+  }
+  if (buf) chunks.push(buf);
+  return chunks.length ? chunks : [raw.slice(0, limit)];
+}
+
+/**
+ * 构建 B 站省流打包合并转发 OneBot v11 node 列表（纯函数，便于单测）。
+ */
+export function buildBiliDigestForwardNodes({
+  url = '',
+  title = '',
+  author = '',
+  durationText = '',
+  summary = '',
+  selfUserId = '10000',
+  selfNickname = '哈基米',
+  videoFileArg = '',
+} = {}) {
+  const uin = String(selfUserId || '10000').replace(/\D/g, '') || '10000';
+  const name = String(selfNickname || '哈基米').trim().slice(0, 32) || '哈基米';
+  const cleanTitle = String(title || '').trim().slice(0, 120);
+  const cleanAuthor = String(author || '').trim().slice(0, 48);
+  const cleanDuration = String(durationText || '').trim().slice(0, 24);
+  const cleanUrl = String(url || '').trim();
+
+  const headerLines = [];
+  if (cleanTitle) {
+    headerLines.push(`📺 ${cleanTitle}${cleanDuration ? `（${cleanDuration}）` : ''}`);
+  } else if (cleanDuration) {
+    headerLines.push(`📺 B 站视频（${cleanDuration}）`);
+  } else {
+    headerLines.push('📺 B 站视频');
+  }
+  if (cleanAuthor) headerLines.push(`UP主：${cleanAuthor}`);
+  if (cleanUrl) headerLines.push(`链接：${cleanUrl}`);
+
+  const nodes = [
+    makeForwardNode(uin, name, [{ type: 'text', data: { text: headerLines.join('\n') } }]),
+  ];
+
+  const chunks = splitDigestSummaryChunks(summary, 900);
+  chunks.forEach((chunk, idx) => {
+    const prefix = idx === 0 ? '📝 省流总结\n' : `📝 省流总结（续 ${idx + 1}）\n`;
+    nodes.push(makeForwardNode(uin, name, [{ type: 'text', data: { text: `${prefix}${chunk}` } }]));
+  });
+
+  if (videoFileArg) {
+    nodes.push(makeForwardNode(uin, name, [{ type: 'video', data: { file: String(videoFileArg) } }]));
+  }
+  return nodes;
+}
+
 export function createMediaAndVoiceActions(deps) {
   const {
     ROOT,
@@ -59,6 +155,7 @@ export function createMediaAndVoiceActions(deps) {
     setStickerEntries,
     getSlangEntries,
     getSelfDisplayName,
+    getSelfUserId = () => '',
     getSocialV2State,
     saveSocialV2State,
     isOwnerQqSessionKey,
@@ -1081,6 +1178,190 @@ export function createMediaAndVoiceActions(deps) {
     return { messageId: data?.message_id ?? null, bytes: buf.length };
   }
 
+  async function sendBiliDigestForwardV2(key, options = {}) {
+    const assertSendAllowed = captureSendGuard(key, { ai: options.ai !== false, explicitAllow: true });
+    const parts = parsePlatformKey(key);
+    if (!parts) throw new Error(`无效会话 key: ${key}`);
+    const { kind, id } = parts;
+    const isPrivate = kind === 'private';
+
+    const shouldAudit = typeof shouldAuditKey === 'function' ? shouldAuditKey(key) : true;
+    const rawSummary = stripHiddenProactiveTags(String(options.summary ?? '')).trim().slice(0, 2400);
+    if (!rawSummary) throw new Error('summary 不能为空');
+    const summaryGuard = evaluateReplyGuard(rawSummary, { shouldAudit, hasKnownTokenFragment });
+    if (!summaryGuard.allowed || SENSITIVE_RE.test(rawSummary)) {
+      throw new Error(`安全护栏拦截：省流总结包含疑似敏感内容（${summaryGuard.reason || 'sensitive'}）`);
+    }
+    const safeSummary = redactKnownTokensOnly(rawSummary);
+
+    const rawTitle = stripHiddenProactiveTags(String(options.title ?? '')).trim().slice(0, 120);
+    if (rawTitle) {
+      const titleGuard = evaluateReplyGuard(rawTitle, { shouldAudit, hasKnownTokenFragment });
+      if (!titleGuard.allowed || SENSITIVE_RE.test(rawTitle)) {
+        throw new Error(`安全护栏拦截：视频标题包含疑似敏感内容（${titleGuard.reason || 'sensitive'}）`);
+      }
+    }
+    const safeTitle = redactKnownTokensOnly(rawTitle);
+    const safeAuthor = redactKnownTokensOnly(String(options.author ?? '').trim().slice(0, 48));
+    const safeDuration = String(options.durationText ?? '').trim().slice(0, 24);
+    const safeUrl = String(options.url ?? '').trim();
+
+    let validatedVideo = null;
+    if (options.videoFilePath && options.includeVideo !== false) {
+      const rawFp = String(options.videoFilePath).trim();
+      if (!rawFp || rawFp.includes('\0')) {
+        throw new Error('拒绝发送：videoFilePath 无效');
+      }
+      const mediaCacheDir = path.resolve(STATE_DIR, 'media-cache');
+      const extractedDir = path.resolve(mediaCacheDir, 'extracted-videos');
+      const resolved = path.resolve(rawFp);
+      const isInsideDir = (base, tgt) => {
+        const rel = path.relative(base, tgt);
+        return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
+      };
+      const isDirectBiliCache = (base, tgt) => {
+        const rel = path.relative(base, tgt);
+        return Boolean(rel) && !rel.includes(path.sep) && !rel.includes('/') && BILI_NATIVE_CACHE_FILE_RE.test(rel);
+      };
+      const pathOk = isInsideDir(extractedDir, resolved) || isDirectBiliCache(mediaCacheDir, resolved);
+      if (!pathOk || !fs.existsSync(resolved)) {
+        throw new Error('拒绝发送：视频文件不存在或不在受控缓存目录内');
+      }
+      const realPath = fs.realpathSync(resolved);
+      const realMediaCache = fs.existsSync(mediaCacheDir) ? fs.realpathSync(mediaCacheDir) : mediaCacheDir;
+      const realExtracted = fs.existsSync(extractedDir) ? fs.realpathSync(extractedDir) : extractedDir;
+      if (!(isInsideDir(realExtracted, realPath) || isDirectBiliCache(realMediaCache, realPath))) {
+        throw new Error('拒绝发送：视频真实路径超出受控缓存目录');
+      }
+      const stFile = fs.statSync(realPath);
+      if (!stFile.isFile() || stFile.size <= 0) {
+        throw new Error('目标不是有效的非空视频文件');
+      }
+      if (stFile.size > DEFAULT_MAX_EXTRACT_VIDEO_BYTES) {
+        throw new Error(`视频体积过大（超过 ${Math.round(DEFAULT_MAX_EXTRACT_VIDEO_BYTES / 1024 / 1024)}MB）`);
+      }
+      const buf = fs.readFileSync(realPath);
+      if (!sniffVideoContainer(buf)) {
+        throw new Error('文件内容不是受支持的视频容器格式');
+      }
+      validatedVideo = { realPath, buf, bytes: buf.length };
+    }
+
+    const selfUid = (typeof getSelfUserId === 'function' ? getSelfUserId() : '') || '10000';
+    const selfName = (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') || '哈基米';
+    const baseNodeOpts = {
+      url: safeUrl,
+      title: safeTitle,
+      author: safeAuthor,
+      durationText: safeDuration,
+      summary: safeSummary,
+      selfUserId: selfUid,
+      selfNickname: selfName,
+    };
+    const textNodes = buildBiliDigestForwardNodes(baseNodeOpts);
+    const forwardAction = isPrivate ? 'send_private_forward_msg' : 'send_group_forward_msg';
+    const msgAction = isPrivate ? 'send_private_msg' : 'send_group_msg';
+    const targetParam = isPrivate ? { user_id: Number(id) } : { group_id: Number(id) };
+    const isNonFallbackErr = (err) => {
+      const code = String(err?.code || '').trim();
+      return code === 'ONEBOT_RECONFIGURED' || code === 'ONEBOT_RESET' || code === 'ONEBOT_CLOSED';
+    };
+
+    const sendOnQueue = async () => {
+      assertSendAllowed();
+      const targetBot = getBotForKey(key);
+      if (!validatedVideo) {
+        const resp = await targetBot.call(forwardAction, { ...targetParam, messages: textNodes }, { timeoutMs: 30000 });
+        rememberSelfSentMessageId(key, resp?.message_id);
+        return {
+          messageId: resp?.message_id ?? null,
+          mode: 'forward_text_only',
+          videoIncluded: false,
+          videoEmbeddedInForward: false,
+          bytes: 0,
+        };
+      }
+
+      const useBase64 = validatedVideo.buf.length <= 32 * 1024 * 1024;
+      const base64Arg = useBase64 ? ('base64://' + validatedVideo.buf.toString('base64')) : '';
+      const fileUrlArg = pathToFileURL(validatedVideo.realPath).href;
+      const primaryArg = useBase64 ? base64Arg : fileUrlArg;
+
+      try {
+        const primaryNodes = buildBiliDigestForwardNodes({ ...baseNodeOpts, videoFileArg: primaryArg });
+        const resp = await targetBot.call(forwardAction, { ...targetParam, messages: primaryNodes }, { timeoutMs: 90000 });
+        rememberSelfSentMessageId(key, resp?.message_id);
+        return {
+          messageId: resp?.message_id ?? null,
+          mode: 'forward_with_video',
+          videoIncluded: true,
+          videoEmbeddedInForward: true,
+          bytes: validatedVideo.bytes,
+        };
+      } catch (firstErr) {
+        if (isNonFallbackErr(firstErr)) throw firstErr;
+        if (useBase64) {
+          try {
+            const retryNodes = buildBiliDigestForwardNodes({ ...baseNodeOpts, videoFileArg: fileUrlArg });
+            const resp = await targetBot.call(forwardAction, { ...targetParam, messages: retryNodes }, { timeoutMs: 90000 });
+            rememberSelfSentMessageId(key, resp?.message_id);
+            return {
+              messageId: resp?.message_id ?? null,
+              mode: 'forward_with_video',
+              videoIncluded: true,
+              videoEmbeddedInForward: true,
+              bytes: validatedVideo.bytes,
+            };
+          } catch (retryErr) {
+            if (isNonFallbackErr(retryErr)) throw retryErr;
+          }
+        }
+      }
+
+      // 协议端不支持合并转发内嵌 video 节点：降级为「文字合并转发 + 单独补发 MP4 视频」
+      const fwdResp = await targetBot.call(forwardAction, { ...targetParam, messages: textNodes }, { timeoutMs: 30000 });
+      rememberSelfSentMessageId(key, fwdResp?.message_id);
+      let vidResp;
+      try {
+        vidResp = await targetBot.call(msgAction, { ...targetParam, message: [{ type: 'video', data: { file: primaryArg } }] }, { timeoutMs: 90000 });
+      } catch (vidErr) {
+        if (isNonFallbackErr(vidErr)) throw vidErr;
+        if (useBase64) {
+          vidResp = await targetBot.call(msgAction, { ...targetParam, message: [{ type: 'video', data: { file: fileUrlArg } }] }, { timeoutMs: 90000 });
+        } else {
+          throw vidErr;
+        }
+      }
+      rememberSelfSentMessageId(key, vidResp?.message_id);
+      return {
+        messageId: fwdResp?.message_id ?? null,
+        videoMessageId: vidResp?.message_id ?? null,
+        mode: 'forward_plus_video',
+        videoIncluded: true,
+        videoEmbeddedInForward: false,
+        bytes: validatedVideo.bytes,
+      };
+    };
+
+    const isInlineChain = options.inlineOnCurrentChain === true
+      || activeSendChainStore.getStore() === sendChainKey(key);
+    if (isInlineChain) {
+      return sendOnQueue();
+    }
+    let sendResolve;
+    let sendReject;
+    const sendResult = new Promise((resolve, reject) => { sendResolve = resolve; sendReject = reject; });
+    const sendChain = sendChainFor(key).then(async () => {
+      try {
+        sendResolve(await sendOnQueue());
+      } catch (err) {
+        sendReject(err);
+      }
+    });
+    rememberSendChain(key, sendChain);
+    return sendResult;
+  }
+
   // 更新本地 AI 认知（含义/标签/用法）。
   async function runSlangResearch(candidates) {
     if (!candidates || !candidates.length) return;
@@ -1302,6 +1583,7 @@ export function createMediaAndVoiceActions(deps) {
     sendGeneratedImageV2,
     sendWebImageV2,
     sendExtractedVideoV2,
+    sendBiliDigestForwardV2,
     runSlangResearch,
   };
 }

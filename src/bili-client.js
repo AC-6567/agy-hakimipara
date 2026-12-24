@@ -84,6 +84,9 @@ export const DEFAULT_BILI_CONFIG = Object.freeze({
   roamShareTargets: [],
   roamShareCover: true,
   roamCommentEnabled: false,
+  digestForwardEnabled: false,
+  digestForwardIncludeVideo: true,
+  digestForwardMaxVideoSec: 300,
 });
 
 function parseTagList(raw, fallback = []) {
@@ -318,6 +321,14 @@ export function normalizeBiliConfig(raw = {}, extra = {}) {
     roamShareTarget: parsedShare.targets.join(', ').slice(0, 256),
     roamShareCover: src.roamShareCover !== undefined ? Boolean(src.roamShareCover) : true,
     roamCommentEnabled: Boolean(src.roamCommentEnabled),
+    digestForwardEnabled: Boolean(src.digestForwardEnabled),
+    digestForwardIncludeVideo: src.digestForwardIncludeVideo !== undefined ? Boolean(src.digestForwardIncludeVideo) : true,
+    digestForwardMaxVideoSec: (() => {
+      const raw = (src.digestForwardMaxVideoSec === '' || src.digestForwardMaxVideoSec === null || src.digestForwardMaxVideoSec === undefined)
+        ? NaN
+        : Number(src.digestForwardMaxVideoSec);
+      return Number.isFinite(raw) ? Math.min(1800, Math.max(0, Math.round(raw))) : DEFAULT_BILI_CONFIG.digestForwardMaxVideoSec;
+    })(),
   };
 }
 

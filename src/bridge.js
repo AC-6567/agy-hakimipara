@@ -948,6 +948,7 @@ async function main() {
     selfRefShownSessions, verifyVoiceMessageSent, sendVoiceForV2, speakVoiceV2,
     rememberSelfSentMessageId, isSelfSentMessageId, sendStickerV2, sendFastPokeV2, resolveSelfAvatarPath,
     getSelfAvatarThumbForSession, sendSelfImageV2, sendGeneratedImageV2, sendWebImageV2, sendExtractedVideoV2,
+    sendBiliDigestForwardV2,
     runSlangResearch,
   } = createMediaAndVoiceActions({
     ROOT, CODE_ROOT, STATE_DIR, MAX_MEDIA_BYTES, MAX_MEDIA_PIXELS, MEDIA_FETCH_ALLOW_PORTS, cfg,
@@ -955,7 +956,7 @@ async function main() {
     sendToolSucceededSessions, slangResearchingIds, activeSendChainStore,
     getBot: () => bot, getBotForKey: (k) => getBotForKey(k), getState: () => state, getDshReady: () => dshReady,
     getStickerEntries: () => stickerEntries, setStickerEntries: (list) => { stickerEntries = Array.isArray(list) ? list : []; },
-    getSlangEntries: () => slangEntries, getSelfDisplayName: () => selfDisplayName, getSocialV2State: (k) => getSocialV2State(k),
+    getSlangEntries: () => slangEntries, getSelfDisplayName: () => selfDisplayName, getSelfUserId: () => selfUserId, getSocialV2State: (k) => getSocialV2State(k),
     saveSocialV2State: (...a) => saveSocialV2State(...a), isOwnerQqSessionKey, isOwnerChatSessionKey,
     onOwnerPrivateSentV2: (...a) => onOwnerPrivateSentV2(...a), onOwnerRawSleepTagV2: (...a) => onOwnerRawSleepTagV2(...a),
     voiceCfg, resolveVoicePathForV2, voiceBudgetCheck, voiceBudgetCommit, sendVoiceV2, redactKnownTokensOnly, shouldAuditKey, hasKnownTokenFragment,
@@ -1386,7 +1387,7 @@ async function main() {
         enterActive, escapeCqText, fetchMediaData, fetchModelCatalog, fetchOneBotAvBuffer, findCjkSpaceWarning, findMessageMedia, findSplitBoundaryWarning, flushSummaries, forgetAgentToken, forgetDeliveryCursor, formatMemoryV2, formatParticipationV2, resolveSessionPromptHintsV2, resolveSessionWakeOverrideV2, resolveSessionWakeCustomV2, applySessionWakeOverrideNowV2, defaultWakeConfigV2, forwardMediaKey, getSocialV2State, getStickerImageData, hardenStateDirAcl, initialPromptMaxChars, invalidateSlangLearnerSession, isSelfSentMessageId, isSleepingConfigV2, knownPresetName, leaveActive, listPresetBackups, maybeQueueSlangResearch, modeAllowed, normalizeModeInput,
         normalizeOwnerQQ, normalizeAdminQQs, normalizeAccessMode, normalizeReasoningEffort, normalizeSpeakerIdsV2, noteModelMessagesV2, pickWakeTriggersV2, preSleepWaitBlockedV2, presetPromptWarnings, presetStatus, publicSlangEntry, queueSlangTask, readFeedbackEntries, readPresetPromptText, readRoleContent, readRoleState, readThroughSeqV2, readToolLog, reconcileSessionPolicies, recordSentMessagesV2, refreshAllDefaultWakeConfigsV2, rememberForwardMedia, replyTimingV2, requestedReadThroughSeqV2, resolveReplyInfo, resolveReplyTargetV2, resolveSelfAvatarPath, resolveVoicePathForOperator, resolveVoicePathForV2, roleFilePath, roleForWake, roleSummaries, roleWarnings,
         runSlangExtraction, runSlangResearch, safeResolveAgyBinary, sanitizeRoleName, saveSlangStore, scheduleProactiveCheckV2, scheduleReplyCheckV2, seedContactsCacheFromDisk, selfIdentityTextV2, sendGeneratedImageV2, sendMessagesV2, sendSelfImageV2, sendStickerV2, sendVoiceForV2, speakVoiceV2, normalizeTtsConfig, maskTtsConfig, synthesizeSpeech, triggerReminderNow, shareMusicCardV2, sendVoiceV2, sendWakePromptV2, syncProactiveTimersV2, getOwnerProactiveStatusV2, scheduleOwnerProactiveV2, runOwnerProactiveCheckNowV2, enterOwnerSleepModeV2, cancelOwnerSleepModeV2, wakeResetOwnerProactiveV2,
-        createOwnerEventAlarmV2, cancelOwnerEventAlarmV2, adjustOwnerSlotByBotV2, clearOwnerProactiveLogsV2, onOwnerRawSleepTagV2, normalizeOwnerProactiveSchedule, stripHiddenProactiveTags, sendWebImageV2, sendExtractedVideoV2, resolveSessionRole, setSessionRoleOverride, setInitialPrompt, setStickerRemarkV2, setupSleepTimerV2, shouldBlockSilentReply, sleep, stickerEnabled, commitStickerEntries, getVisibleStickerEntries, stopRetiredSessionWork, suggestQuietMsV2, toModelMedia, unquoteJsonString, unwrap, v2ToolEnabled, validateRoleContent, validateRoleName, verifyVoiceMessageSent, voiceBudgetCheck, voiceBudgetCommit, voiceCfg, voiceLibrary, withTimeout, writeRoleContent, writeRoleState,
+        createOwnerEventAlarmV2, cancelOwnerEventAlarmV2, adjustOwnerSlotByBotV2, clearOwnerProactiveLogsV2, onOwnerRawSleepTagV2, normalizeOwnerProactiveSchedule, stripHiddenProactiveTags, sendWebImageV2, sendExtractedVideoV2, sendBiliDigestForwardV2, resolveSessionRole, setSessionRoleOverride, setInitialPrompt, setStickerRemarkV2, setupSleepTimerV2, shouldBlockSilentReply, sleep, stickerEnabled, commitStickerEntries, getVisibleStickerEntries, stopRetiredSessionWork, suggestQuietMsV2, toModelMedia, unquoteJsonString, unwrap, v2ToolEnabled, validateRoleContent, validateRoleName, verifyVoiceMessageSent, voiceBudgetCheck, voiceBudgetCommit, voiceCfg, voiceLibrary, withTimeout, writeRoleContent, writeRoleState,
       },
     });
   }
@@ -1459,7 +1460,7 @@ async function main() {
     cancelPendingEntry: (...a) => cancelPendingEntry(...a),
     forgetDeliveryCursor, drainPromptQueue, cancelSocialTimers, clearSocialV2Timers,
     disarmPendingWakeLease, forgetAgentToken, saveSocialV2State, saveState, withTimeout,
-    sendToQQ, sendExtractedVideoV2, lastSendSucceeded, recordSentMessagesV2, recordExtensionHistoryV2, appendSocialV2Message,
+    sendToQQ, sendExtractedVideoV2, sendBiliDigestForwardV2, lastSendSucceeded, recordSentMessagesV2, recordExtensionHistoryV2, appendSocialV2Message,
     resolveSessionWakeOverrideV2, readThroughSeqV2, acknowledgeMessagesV2,
     evaluateWakeTriggerV2, isDirectedWakeReason, extendPendingMessageMergeV2, feedSlangWindow,
     sanitizeDisplayName, sanitizeUntrustedText, mediaHintFor, isGroupMutedNow,
