@@ -55,12 +55,14 @@ export function createWikiDlqAndRelationMethods({
       LIMIT ?
     `).all(Math.max(5, Math.floor(maxPages / 2))).map((r) => r.scope);
     for (const sc of groupScopes) {
+      const compatSc = expandQqCompatibleScopes(sc);
+      const scHolders = compatSc.map(() => '?').join(', ');
       const facts = db.prepareCached(`
         SELECT category, content, importance, hits FROM memory_facts
-        WHERE scope = ? AND archived = 0 AND NOT (kind = 'habit' AND category = '候选习惯') AND COALESCE(visibility, 'public') <> 'dm'
+        WHERE scope IN (${scHolders}) AND archived = 0 AND NOT (kind = 'habit' AND category = '候选习惯') AND COALESCE(visibility, 'public') <> 'dm'
         ORDER BY importance DESC, hits DESC, updated_at DESC LIMIT 18
-      `).all(sc);
-      const gm = db.prepareCached(`SELECT summary FROM group_memories WHERE scope = ?`).get(sc);
+      `).all(...compatSc);
+      const gm = db.prepareCached(`SELECT summary FROM group_memories WHERE scope IN (${scHolders}) ORDER BY (CASE WHEN summary <> '' THEN 0 ELSE 1 END), updated_at DESC LIMIT 1`).get(...compatSc);
       if (!facts.length && !gm?.summary) continue;
       const mdLines = [`# 群组知识页 (${sc})`, ''];
       if (gm?.summary) {
@@ -87,7 +89,7 @@ export function createWikiDlqAndRelationMethods({
     }
     // 2) 活跃成员结构化 Wiki 页
     const topProfiles = db.prepareCached(`
-      SELECT group_id, user_id, nickname, summary, dm_summary, tags_json, aliases_json, relation, affinity
+      SELECT group_id, user_id, nickname, summary, dm_summary, tags_json, aliases_json, relation, dm_relation, affinity
       FROM member_profiles
       WHERE user_id <> '' AND (msg_count >= 2 OR summary <> '' OR dm_summary <> '')
       ORDER BY updated_at DESC LIMIT ?
@@ -95,12 +97,18 @@ export function createWikiDlqAndRelationMethods({
     for (const p of topProfiles) {
       const scopeKey = formatProfileScope(p.group_id, p.user_id);
       const isPriv = isPrivateProfileGroupId(p.group_id);
+      const wcFlag = String(p.group_id || '').toLowerCase().startsWith('wechat:') ? 1 : 0;
+      const privScopes = isPriv ? expandQqCompatibleScopes(scopeKey) : [];
+      const privHolders = privScopes.map(() => '?').join(', ');
       const facts = isPriv
         ? db.prepareCached(`
             SELECT category, content, importance FROM memory_facts
-            WHERE archived = 0 AND NOT (kind = 'habit' AND category = '候选习惯') AND (owner_uid = ? OR scope = ?) AND COALESCE(visibility, 'public') = 'dm'
+            WHERE archived = 0 AND NOT (kind = 'habit' AND category = '候选习惯')
+              AND (owner_uid = ? OR scope IN (${privHolders}))
+              AND COALESCE(visibility, 'public') = 'dm'
+              AND ((? = 1 AND LOWER(scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(scope) NOT LIKE 'wechat:%'))
             ORDER BY importance DESC, updated_at DESC LIMIT 14
-          `).all(p.user_id, scopeKey)
+          `).all(p.user_id, ...privScopes, wcFlag, wcFlag)
         : db.prepareCached(`
             SELECT category, content, importance FROM memory_facts
             WHERE archived = 0 AND NOT (kind = 'habit' AND category = '候选习惯') AND owner_uid = ? AND COALESCE(visibility, 'public') <> 'dm'
@@ -109,13 +117,14 @@ export function createWikiDlqAndRelationMethods({
       const tags = safeParseJsonArray(p.tags_json, 8);
       const aliases = safeParseJsonArray(p.aliases_json, 8);
       const summaryTxt = String((isPriv ? p.dm_summary : p.summary) || p.summary || '').trim();
+      const relationTxt = String((isPriv ? p.dm_relation : p.relation) || p.relation || '').trim();
       if (!facts.length && !summaryTxt && !tags.length) continue;
       const display = p.nickname || p.user_id;
       const md = [
         `# 人物档案 Wiki · ${display} (${p.user_id})`,
         '',
         `- **作用域**: ${scopeKey}`,
-        p.relation ? `- **关系定位**: ${p.relation}` : '',
+        relationTxt ? `- **关系定位**: ${relationTxt}` : '',
         aliases.length ? `- **常用称呼**: ${aliases.join('、')}` : '',
         tags.length ? `- **兴趣标签**: ${tags.join(' / ')}` : '',
         `- **当前好感度**: ${Number(p.affinity) || 0}`,
@@ -169,12 +178,14 @@ export function createWikiDlqAndRelationMethods({
       const speakers = [...new Set(evs.map((e) => sanitizeDisplayName(e.nickname, 24) || e.user_id).filter(Boolean))].slice(0, 8);
       const hotTags = extractInterestTagsFromTexts(evs.map((e) => e.text), 6);
       const isPriv = /^(?:(?:qq|wechat):)?private:/i.test(sc);
+      const diaryScopes = expandQqCompatibleScopes(sc);
+      const diaryHolders = diaryScopes.map(() => '?').join(', ');
       const dayFacts = db.prepareCached(`
         SELECT category, content FROM memory_facts
-        WHERE scope = ? AND archived = 0 AND updated_at >= ? AND NOT (kind = 'habit' AND category = '候选习惯')
+        WHERE scope IN (${diaryHolders}) AND archived = 0 AND updated_at >= ? AND NOT (kind = 'habit' AND category = '候选习惯')
           AND (${isPriv ? '1 = 1' : "COALESCE(visibility, 'public') <> 'dm'"})
         ORDER BY importance DESC, updated_at DESC LIMIT 8
-      `).all(sc, dayWindowStart);
+      `).all(...diaryScopes, dayWindowStart);
       const md = [
         `# ${todayStr} · ${isPriv ? '私聊日记' : '群聊日常纪要'} (${sc})`,
         '',

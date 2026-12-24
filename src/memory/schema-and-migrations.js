@@ -296,6 +296,7 @@ export function initSqliteMemorySchema(db, log = () => {}) {
     ['emotion_imprint_json', "TEXT NOT NULL DEFAULT '{}'"],
     ['milestones_json', "TEXT NOT NULL DEFAULT '[]'"],
     ['first_met_at', 'INTEGER NOT NULL DEFAULT 0'],
+    ['consolidated_at', 'INTEGER NOT NULL DEFAULT 0'],
   ]);
 
   // 旧库只替换一次触发器。计数和时间戳变化无需重写 FTS，保留已有分词数据。
