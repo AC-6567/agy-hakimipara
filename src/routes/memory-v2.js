@@ -48,6 +48,20 @@ export function createMemoryV2Routes(ctx) {
     log = () => {},
   } = ctx;
 
+  // 进程内记录 /api/memory-v2/flush 的无可用语料跳过状态与瞬时失败退避，避免坏候选长期霸占前 3 槽位饿死其他成员
+  const FLUSH_ERROR_BACKOFF_MS = 5 * 60_000;
+  const FLUSH_CACHE_LIMIT = 500;
+  const flushNoEventsState = new Map();
+  const flushErrorBackoff = new Map();
+  const putBoundedMap = (map, key, val) => {
+    map.delete(key);
+    map.set(key, val);
+    if (map.size > FLUSH_CACHE_LIMIT) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey !== undefined) map.delete(oldestKey);
+    }
+  };
+
   return async function handleMemoryV2Routes(req, _res, url, { readBody, sendJson }) {
     const cfg = getCfg();
 
@@ -760,9 +774,17 @@ export function createMemoryV2Routes(ctx) {
       if (/^wechat:/i.test(cleanGid)) return `wechat:group:${cleanGid.slice('wechat:'.length)}`;
       return `group:${cleanGid}`;
     };
-    const embedRecentMemberFacts = (gid, uid) => {
+    const embedRecentMemberFacts = (gid, uid, addedFacts = null) => {
       if (typeof embedSingleFactQuietly !== 'function') return;
       try {
+        if (Array.isArray(addedFacts) && addedFacts.length > 0) {
+          for (const f of addedFacts) {
+            if (f?.id && f?.content) {
+              void embedSingleFactQuietly(f.id, f.content);
+            }
+          }
+          return;
+        }
         const cleanGid = String(gid || '').trim();
         const cleanUid = String(uid || '').trim();
         const scopeNow = formatRouteMemberScope(cleanGid, cleanUid);
@@ -773,10 +795,8 @@ export function createMemoryV2Routes(ctx) {
         ]);
         const det = sqliteMemory.getMemberDetail({ groupId: cleanGid, userId: cleanUid });
         const list = isPriv ? (det?.dmFacts || []) : (det?.publicFacts || []);
-        for (const f of list.slice(0, 8)) {
-          if (f?.id && f?.content && validScopes.has(String(f.scope || ''))) {
-            void embedSingleFactQuietly(f.id, f.content);
-          }
+        for (const f of list.filter((x) => x?.id && x?.content && validScopes.has(String(x.scope || ''))).slice(0, 8)) {
+          void embedSingleFactQuietly(f.id, f.content);
         }
       } catch {}
     };
@@ -788,7 +808,7 @@ export function createMemoryV2Routes(ctx) {
         && (sc.backend !== 'openai-compatible' || Boolean(String(sc.openaiBaseUrl || '').trim()));
       let deepConsolidated = 0;
       let deepPendingProfiles = 0;
-      if (base?.ok && canUseLlm && typeof sqliteMemory.listProfiles === 'function') {
+      if (base?.ok && canUseLlm && (typeof sqliteMemory.listStaleProfilesForConsolidation === 'function' || typeof sqliteMemory.listProfiles === 'function')) {
         const autoSummaryRe = /^(?:私聊好友|私聊常联系好友|私聊认识的好友|高频互动活跃群友|熟识群友|群里冒泡群友|群聊成员)(?:（群内常称[^）]*）)?（累计 \d+ 条发言/;
         const isPrioritySummary = (p) => {
           const isPriv = p?.groupId === 'private' || p?.groupId === 'wechat:private';
@@ -800,37 +820,82 @@ export function createMemoryV2Routes(ctx) {
           const src = String((isPriv ? p?.dmSummarySource : p?.summarySource) || '');
           return src !== 'llm';
         };
-        const allCandidates = sqliteMemory.listProfiles({ limit: 120 })
-          .filter((p) => {
-            if ((Number(p?.msgCount) || 0) < 5) return false;
-            const isPriv = p?.groupId === 'private' || p?.groupId === 'wechat:private';
-            const src = String((isPriv ? p?.dmSummarySource : p?.summarySource) || '');
-            if (src === 'manual') return false;
-            const lastSeenAt = Number(p?.lastSeenAt) || 0;
-            const consolidatedAt = Number(p?.consolidatedAt) || 0;
-            return isPrioritySummary(p) || src !== 'llm' || (lastSeenAt > 0 && lastSeenAt > consolidatedAt);
-          })
-          .sort((a, b) => (
-            (Number(isPrioritySummary(b)) - Number(isPrioritySummary(a)))
-            || (Number(isNeedsUpgrade(b)) - Number(isNeedsUpgrade(a)))
-            || ((Number(a?.consolidatedAt) || 0) - (Number(b?.consolidatedAt) || 0))
-            || ((Number(b?.lastSeenAt) || 0) - (Number(a?.lastSeenAt) || 0))
-          ));
-        const candidates = allCandidates.slice(0, 3);
-        for (const p of candidates) {
+        const profileKeyOf = (p) => `${String(p?.groupId || '')}:${String(p?.userId || '')}`;
+        const isErrorBackedOff = (p, nowTs) => {
+          const entry = flushErrorBackoff.get(profileKeyOf(p));
+          if (!entry) return false;
+          const curSeen = Number(p?.lastSeenAt) || 0;
+          if (curSeen > entry.lastSeenAt || (nowTs - entry.attemptedAt) >= FLUSH_ERROR_BACKOFF_MS) {
+            flushErrorBackoff.delete(profileKeyOf(p));
+            return false;
+          }
+          return true;
+        };
+        const collectFlushCandidates = (nowTs) => {
+          const rawList = typeof sqliteMemory.listStaleProfilesForConsolidation === 'function'
+            ? sqliteMemory.listStaleProfilesForConsolidation({ minMsgCount: 5 })
+            : sqliteMemory.listProfiles({ limit: 300 }).filter((p) => {
+                if ((Number(p?.msgCount) || 0) < 5) return false;
+                const isPriv = p?.groupId === 'private' || p?.groupId === 'wechat:private';
+                const src = String((isPriv ? p?.dmSummarySource : p?.summarySource) || '');
+                if (src === 'manual') return false;
+                const lastSeenAt = Number(p?.lastSeenAt) || 0;
+                const consolidatedAt = Number(p?.consolidatedAt) || 0;
+                return isPrioritySummary(p) || src !== 'llm' || (lastSeenAt > 0 && lastSeenAt > consolidatedAt);
+              });
+          return rawList
+            .filter((p) => {
+              const key = profileKeyOf(p);
+              const skipEntry = flushNoEventsState.get(key);
+              if (skipEntry) {
+                const curSeen = Number(p?.lastSeenAt) || 0;
+                if (curSeen <= skipEntry.lastSeenAt) return false;
+                flushNoEventsState.delete(key);
+              }
+              return true;
+            })
+            .sort((a, b) => (
+              (Number(isErrorBackedOff(a, nowTs)) - Number(isErrorBackedOff(b, nowTs)))
+              || (Number(isPrioritySummary(b)) - Number(isPrioritySummary(a)))
+              || (Number(isNeedsUpgrade(b)) - Number(isNeedsUpgrade(a)))
+              || ((Number(a?.consolidatedAt) || 0) - (Number(b?.consolidatedAt) || 0))
+              || ((Number(b?.lastSeenAt) || 0) - (Number(a?.lastSeenAt) || 0))
+            ));
+        };
+
+        const allCandidates = collectFlushCandidates(Date.now());
+        const MAX_LLM_ATTEMPTS = 3;
+        const MAX_SCAN = Math.min(allCandidates.length, 200);
+        let llmAttempts = 0;
+        for (let i = 0; i < MAX_SCAN && llmAttempts < MAX_LLM_ATTEMPTS; i += 1) {
+          const p = allCandidates[i];
+          const key = profileKeyOf(p);
           try {
             const cr = await sqliteMemory.consolidateMemberAsync({
               groupId: p.groupId,
               userId: p.userId,
+              requireLlmEvents: true,
               llmConsolidate: (args) => semanticAux.consolidateMemberProfileWithLlm(args),
             });
+            if (cr?.insufficientEvents) {
+              putBoundedMap(flushNoEventsState, key, { lastSeenAt: Number(p.lastSeenAt) || 0 });
+              continue;
+            }
+            llmAttempts += 1;
             if (cr?.ok && cr.mode === 'llm') {
               deepConsolidated += 1;
-              if (cr.factsAdded > 0) embedRecentMemberFacts(p.groupId, p.userId);
+              flushNoEventsState.delete(key);
+              flushErrorBackoff.delete(key);
+              if (cr.factsAdded > 0) embedRecentMemberFacts(p.groupId, p.userId, cr.addedFacts);
+            } else {
+              putBoundedMap(flushErrorBackoff, key, { attemptedAt: Date.now(), lastSeenAt: Number(p.lastSeenAt) || 0 });
             }
-          } catch {}
+          } catch {
+            llmAttempts += 1;
+            putBoundedMap(flushErrorBackoff, key, { attemptedAt: Date.now(), lastSeenAt: Number(p.lastSeenAt) || 0 });
+          }
         }
-        deepPendingProfiles = Math.max(0, allCandidates.length - deepConsolidated);
+        deepPendingProfiles = collectFlushCandidates(Date.now()).length;
       }
       if (base?.sleep && deepConsolidated > 0) {
         base.sleep.updatedProfiles = (Number(base.sleep.updatedProfiles) || 0) + deepConsolidated;
@@ -1039,14 +1104,20 @@ export function createMemoryV2Routes(ctx) {
       const useSemantic = body?.ruleOnly !== true
         && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
         && (sc.backend !== 'openai-compatible' || Boolean(String(sc.openaiBaseUrl || '').trim()));
+      const targetGroupId = String(body?.groupId || '').trim();
+      const targetUserId = String(body?.userId || '').trim();
       const res = await sqliteMemory.consolidateMemberAsync({
-        groupId: String(body?.groupId || '').trim(),
-        userId: String(body?.userId || '').trim(),
+        groupId: targetGroupId,
+        userId: targetUserId,
         forceOverwrite: body?.forceOverwrite === true,
+        allowBootstrapPrivate: true,
         llmConsolidate: useSemantic ? (args) => semanticAux.consolidateMemberProfileWithLlm(args) : null,
       });
+      if (res?.ok && targetGroupId === 'private' && targetUserId) {
+        undismissFriendProfile(targetUserId);
+      }
       if (res?.ok && res.factsAdded > 0) {
-        embedRecentMemberFacts(body?.groupId, body?.userId);
+        embedRecentMemberFacts(targetGroupId, targetUserId, res.addedFacts);
       }
       sendJson(res, res.ok ? 200 : 400);
       return true;

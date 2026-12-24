@@ -9,6 +9,11 @@ import { createSemanticAuxClient } from '../src/semantic-backend.js';
 
 const DUMMY_ORIGIN = ['ht' + 'tp:', '', '127.0.0.1:3120'].join('/');
 
+function safeCloseAndClean(mem, tmpDir) {
+  try { mem?.close(); } catch {}
+  try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 }); } catch {}
+}
+
 async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body = {}, headers = {} } = {}) {
   let statusCode = 200;
   let payload = null;
@@ -27,9 +32,11 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
 // 1. Backwards-compatible migration: legacy member_profiles without consolidated_at auto-upgrades cleanly
 {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-mem-mig-'));
+  let mem = null;
+  let rawDb = null;
   try {
     const legacyDbPath = path.join(tmpDir, 'memory-v2.sqlite');
-    const rawDb = new DatabaseSync(legacyDbPath);
+    rawDb = new DatabaseSync(legacyDbPath);
     rawDb.exec(`
       CREATE TABLE member_profiles (
         group_id TEXT NOT NULL,
@@ -48,24 +55,26 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
       VALUES ('10086', '50001', '老群友', '旧库已有摘要', 12, 1700000000000, 1700000000000);
     `);
     rawDb.close();
+    rawDb = null;
 
-    const mem = createSqliteMemoryEngine({ stateDir: tmpDir, log: () => {} });
+    mem = createSqliteMemoryEngine({ stateDir: tmpDir, log: () => {} });
     const prof = mem.listProfiles({ groupId: '10086' }).find((p) => p.userId === '50001');
     assert.ok(prof, '旧库迁移后应保留已有画像记录');
     assert.equal(prof.consolidatedAt, 0, '旧库自动补齐 consolidated_at 默认应为 0');
     const det = mem.getMemberDetail({ groupId: '10086', userId: '50001' });
     assert.equal(det.profile?.consolidatedAt, 0, 'getMemberDetail 应暴露 consolidatedAt');
-    mem.close();
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    try { rawDb?.close(); } catch {}
+    safeCloseAndClean(mem, tmpDir);
   }
 }
 
 // 2. POST /api/memory-v2/flush: uses consolidated_at (not impossible lastSeenAt > updatedAt), round-robins across >3 stale profiles, includes private, and skips fresh/manual
 {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-mem-flush-'));
+  let mem = null;
   try {
-    const mem = createSqliteMemoryEngine({ stateDir: tmpDir, log: () => {} });
+    mem = createSqliteMemoryEngine({ stateDir: tmpDir, log: () => {} });
     const now = Date.now();
     const targets = [
       { groupId: '10086', userId: '51001', scope: 'qq:group:10086', nick: '甲群友', topic: '机械键盘' },
@@ -87,7 +96,6 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
           ts: now - 3_600_000 + i * 10_000 + m * 1000,
         });
       }
-      // First LLM consolidation at T - 30min so summary_source / dm_summary_source === 'llm'
       await mem.consolidateMemberAsync({
         groupId: t.groupId,
         userId: t.userId,
@@ -102,8 +110,6 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
           relations: [],
         }),
       });
-      // New message arrives AFTER consolidation: recordEvent sets BOTH last_seen_at & updated_at = T - 60s
-      // Previously lastSeenAt > updatedAt was always false; now lastSeenAt > consolidatedAt must be true!
       mem.recordEvent({
         scope: t.scope,
         groupId: t.groupId === 'private' ? '' : t.groupId,
@@ -115,7 +121,6 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
       });
     }
 
-    // Add a manual-summary member who should still be skipped by flush
     for (let m = 0; m < 6; m += 1) {
       mem.recordEvent({
         scope: 'qq:group:10086',
@@ -159,14 +164,12 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
       sanitizeDisplayName: (s) => String(s || '').trim(),
     });
 
-    // Verify every target currently has lastSeenAt === updatedAt (the old bug!) yet lastSeenAt > consolidatedAt
     for (const t of targets) {
       const p = mem.listProfiles({ groupId: t.groupId }).find((x) => x.userId === t.userId);
       assert.equal(p.lastSeenAt, p.updatedAt, '新消息后 lastSeenAt 与 updatedAt 相等，旧条件必失效');
       assert.ok(p.lastSeenAt > p.consolidatedAt, '新消息后 lastSeenAt 必须大于 consolidatedAt');
     }
 
-    // Flush #1: picks first 3 stale profiles (sorted by consolidatedAt ASC)
     const f1 = await invokeMemoryRoute(handler, { method: 'POST', pathname: '/api/memory-v2/flush' });
     assert.equal(f1.statusCode, 200);
     assert.equal(f1.payload.ok, true);
@@ -174,7 +177,6 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
     assert.equal(f1.payload.deepPendingProfiles, 2, '第 1 次后应提示仍有 2 位待继续消化');
     assert.ok(embeddedIds.length >= 3, 'flush 新增的事实应静默触发向量同步');
 
-    // Flush #2: picks remaining 2 stale profiles (including private:51005!)
     const f2 = await invokeMemoryRoute(handler, { method: 'POST', pathname: '/api/memory-v2/flush' });
     assert.equal(f2.payload.deepConsolidated, 2, '第 2 次消化积压应轮转消化剩余 2 位（含私聊画像）');
     assert.equal(f2.payload.deepPendingProfiles, 0, '全部消化完后待处理数应归零');
@@ -182,12 +184,10 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
     assert.ok(!seenByFlush.includes('10086:51099'), '手写摘要成员应保持不被 flush 覆盖');
     assert.equal(new Set(seenByFlush).size, 5, '两轮共应不重不漏覆盖全部 5 位成员');
 
-    // Flush #3: no new messages -> 0 LLM consolidations
     const f3 = await invokeMemoryRoute(handler, { method: 'POST', pathname: '/api/memory-v2/flush' });
     assert.equal(f3.payload.deepConsolidated, 0, '无新发言时再次消化积压不应重复消耗 LLM');
     assert.equal(f3.payload.deepPendingProfiles, 0);
 
-    // Record a brand new message for private:51005 -> becomes stale again
     mem.recordEvent({
       scope: 'qq:private:51005',
       userId: '51005',
@@ -200,7 +200,6 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
     assert.equal(f4.payload.deepConsolidated, 1, '新增私聊发言后消化积压应重新命中该私聊画像');
     assert.equal(seenByFlush.at(-1), 'private:51005');
 
-    // Verify LLM error fallback does NOT advance consolidated_at
     const beforeFail = mem.listProfiles({ groupId: 'private' }).find((x) => x.userId === '51005').consolidatedAt;
     const failRes = await mem.consolidateMemberAsync({
       groupId: 'private',
@@ -212,20 +211,18 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
     assert.equal(failRes.mode, 'rule');
     const afterFail = mem.listProfiles({ groupId: 'private' }).find((x) => x.userId === '51005').consolidatedAt;
     assert.equal(afterFail, beforeFail, 'LLM 异常降级为规则时不得推进 consolidated_at，避免掩盖待整理状态');
-
-    mem.close();
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    safeCloseAndClean(mem, tmpDir);
   }
 }
 
 // 3. Private context bundle, qq:private: compatibility, WeChat isolation, Wiki dm_relation & daily diary facts
 {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-mem-priv-ctx-'));
+  let mem = null;
   try {
-    const mem = createSqliteMemoryEngine({ stateDir: tmpDir, log: () => {} });
+    mem = createSqliteMemoryEngine({ stateDir: tmpDir, log: () => {} });
     const now = Date.now();
-    // Seed QQ private conversation using modern `qq:private:` scope (both user & bot messages!)
     const qqMsgs = [
       { uid: '52001', nick: '测试好友', self: false, text: '我最近一直在学 Rust 异步编程' },
       { uid: '99999', nick: '哈基米', self: true, text: '哇，你是在用 tokio 写服务端吗？' },
@@ -247,7 +244,6 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
         ts: now - 600_000 + idx * 10_000,
       });
     });
-    // Seed WeChat private conversation with same numeric UID to confirm strict isolation
     mem.recordEvent({
       scope: 'wechat:private:52001',
       userId: '52001',
@@ -256,7 +252,6 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
       isSelf: false,
       ts: now - 100_000,
     });
-    // Existing DM fact saved with qq:private: prefix & empty ownerUid
     mem.addFact({
       scope: 'qq:private:52001',
       visibility: 'dm',
@@ -295,10 +290,10 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
     assert.equal(cons.ok, true);
     assert.equal(cons.mode, 'llm');
     assert.equal(cons.factsAdded, 2);
+    assert.equal(cons.addedFacts?.length, 2, 'consolidateMember 应返回 addedFacts 供精准向量嵌入');
     assert.ok(captured.dialogueEvents.some((e) => e.isSelf && e.text.includes('tokio')), '送入 LLM 的私聊上下文应包含完整问答链路');
     assert.ok(captured.existingFacts.some((f) => f.content.includes('命令行终端工具')), 'existingFacts 应兼容 qq:private: 前缀的已有私聊事实');
 
-    // Rebuild Wiki & check member Wiki dm_relation + qq:private diary factCount
     mem.rebuildWikiPages({ nowMs: now });
     const memberWiki = mem.getWikiPage('member:private:52001');
     assert.ok(memberWiki, '应生成私聊成员 Wiki 页');
@@ -308,7 +303,6 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
     assert.ok(diaries.length >= 1, '应生成 qq:private 每日私聊日记');
     assert.ok(diaries[0].factCount >= 2, `私聊日记应跨前缀统计到当日沉淀的 private: 事实，实际=${diaries[0].factCount}`);
 
-    // Semantic backend prompt scene label must distinguish WeChat private / WeChat group
     const seenPrompts = [];
     const semClient = createSemanticAuxClient({
       getConfig: () => ({ backend: 'antigravity', enabled: true }),
@@ -331,28 +325,43 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
     });
     assert.ok(seenPrompts[0].includes('场景=微信私聊'), 'wechat:private 场景标签应为「微信私聊」而非 QQ群');
     assert.ok(seenPrompts[1].includes('场景=微信群(80001)'), 'wechat:<gid> 场景标签应为「微信群(...)」而非 QQ群');
-
-    mem.close();
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    safeCloseAndClean(mem, tmpDir);
   }
 }
 
-// 4. Dedicated private consolidation route: clean error when no private history; auto-bootstrap when private raw_events exist; group upsert preserves dm_summary_source='llm'
+// 4. Dedicated private consolidation route: clean error when no private history; auto-bootstrap inherits merged affection & lock; group upsert source tags stay accurate
 {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-mem-priv-btn-'));
+  let mem = null;
   try {
-    const mem = createSqliteMemoryEngine({ stateDir: tmpDir, log: () => {} });
+    mem = createSqliteMemoryEngine({
+      stateDir: tmpDir,
+      log: () => {},
+      affectionConfig: { enabled: true, mergeAllUserAffection: true },
+    });
     const now = Date.now();
-    // User 53001 only chatted in group 10086, never in DM
     mem.recordEvent({ scope: 'qq:group:10086', groupId: '10086', userId: '53001', nickname: '纯群友', text: '我在群里冒个泡', isSelf: false, ts: now });
 
-    // User 53002 has a bot-only/migrated DM event without a private member_profiles row yet
+    // User 53002 has a locked high-affinity group row + private raw_events, but private profile row was removed
+    mem.recordEvent({ scope: 'qq:group:10086', groupId: '10086', userId: '53002', nickname: '新私聊友', text: '群里聊得很开心', isSelf: false, ts: now - 30_000 });
+    mem.setMemberAffection({
+      groupId: '10086',
+      userId: '53002',
+      nickname: '新私聊友',
+      affinity: 78,
+      trust: 45,
+      intimacy: 62,
+      locked: true,
+      note: '铁哥们锁定',
+      nowMs: now - 25_000,
+    });
     mem.recordEvent({ scope: 'qq:private:53002', userId: '99999', nickname: '哈基米', text: '欢迎找我私聊呀', isSelf: true, ts: now - 20_000 });
     mem.recordEvent({ scope: 'qq:private:53002', userId: '53002', nickname: '新私聊友', text: '我平时喜欢喝乌龙茶和拼乐高', isSelf: false, ts: now - 10_000 });
-    mem.deleteProfile({ groupId: 'private', userId: '53002' }); // Simulate missing private row while raw_events still exist
+    mem.deleteProfile({ groupId: 'private', userId: '53002' });
 
     const embedded = [];
+    const undismissed = [];
     const handler = createMemoryV2Routes({
       getCfg: () => ({ semanticAux: { backend: 'antigravity' }, allow: { groups: ['10086'] } }),
       ROOT: tmpDir,
@@ -373,11 +382,11 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
         }),
       },
       embedSingleFactQuietly: (id) => { embedded.push(id); },
+      undismissFriendProfile: (uid) => { undismissed.push(uid); return true; },
       getMemContactsCached: async () => ({ friends: [], friendMap: new Map(), groupMap: new Map(), dismissedFriendUids: new Set() }),
       sanitizeDisplayName: (s) => String(s || '').trim(),
     });
 
-    // Case A: no private history -> clear 400 error message
     const noHist = await invokeMemoryRoute(handler, {
       method: 'POST',
       pathname: '/api/memory-v2/member-consolidate',
@@ -388,7 +397,6 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
     assert.equal(noHist.payload.reason, 'no_private_history');
     assert.match(noHist.payload.error, /暂无私聊互动记录/);
 
-    // Case B: missing private profile row but private raw_events exist -> auto-bootstraps & consolidates via LLM
     const bootRes = await invokeMemoryRoute(handler, {
       method: 'POST',
       pathname: '/api/memory-v2/member-consolidate',
@@ -399,13 +407,39 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
     assert.equal(bootRes.payload.mode, 'llm');
     assert.equal(bootRes.payload.factsAdded, 1);
     assert.equal(embedded.length, 1);
+    assert.ok(undismissed.includes('53002'), '主动点击整理私聊画像成功后应解除隐藏好友标记');
 
-    // Case C: saving group profile with unchanged dmSummary/dmRelation must NOT pollute dm_summary_source as 'manual'
-    mem.recordEvent({ scope: 'qq:group:10086', groupId: '10086', userId: '53002', nickname: '新私聊友', text: '群里也打个招呼', isSelf: false, ts: now });
+    // Bootstrapped private row MUST inherit merged affinity/trust/intimacy/locked from group row
     const privBefore = mem.listProfiles({ groupId: 'private' }).find((p) => p.userId === '53002');
+    assert.equal(privBefore.affinity, 78, '补建私聊行必须继承已合并好感度');
+    assert.equal(privBefore.trust, 45, '补建私聊行必须继承信任度');
+    assert.equal(privBefore.intimacy, 62, '补建私聊行必须继承亲密度');
+    assert.equal(privBefore.affinityLocked, true, '补建私聊行必须继承好感锁定状态');
     assert.equal(privBefore.dmSummarySource, 'llm');
     assert.equal(privBefore.dmRelationSource, 'llm');
 
+    // Saving a new group row with ONLY dmNickname (omitting dmSummary/dmRelation) must NOT inherit privCur sources onto empty values
+    mem.upsertProfile({
+      groupId: '10087',
+      userId: '53002',
+      nickname: '新私聊友',
+      dmNickname: '茶友',
+    });
+    const newGrp = mem.listProfiles({ groupId: '10087' }).find((p) => p.userId === '53002');
+    assert.equal(newGrp.dmSummary, '');
+    assert.equal(newGrp.dmSummarySource, '', '新建群行未传 dmSummary 时不得继承私聊行来源标签');
+    assert.equal(newGrp.dmRelationSource, '', '新建群行未传 dmRelation 时不得继承私聊行来源标签');
+
+    // Updating existing group row with ONLY dmNickname must keep cur's empty dm_summary_source rather than inheriting privCur's
+    mem.upsertProfile({
+      groupId: '10087',
+      userId: '53002',
+      dmNickname: '茶友二号',
+    });
+    const updGrp = mem.listProfiles({ groupId: '10087' }).find((p) => p.userId === '53002');
+    assert.equal(updGrp.dmSummarySource, '', '更新群行未传 dmSummary 时不得错用私聊行来源标签');
+
+    // Saving group profile with unchanged dmSummary/dmRelation must NOT pollute dm_summary_source as 'manual'
     mem.upsertProfile({
       groupId: '10086',
       userId: '53002',
@@ -420,7 +454,6 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
     assert.equal(grpAfter.dmRelationSource, 'llm', '群页保存未修改的私聊关系不应污染群行 dm_relation_source 为 manual');
     assert.equal(privAfter.dmSummarySource, 'llm', '私聊权威行 dm_summary_source 应保持 llm');
 
-    // Editing dmSummary explicitly still marks manual on both rows
     mem.upsertProfile({
       groupId: '10086',
       userId: '53002',
@@ -430,14 +463,319 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
     const privManual = mem.listProfiles({ groupId: 'private' }).find((p) => p.userId === '53002');
     assert.equal(grpManual.dmSummarySource, 'manual');
     assert.equal(privManual.dmSummarySource, 'manual');
-
-    mem.close();
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    safeCloseAndClean(mem, tmpDir);
   }
 }
 
-// 5. Frontend contract: dedicated private consolidation button in DM card & clearer flush toast
+// 5. Deleting a private profile mid-flight or before DLQ replay must NEVER resurrect the deleted profile
+{
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-mem-del-guard-'));
+  let mem = null;
+  try {
+    mem = createSqliteMemoryEngine({ stateDir: tmpDir, log: () => {} });
+    const now = Date.now();
+    mem.recordEvent({ scope: 'qq:private:54001', userId: '54001', nickname: '待删好友', text: '平时喜欢在公园散步拍猫', isSelf: false, ts: now - 10_000 });
+    assert.ok(mem.listProfiles({ groupId: 'private' }).some((p) => p.userId === '54001'));
+
+    // Case A: profile deleted while LLM request is in-flight -> commit refuses to recreate row
+    const midDelRes = await mem.consolidateMemberAsync({
+      groupId: 'private',
+      userId: '54001',
+      nowMs: now,
+      allowBootstrapPrivate: true,
+      llmConsolidate: async () => {
+        mem.deleteProfile({ groupId: 'private', userId: '54001' });
+        return {
+          relation: '爱拍猫的好友',
+          aliases: [],
+          tags: ['拍猫'],
+          summary: '喜欢在公园散步拍猫的好友。',
+          facts: [],
+          jokes: [],
+          relations: [],
+        };
+      },
+    });
+    assert.equal(midDelRes.ok, false, 'LLM 等待期间档案被删除后提交阶段必须拒绝复活写入');
+    assert.equal(midDelRes.reason, 'profile_not_found');
+    assert.ok(!mem.listProfiles({ groupId: 'private' }).some((p) => p.userId === '54001'), '已删除的私聊档案严禁被提交阶段复活');
+
+    // Case B: DLQ replay after profile deletion must NOT resurrect deleted row
+    mem.recordEvent({ scope: 'qq:private:54002', userId: '54002', nickname: '死信好友', text: '晚上习惯听播客做拉伸', isSelf: false, ts: now - 5_000 });
+    const dlqFail = await mem.consolidateMemberAsync({
+      groupId: 'private',
+      userId: '54002',
+      nowMs: now,
+      llmConsolidate: async () => { throw new Error('temporary outage'); },
+    });
+    assert.ok(dlqFail.dlqId > 0, '失败任务应进入 DLQ');
+    mem.deleteProfile({ groupId: 'private', userId: '54002' });
+    await mem.replayAllPendingDlq({
+      llmMemberConsolidate: async () => ({
+        relation: '播客好友',
+        aliases: [],
+        tags: ['播客'],
+        summary: '晚上听播客做拉伸。',
+        facts: [],
+        jokes: [],
+        relations: [],
+      }),
+    });
+    assert.ok(!mem.listProfiles({ groupId: 'private' }).some((p) => p.userId === '54002'), '后台 DLQ 重放严禁复活用户已删除的私聊档案');
+  } finally {
+    safeCloseAndClean(mem, tmpDir);
+  }
+}
+
+// 6. Empty filtered input, semantic-backend skipped short-circuit, and hollow LLM object must NOT advance consolidated_at
+{
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-mem-empty-llm-'));
+  let mem = null;
+  try {
+    mem = createSqliteMemoryEngine({ stateDir: tmpDir, log: () => {} });
+    const now = Date.now();
+    // Profile exists, but only bot replies remain in raw_events (stripped by anti-feedback firewall)
+    mem.upsertProfile({ groupId: 'private', userId: '55001', nickname: '无自述好友', dmSummary: '旧摘要内容' });
+    mem.recordEvent({ scope: 'qq:private:55001', userId: '99999', nickname: '哈基米', text: '早上好呀今天天气不错', isSelf: true, ts: now - 20_000 });
+    mem.recordEvent({ scope: 'qq:private:55001', userId: '99999', nickname: '哈基米', text: '记得按时吃午饭哦', isSelf: true, ts: now - 10_000 });
+
+    let llmCalls = 0;
+    const filteredOut = await mem.consolidateMemberAsync({
+      groupId: 'private',
+      userId: '55001',
+      nowMs: now,
+      llmConsolidate: async () => {
+        llmCalls += 1;
+        return { relation: '', aliases: [], tags: [], summary: '', facts: [], jokes: [], relations: [] };
+      },
+    });
+    assert.equal(llmCalls, 0, '防反馈防火墙滤空对话后不得再无谓调用 LLM');
+    assert.equal(filteredOut.mode, 'rule');
+    assert.equal(filteredOut.insufficientEvents, true);
+    assert.equal(filteredOut.consolidatedAt, 0, '过滤后无有效输入时不得推进 consolidated_at');
+
+    // Semantic backend empty short-circuit must tag skipped: true
+    const semClient = createSemanticAuxClient({
+      getConfig: () => ({ backend: 'antigravity', enabled: true }),
+      antigravityChatFn: async () => { throw new Error('should not be invoked'); },
+    });
+    const shortRes = await semClient.consolidateMemberProfileWithLlm({
+      groupId: 'private',
+      userId: '55001',
+      messages: [],
+      dialogueEvents: [],
+    });
+    assert.equal(shortRes.skipped, true, '空输入短路必须标记 skipped: true');
+
+    // Hollow LLM response (all fields empty) on a profile with real events must NOT advance consolidated_at
+    mem.recordEvent({ scope: 'qq:private:55002', userId: '55002', nickname: '空返回好友', text: '最近在练羽毛球反手高远球', isSelf: false, ts: now - 5_000 });
+    const hollowRes = await mem.consolidateMemberAsync({
+      groupId: 'private',
+      userId: '55002',
+      nowMs: now,
+      llmConsolidate: async () => ({
+        relation: '',
+        aliases: [],
+        tags: [],
+        summary: '',
+        facts: [],
+        jokes: [],
+        relations: [],
+      }),
+    });
+    assert.equal(hollowRes.mode, 'rule', '模型返回全空对象不得记为 LLM 整理成功');
+    assert.equal(hollowRes.consolidatedAt, 0, '模型返回全空对象不得推进 consolidated_at');
+  } finally {
+    safeCloseAndClean(mem, tmpDir);
+  }
+}
+
+// 7. Direct addedFacts embedding catches lower-importance new DM facts even when >8 high-importance DM facts already exist
+{
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-mem-embed-dm-'));
+  let mem = null;
+  try {
+    mem = createSqliteMemoryEngine({ stateDir: tmpDir, log: () => {} });
+    const now = Date.now();
+    mem.recordEvent({ scope: 'qq:private:56001', userId: '56001', nickname: '多事实好友', text: '昨天买了一把折叠伞放在通勤包里', isSelf: false, ts: now - 5_000 });
+    for (let i = 0; i < 10; i += 1) {
+      mem.addFact({
+        scope: 'private:56001',
+        ownerUid: '56001',
+        visibility: 'dm',
+        category: '生活',
+        content: `已有高权重私聊长期事实编号${i + 1}：常年坚持早起运动`,
+        importance: 5,
+        nowMs: now - 100_000 + i * 1000,
+      });
+    }
+    const embeddedContents = [];
+    const handler = createMemoryV2Routes({
+      getCfg: () => ({ semanticAux: { backend: 'antigravity' }, allow: { groups: [] } }),
+      ROOT: tmpDir,
+      readConfigObject: () => ({}),
+      atomicWriteJson: () => {},
+      botPermissions: {},
+      silenceJudge: {},
+      sqliteMemory: mem,
+      semanticAux: {
+        consolidateMemberProfileWithLlm: async () => ({
+          relation: '通勤常聊日常的好友',
+          aliases: [],
+          tags: ['通勤'],
+          summary: '生活规律、注重通勤细节的私聊好友。',
+          facts: [{ content: '昨天买了一把折叠伞放在通勤包里', kind: 'episodic', category: '生活', importance: 2 }],
+          jokes: [],
+          relations: [],
+        }),
+      },
+      embedSingleFactQuietly: (_id, content) => { embeddedContents.push(content); },
+      getMemContactsCached: async () => ({ friends: [], friendMap: new Map(), groupMap: new Map(), dismissedFriendUids: new Set() }),
+      sanitizeDisplayName: (s) => String(s || '').trim(),
+    });
+    const res = await invokeMemoryRoute(handler, {
+      method: 'POST',
+      pathname: '/api/memory-v2/member-consolidate',
+      body: { groupId: 'private', userId: '56001' },
+    });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.payload.factsAdded, 1);
+    assert.ok(
+      embeddedContents.some((c) => c.includes('折叠伞')),
+      `新增低权重私聊事实不得被前 8 条高权重旧事实挤掉向量同步，实际=${JSON.stringify(embeddedContents)}`,
+    );
+  } finally {
+    safeCloseAndClean(mem, tmpDir);
+  }
+}
+
+// 8. /api/memory-v2/flush full-table scan (>120 rows), insufficientEvents non-starvation, error backoff deprioritization, and mid-flight message pending accuracy
+{
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-mem-flush-scale-'));
+  let mem = null;
+  try {
+    mem = createSqliteMemoryEngine({ stateDir: tmpDir, log: () => {} });
+    const now = Date.now();
+
+    // Seed 122 already-fresh high-affinity profiles (would previously fill up listProfiles({ limit: 120 })!)
+    for (let i = 0; i < 122; i += 1) {
+      const uid = String(60000 + i);
+      mem.upsertProfile({
+        groupId: '10086',
+        userId: uid,
+        nickname: `高好感群友${i}`,
+        summary: `已整理完成的高好感群友${i}`,
+        affinity: 80,
+        nowMs: now - 10_000,
+      });
+      // Mark as fresh LLM-consolidated via manual SQL? Use recordEvent + consolidate or mark manual so they stay out of stale set
+      mem.upsertProfile({
+        groupId: '10086',
+        userId: uid,
+        summary: `管理员锁定的高好感群友${i}`,
+        affinity: 80,
+        nowMs: now - 10_000,
+      });
+    }
+
+    // Seed 3 trimmed-event ghost profiles (msg_count >= 5, consolidated_at = 0, ZERO raw_events!)
+    for (let i = 0; i < 3; i += 1) {
+      const uid = String(61000 + i);
+      for (let m = 0; m < 6; m += 1) {
+        mem.recordEvent({ scope: 'qq:group:10086', groupId: '10086', userId: uid, nickname: `裁剪旧友${i}`, text: `旧消息${m}`, isSelf: false, ts: now - 100_000 + m * 100 });
+      }
+    }
+    // Trim away ghost raw_events directly to simulate maxRawEvents pruning
+    const rawDb = new DatabaseSync(mem.dbPath);
+    try {
+      rawDb.exec(`DELETE FROM raw_events WHERE user_id IN ('61000', '61001', '61002')`);
+    } finally {
+      rawDb.close();
+    }
+
+    // Seed 4 real low-affinity stale profiles BEYOND top 120: 62001..62003 fail transiently on flush #1, 62004 succeeds on flush #2!
+    const realUids = ['62001', '62002', '62003', '62004'];
+    for (let i = 0; i < realUids.length; i += 1) {
+      const uid = realUids[i];
+      for (let m = 0; m < 6; m += 1) {
+        mem.recordEvent({
+          scope: 'qq:group:10086',
+          groupId: '10086',
+          userId: uid,
+          nickname: `低好感待整理${i}`,
+          text: `我最近在研究烘焙面包配方第${m + 1}条`,
+          isSelf: false,
+          ts: now - 200_000 - i * 5000 + m * 100,
+        });
+      }
+    }
+
+    let failFirstThree = true;
+    let injectMidFlightFor62004 = false;
+    const calledUids = [];
+    const handler = createMemoryV2Routes({
+      getCfg: () => ({ semanticAux: { backend: 'antigravity' }, allow: { groups: ['10086'] } }),
+      ROOT: tmpDir,
+      readConfigObject: () => ({}),
+      atomicWriteJson: () => {},
+      botPermissions: {},
+      silenceJudge: {},
+      sqliteMemory: mem,
+      semanticAux: {
+        consolidateMemberProfileWithLlm: async ({ userId }) => {
+          calledUids.push(userId);
+          if (failFirstThree && ['62001', '62002', '62003'].includes(userId)) {
+            throw new Error('transient rate limit');
+          }
+          if (injectMidFlightFor62004 && userId === '62004') {
+            mem.recordEvent({
+              scope: 'qq:group:10086',
+              groupId: '10086',
+              userId: '62004',
+              nickname: '低好感待整理3',
+              text: '刚出炉又烤了一个法棍想分享给大家',
+              isSelf: false,
+              ts: Date.now() + 2000,
+            });
+          }
+          return {
+            relation: '爱研究烘焙的群友',
+            aliases: [],
+            tags: ['烘焙'],
+            summary: '平时热衷研究烘焙面包配方的活跃群友。',
+            facts: [],
+            jokes: [],
+            relations: [],
+          };
+        },
+      },
+      getMemContactsCached: async () => ({ friends: [], friendMap: new Map(), groupMap: new Map(), dismissedFriendUids: new Set() }),
+      sanitizeDisplayName: (s) => String(s || '').trim(),
+    });
+
+    // Flush #1: must scan past top-120 AND skip 3 trimmed-event ghosts (0 LLM slots consumed!) to attempt 3 real profiles
+    const r1 = await invokeMemoryRoute(handler, { method: 'POST', pathname: '/api/memory-v2/flush' });
+    assert.equal(r1.statusCode, 200);
+    assert.equal(r1.payload.deepConsolidated, 0);
+    assert.equal(r1.payload.deepPendingProfiles, 4, '3 个裁剪无语料幽灵应被跳过且不计入剩余，4 个真实待整理成员应准确保留在剩余数中');
+    assert.equal(calledUids.length, 3, '无语料旧档案不得占用 3 个 LLM 名额');
+
+    // Flush #2: transient-error profiles are deprioritized so 62004 runs FIRST and is NOT starved!
+    failFirstThree = false;
+    injectMidFlightFor62004 = true;
+    const prevCount = calledUids.length;
+    const r2 = await invokeMemoryRoute(handler, { method: 'POST', pathname: '/api/memory-v2/flush' });
+    assert.equal(calledUids[prevCount], '62004', '上次瞬时失败的候选应退避靠后，第 4 位健康候选必须优先获得处理机会');
+    assert.equal(r2.payload.deepConsolidated, 3);
+    // 62004 received a new message mid-flight (ts > consolidatedAt), plus 1 remaining from 62001..62003 => 2 pending!
+    assert.equal(r2.payload.deepPendingProfiles, 2, '等待 LLM 期间收到新消息的成员必须在整理后重新计入 deepPendingProfiles');
+  } finally {
+    safeCloseAndClean(mem, tmpDir);
+  }
+}
+
+// 9. Frontend contracts: dedicated private consolidation button, flush pending toast even when deepCnt=0, and merged-card same-platform DM binding
 {
   const memJs = fs.readFileSync(path.resolve('public/views/memory.js'), 'utf8');
   const auditJs = fs.readFileSync(path.resolve('public/views/memory-audit-wiki.js'), 'utf8');
@@ -445,7 +783,9 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
   assert.ok(memJs.includes('⚡ 整理私聊画像') && memJs.includes('⚡ 整理群聊画像'), '群聊与私聊画像整理按钮文案应明确区分作用域');
   assert.ok(memJs.includes("const dmGroupId = String(prof.groupId || '').toLowerCase().startsWith('wechat:') ? 'wechat:private' : 'private';"), '私聊整理按钮与私聊事实写入应按平台区分 private 与 wechat:private');
   assert.ok(memJs.includes("scope: `${dmGroupId}:${prof.userId}`"), '添加私聊事实时应复用 dmGroupId 兼容微信私聊');
+  assert.ok(memJs.includes('samePlatformArr'), '跨平台合并卡片必须把私聊展示字段绑定到 primary 同一平台');
   assert.ok(auditJs.includes('r.deepConsolidated') && auditJs.includes('r.deepPendingProfiles'), '消化积压 Toast 应反馈 AI 深度画像整理数与剩余待消化数');
+  assert.ok(auditJs.includes('本轮未新增 AI 深度画像，仍有'), '即使本轮 deepConsolidated=0，存在剩余待整理画像时 Toast 也必须明确提示');
 }
 
 console.log('✅ test-memory-flush-and-private-consolidate passed');

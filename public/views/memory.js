@@ -453,11 +453,14 @@ function mergeProfilesByUser(rows) {
       if (aHasSum !== bHasSum) return bHasSum - aHasSum;
       return (Number(b.msgCount) || 0) - (Number(a.msgCount) || 0);
     })[0];
-    const privItem = arr.find((x) => isPrivGid(x.groupId)) || null;
-    const hasPriv = Boolean(privItem);
+    const isWcRow = (x) => String(x?.groupId || '').toLowerCase().startsWith('wechat:');
+    const primaryIsWc = isWcRow(primary);
+    const samePlatformArr = arr.filter((x) => isWcRow(x) === primaryIsWc);
+    const privItem = samePlatformArr.find((x) => isPrivGid(x.groupId)) || null;
+    const hasPriv = arr.some((x) => isPrivGid(x.groupId));
     const groupRows = arr.filter((x) => x.groupId && !isPrivGid(x.groupId));
-    const hasDualPlatform = arr.some((x) => String(x.groupId || '').toLowerCase().startsWith('wechat:'))
-      && arr.some((x) => !String(x.groupId || '').toLowerCase().startsWith('wechat:'));
+    const hasDualPlatform = arr.some((x) => isWcRow(x))
+      && arr.some((x) => !isWcRow(x));
     const dualPrefix = hasDualPlatform ? 'QQ+微信互通 · ' : '';
     let scopeSummary = '';
     if (hasPriv && groupRows.length > 0) {
@@ -469,8 +472,8 @@ function mergeProfilesByUser(rows) {
     } else if (hasDualPlatform) {
       scopeSummary = 'QQ + 微信双端互通';
     }
-    const pickFirst = (fn) => {
-      for (const x of arr) {
+    const pickFirst = (fn, list = arr) => {
+      for (const x of list) {
         const v = fn(x);
         if (v) return v;
       }
@@ -488,9 +491,10 @@ function mergeProfilesByUser(rows) {
       aliases: Array.isArray(primary.aliases) ? [...primary.aliases] : [],
       jokes: Array.isArray(primary.jokes) ? [...primary.jokes] : [],
       archivedJokes: Array.isArray(primary.archivedJokes) ? [...primary.archivedJokes] : [],
-      dmNickname: cleanRealNick(privItem?.dmNickname) || pickFirst((x) => cleanRealNick(x.dmNickname)),
-      dmRelation: String(privItem?.dmRelation || '').trim() || pickFirst((x) => String(x.dmRelation || '').trim()),
-      dmSummary: String(privItem?.dmSummary || '').trim() || pickFirst((x) => String(x.dmSummary || '').trim()),
+      // 私聊字段与下方「整理私聊画像 / 添加私聊事实 / 保存」严格绑定到 primary 同平台，避免 QQ+微信合并卡渲染跨平台错位
+      dmNickname: cleanRealNick(privItem?.dmNickname) || pickFirst((x) => cleanRealNick(x.dmNickname), samePlatformArr),
+      dmRelation: String(privItem?.dmRelation || '').trim() || pickFirst((x) => String(x.dmRelation || '').trim(), samePlatformArr),
+      dmSummary: String(privItem?.dmSummary || '').trim() || pickFirst((x) => String(x.dmSummary || '').trim(), samePlatformArr),
       isFriend: arr.some((x) => x.isFriend),
       hasDm: arr.some((x) => x.hasDm),
       factCount: arr.reduce((mx, x) => Math.max(mx, Number(x.factCount) || 0), 0),

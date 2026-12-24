@@ -415,7 +415,7 @@ export function createSemanticAuxClient({
     const hasDialogue = Array.isArray(dialogueEvents) && dialogueEvents.length > 0;
     const rawOwnList = Array.isArray(messages) ? messages.slice(-50) : [];
     if (!hasDialogue && !rawOwnList.length) {
-      return { relation: '', aliases: [], tags: [], summary: '', facts: [], jokes: [], relations: [] };
+      return { relation: '', aliases: [], tags: [], summary: '', facts: [], jokes: [], relations: [], skipped: true };
     }
 
     const fmtTime = (ms) => {
@@ -458,7 +458,7 @@ export function createSemanticAuxClient({
         .join('\n');
 
     if (!chatLines) {
-      return { relation: '', aliases: [], tags: [], summary: '', facts: [], jokes: [], relations: [] };
+      return { relation: '', aliases: [], tags: [], summary: '', facts: [], jokes: [], relations: [], skipped: true };
     }
 
     const peerBlock = Array.isArray(peerDirectory) && peerDirectory.length > 0
