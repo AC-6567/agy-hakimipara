@@ -297,7 +297,16 @@ export function initSqliteMemorySchema(db, log = () => {}) {
     ['milestones_json', "TEXT NOT NULL DEFAULT '[]'"],
     ['first_met_at', 'INTEGER NOT NULL DEFAULT 0'],
     ['consolidated_at', 'INTEGER NOT NULL DEFAULT 0'],
+    ['profile_gen', "TEXT NOT NULL DEFAULT ''"],
   ]);
+
+  // 为每条画像实例分配不可复用的随机代际标识（普通消息 ON CONFLICT DO UPDATE 不变，删后重建必换新值，免疫最大 rowid 复用）
+  db.exec(`
+    UPDATE member_profiles SET profile_gen = lower(hex(randomblob(8))) WHERE profile_gen = '';
+    CREATE TRIGGER IF NOT EXISTS trg_member_profiles_gen AFTER INSERT ON member_profiles WHEN NEW.profile_gen = '' BEGIN
+      UPDATE member_profiles SET profile_gen = lower(hex(randomblob(8))) WHERE rowid = NEW.rowid;
+    END;
+  `);
 
   // 旧库只替换一次触发器。计数和时间戳变化无需重写 FTS，保留已有分词数据。
   const updateTrigger = db.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trg_facts_au'").get();

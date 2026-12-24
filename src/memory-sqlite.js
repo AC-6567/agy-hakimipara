@@ -1682,6 +1682,33 @@ export function createSqliteMemoryEngine({
       ...(lastError ? { lastError } : {}),
     };
   }
+  let profileDeleteSeq = 0;
+  const profileDeleteEpoch = new Map();
+  function markProfileDeleted(groupId = '', userId = '') {
+    const gid = normalizeProfileGroupId(groupId);
+    const rawUid = String(userId || '').trim();
+    const digitUid = rawUid.replace(/\D/g, '');
+    const uid = rawUid.startsWith('name:') ? rawUid : (digitUid || rawUid);
+    if (!gid || !uid) return 0;
+    const key = `${gid}:${uid}`;
+    profileDeleteSeq += 1;
+    profileDeleteEpoch.delete(key);
+    profileDeleteEpoch.set(key, profileDeleteSeq);
+    if (profileDeleteEpoch.size > 1000) {
+      const oldestKey = profileDeleteEpoch.keys().next().value;
+      if (oldestKey !== undefined) profileDeleteEpoch.delete(oldestKey);
+    }
+    return profileDeleteSeq;
+  }
+  function getProfileDeleteEpoch(groupId = '', userId = '') {
+    const gid = normalizeProfileGroupId(groupId);
+    const rawUid = String(userId || '').trim();
+    const digitUid = rawUid.replace(/\D/g, '');
+    const uid = rawUid.startsWith('name:') ? rawUid : (digitUid || rawUid);
+    if (!gid || !uid) return 0;
+    return profileDeleteEpoch.get(`${gid}:${uid}`) || 0;
+  }
+
   const {
     upsertProfile,
     deleteProfile,
@@ -1708,6 +1735,7 @@ export function createSqliteMemoryEngine({
     getIdentityCluster,
     buildClusterWhereSql,
     syncUserAffectionRows,
+    markProfileDeleted,
     writeAudit,
   });
   const DEFAULT_AUTO_INJECT_MIN_EVIDENCE_C = 0.25;
@@ -3042,6 +3070,7 @@ export function createSqliteMemoryEngine({
     buildClusterWhereSql,
     isMergedOwner,
     isMergedUser,
+    getProfileDeleteEpoch,
     safeParseJsonArray,
     writeAudit,
     stmtInsertFact,
@@ -3205,6 +3234,7 @@ export function createSqliteMemoryEngine({
     deleteFact,
     upsertProfile,
     deleteProfile,
+    markProfileDeleted,
     listProfiles,
     listMemberEvents,
     searchHistory,

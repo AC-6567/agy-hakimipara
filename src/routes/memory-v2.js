@@ -54,7 +54,7 @@ export function createMemoryV2Routes(ctx) {
   const FLUSH_CACHE_LIMIT = 500;
   const flushNoEventsState = new Map();
   const flushErrorBackoff = new Map();
-  let flushScanCursor = 0;
+  let flushNextScanKey = '';
   const putBoundedMap = (map, key, val) => {
     map.delete(key);
     map.set(key, val);
@@ -840,7 +840,19 @@ export function createMemoryV2Routes(ctx) {
           }
           return true;
         };
-        const collectFlushCandidates = (nowTs) => {
+        const isNoEventsCached = (p, nowTs) => {
+          const key = profileKeyOf(p);
+          const skipEntry = flushNoEventsState.get(key);
+          if (!skipEntry) return false;
+          const curSeen = Number(p?.lastSeenAt) || 0;
+          if (curSeen <= skipEntry.lastSeenAt && (nowTs - skipEntry.attemptedAt) < FLUSH_NO_EVENTS_TTL_MS) {
+            return true;
+          }
+          flushNoEventsState.delete(key);
+          return false;
+        };
+        // 返回不因无语料缓存而删元素的稳定队列，避免缓存淘汰引发游标坐标漂移
+        const collectStableFlushQueue = (nowTs) => {
           const rawList = typeof sqliteMemory.listStaleProfilesForConsolidation === 'function'
             ? sqliteMemory.listStaleProfilesForConsolidation({ minMsgCount: 5 })
             : sqliteMemory.listProfiles({ limit: 300 }).filter((p) => {
@@ -852,37 +864,39 @@ export function createMemoryV2Routes(ctx) {
                 const consolidatedAt = Number(p?.consolidatedAt) || 0;
                 return isPrioritySummary(p) || src !== 'llm' || (lastSeenAt > 0 && lastSeenAt > consolidatedAt);
               });
-          return rawList
-            .filter((p) => {
-              const key = profileKeyOf(p);
-              const skipEntry = flushNoEventsState.get(key);
-              if (skipEntry) {
-                const curSeen = Number(p?.lastSeenAt) || 0;
-                if (curSeen <= skipEntry.lastSeenAt && (nowTs - skipEntry.attemptedAt) < FLUSH_NO_EVENTS_TTL_MS) {
-                  return false;
-                }
-                flushNoEventsState.delete(key);
-              }
-              return true;
-            })
-            .sort((a, b) => (
-              (Number(isErrorBackedOff(a, nowTs)) - Number(isErrorBackedOff(b, nowTs)))
-              || (Number(isPrioritySummary(b)) - Number(isPrioritySummary(a)))
-              || (Number(isNeedsUpgrade(b)) - Number(isNeedsUpgrade(a)))
-              || ((Number(a?.consolidatedAt) || 0) - (Number(b?.consolidatedAt) || 0))
-              || ((Number(b?.lastSeenAt) || 0) - (Number(a?.lastSeenAt) || 0))
-            ));
+          return rawList.sort((a, b) => (
+            (Number(isErrorBackedOff(a, nowTs)) - Number(isErrorBackedOff(b, nowTs)))
+            || (Number(isPrioritySummary(b)) - Number(isPrioritySummary(a)))
+            || (Number(isNeedsUpgrade(b)) - Number(isNeedsUpgrade(a)))
+            || ((Number(a?.consolidatedAt) || 0) - (Number(b?.consolidatedAt) || 0))
+            || ((Number(b?.lastSeenAt) || 0) - (Number(a?.lastSeenAt) || 0))
+            || profileKeyOf(a).localeCompare(profileKeyOf(b))
+          ));
         };
 
-        const allCandidates = collectFlushCandidates(Date.now());
+        const scanNow = Date.now();
+        const stableQueue = collectStableFlushQueue(scanNow);
         const MAX_LLM_ATTEMPTS = 3;
-        const MAX_SCAN = Math.min(allCandidates.length, 200);
-        const startIdx = allCandidates.length > MAX_SCAN ? (flushScanCursor % allCandidates.length) : 0;
+        const MAX_PROBES = 200;
+        let startIdx = 0;
+        if (flushNextScanKey && stableQueue.length > 0) {
+          const nextIdx = stableQueue.findIndex((x) => profileKeyOf(x) === flushNextScanKey);
+          if (
+            nextIdx >= 0
+            && !(isErrorBackedOff(stableQueue[nextIdx], scanNow) && !isErrorBackedOff(stableQueue[0], scanNow))
+          ) {
+            startIdx = nextIdx;
+          }
+        }
         let llmAttempts = 0;
-        let scanned = 0;
-        for (; scanned < MAX_SCAN && llmAttempts < MAX_LLM_ATTEMPTS; scanned += 1) {
-          const p = allCandidates[(startIdx + scanned) % allCandidates.length];
+        let probes = 0;
+        let visited = 0;
+        for (; visited < stableQueue.length && probes < MAX_PROBES && llmAttempts < MAX_LLM_ATTEMPTS; visited += 1) {
+          const idx = (startIdx + visited) % stableQueue.length;
+          const p = stableQueue[idx];
           const key = profileKeyOf(p);
+          if (isNoEventsCached(p, scanNow)) continue;
+          probes += 1;
           try {
             const cr = await sqliteMemory.consolidateMemberAsync({
               groupId: p.groupId,
@@ -910,10 +924,16 @@ export function createMemoryV2Routes(ctx) {
             putBoundedMap(flushErrorBackoff, key, { attemptedAt: Date.now(), lastSeenAt: Number(p.lastSeenAt) || 0 });
           }
         }
-        flushScanCursor = allCandidates.length > MAX_SCAN
-          ? (startIdx + scanned) % allCandidates.length
-          : 0;
-        deepPendingProfiles = collectFlushCandidates(Date.now()).length;
+        if (visited >= stableQueue.length || stableQueue.length === 0) {
+          flushNextScanKey = '';
+        } else {
+          const resumeItem = stableQueue[(startIdx + visited) % stableQueue.length];
+          flushNextScanKey = resumeItem ? profileKeyOf(resumeItem) : '';
+        }
+        const afterNow = Date.now();
+        deepPendingProfiles = collectStableFlushQueue(afterNow)
+          .filter((p) => !isNoEventsCached(p, afterNow))
+          .length;
       }
       if (base?.sleep && deepConsolidated > 0) {
         base.sleep.updatedProfiles = (Number(base.sleep.updatedProfiles) || 0) + deepConsolidated;
@@ -1109,6 +1129,7 @@ export function createMemoryV2Routes(ctx) {
       const groupId = String(body?.groupId || '').trim();
       const userId = String(body?.userId || '').trim();
       const deletedRow = sqliteMemory.deleteProfile({ groupId, userId });
+      sqliteMemory.markProfileDeleted?.(groupId, userId);
       const dismissed = (groupId === 'private' && userId)
         ? Boolean(dismissFriendProfile(userId))
         : false;

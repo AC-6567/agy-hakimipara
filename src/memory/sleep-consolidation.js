@@ -63,6 +63,7 @@ export function createSleepConsolidationMethods({
   buildClusterWhereSql,
   isMergedOwner,
   isMergedUser,
+  getProfileDeleteEpoch = () => 0,
   safeParseJsonArray,
   writeAudit,
   stmtInsertFact,
@@ -937,7 +938,7 @@ export function createSleepConsolidationMethods({
 
   function selectProfileForConsolidation(gid, uid) {
     return db.prepareCached(`
-      SELECT rowid AS _rowid, nickname, relation, relation_source, aliases_json, tags_json, summary, summary_source, jokes_json, archived_jokes_json,
+      SELECT profile_gen, nickname, relation, relation_source, aliases_json, tags_json, summary, summary_source, jokes_json, archived_jokes_json,
              dm_relation, dm_relation_source, dm_summary, dm_summary_source, msg_count, interaction_count, affinity, consolidated_at
       FROM member_profiles WHERE group_id = ? AND user_id = ?
     `).get(gid, uid);
@@ -969,7 +970,7 @@ export function createSleepConsolidationMethods({
       `).get(...cw.args);
     }
     return {
-      _rowid: 0,
+      profile_gen: '',
       _syntheticBootstrap: true,
       nickname: nick,
       relation: '',
@@ -1101,7 +1102,8 @@ export function createSleepConsolidationMethods({
     llmResult = null,
     forceOverwrite = false,
     allowBootstrapPrivate = false,
-    expectedRowid = 0,
+    requireAbsentBeforeBootstrap = false,
+    expectedProfileGen = '',
   } = {}) {
     if (isClosed()) return { ok: false, tagsAdded: 0 };
     const gid = normalizeProfileGroupId(groupId);
@@ -1109,9 +1111,20 @@ export function createSleepConsolidationMethods({
     const uid = rawUid.startsWith('name:') ? rawUid : (rawUid.replace(/\D/g, '') || rawUid);
     if (!gid || !uid) return { ok: false, tagsAdded: 0 };
     const isPrivate = isPrivateProfileGroupId(gid);
-    const cur = (isPrivate && allowBootstrapPrivate)
-      ? ensurePrivateProfileForConsolidation(gid, uid, nowMs)
-      : selectProfileForConsolidation(gid, uid);
+    let cur = null;
+    if (isPrivate && allowBootstrapPrivate) {
+      if (requireAbsentBeforeBootstrap && selectProfileForConsolidation(gid, uid)) {
+        return {
+          ok: false,
+          reason: 'profile_replaced',
+          error: '该成员私聊画像档案在整理期间已由其他操作创建，已取消覆盖',
+          tagsAdded: 0,
+        };
+      }
+      cur = ensurePrivateProfileForConsolidation(gid, uid, nowMs);
+    } else {
+      cur = selectProfileForConsolidation(gid, uid);
+    }
     if (!cur) {
       if (isPrivate) {
         return allowBootstrapPrivate
@@ -1120,8 +1133,9 @@ export function createSleepConsolidationMethods({
       }
       return { ok: false, tagsAdded: 0 };
     }
-    const wantRowid = Number(expectedRowid) || 0;
-    if (wantRowid > 0 && Number(cur._rowid) !== wantRowid) {
+    const wantGen = String(expectedProfileGen || '').trim();
+    const curGen = String(cur.profile_gen || '').trim();
+    if (wantGen && curGen !== wantGen) {
       return {
         ok: false,
         reason: 'profile_replaced',
@@ -1372,12 +1386,11 @@ export function createSleepConsolidationMethods({
     );
     const isLlmMode = hasUsableLlmOutput;
     const nextConsolidatedAt = isLlmMode ? nowMs : (Number(cur.consolidated_at) || 0);
-    const curRowid = Number(cur._rowid) || 0;
     const updRes = isPrivate
       ? db.prepareCached(`
           UPDATE member_profiles
           SET tags_json = ?, aliases_json = ?, jokes_json = ?, dm_relation = ?, dm_relation_source = ?, dm_summary = ?, dm_summary_source = ?, updated_at = ?, consolidated_at = ?
-          WHERE group_id = ? AND user_id = ? AND rowid = ?
+          WHERE group_id = ? AND user_id = ? AND profile_gen = ?
         `).run(
           JSON.stringify(mergedTags),
           JSON.stringify(mergedAliases),
@@ -1390,12 +1403,12 @@ export function createSleepConsolidationMethods({
           nextConsolidatedAt,
           gid,
           uid,
-          curRowid,
+          curGen,
         )
       : db.prepareCached(`
           UPDATE member_profiles
           SET tags_json = ?, aliases_json = ?, jokes_json = ?, relation = ?, relation_source = ?, summary = ?, summary_source = ?, updated_at = ?, consolidated_at = ?
-          WHERE group_id = ? AND user_id = ? AND rowid = ?
+          WHERE group_id = ? AND user_id = ? AND profile_gen = ?
         `).run(
           JSON.stringify(mergedTags),
           JSON.stringify(mergedAliases),
@@ -1408,7 +1421,7 @@ export function createSleepConsolidationMethods({
           nextConsolidatedAt,
           gid,
           uid,
-          curRowid,
+          curGen,
         );
     if (Number(updRes?.changes) === 0) {
       return {
@@ -1463,6 +1476,7 @@ export function createSleepConsolidationMethods({
     recordDlqOnError = true,
     allowBootstrapPrivate = false,
     requireLlmEvents = false,
+    expectedProfileGen = '',
     offThreadSanitizeFn = null,
   } = {}) {
     if (isClosed()) return { ok: false, tagsAdded: 0 };
@@ -1481,10 +1495,20 @@ export function createSleepConsolidationMethods({
           ? { ok: false, reason: 'no_private_history', error: '该成员暂无私聊互动记录，无法整理私聊画像', tagsAdded: 0 }
           : { ok: false, reason: 'profile_not_found', error: '该成员私聊画像档案已不存在，已取消写入', tagsAdded: 0 };
       }
-      return { ok: false, tagsAdded: 0 };
+      return { ok: false, reason: 'profile_not_found', tagsAdded: 0 };
     }
     const isSyntheticBootstrap = Boolean(cur._syntheticBootstrap);
-    const expectedRowid = isSyntheticBootstrap ? 0 : (Number(cur._rowid) || 0);
+    const callerExpectedGen = String(expectedProfileGen || '').trim();
+    if (!isSyntheticBootstrap && callerExpectedGen && String(cur.profile_gen || '').trim() !== callerExpectedGen) {
+      return {
+        ok: false,
+        reason: 'profile_replaced',
+        error: '该成员画像档案已重建，跳过旧任务',
+        tagsAdded: 0,
+      };
+    }
+    const commitProfileGen = isSyntheticBootstrap ? '' : String(cur.profile_gen || '').trim();
+    const startDeleteEpoch = isSyntheticBootstrap ? Number(getProfileDeleteEpoch(gid, uid)) || 0 : 0;
 
     let llmResult = null;
     let llmFallbackReason = '';
@@ -1569,7 +1593,7 @@ export function createSleepConsolidationMethods({
                 scope: scopeKey,
                 groupId: gid,
                 userId: uid,
-                payload: { groupId: gid, userId: uid },
+                payload: { groupId: gid, userId: uid, profileGen: commitProfileGen },
                 errorMessage: llmFallbackReason,
                 nowMs,
               });
@@ -1607,7 +1631,18 @@ export function createSleepConsolidationMethods({
         addedFacts: [],
       };
     }
-    // 已有行在提交阶段严禁再次补建且校验 rowid，防止 LLM 等待期间删除或重建后被旧结果覆盖
+    // 缺行整理期间若用户显式删除/隐藏了该好友，取消建档，避免撤销删除操作
+    if (isSyntheticBootstrap && (Number(getProfileDeleteEpoch(gid, uid)) || 0) !== startDeleteEpoch) {
+      return {
+        ok: false,
+        reason: 'profile_deleted',
+        error: '该成员私聊画像档案在整理期间已被删除，已取消建档',
+        tagsAdded: 0,
+        factsAdded: 0,
+        addedFacts: [],
+      };
+    }
+    // 已有行在提交阶段严禁再次补建且校验 profile_gen；缺行请求在提交前亦要求仍为缺行，防止并发新建被旧上下文覆盖
     const res = consolidateMember({
       groupId: gid,
       userId: uid,
@@ -1615,7 +1650,8 @@ export function createSleepConsolidationMethods({
       llmResult,
       forceOverwrite,
       allowBootstrapPrivate: isSyntheticBootstrap && allowBootstrapPrivate,
-      expectedRowid,
+      requireAbsentBeforeBootstrap: isSyntheticBootstrap,
+      expectedProfileGen: commitProfileGen,
     });
     if (insufficientEvents && res && typeof res === 'object') {
       res.insufficientEvents = true;

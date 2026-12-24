@@ -524,33 +524,65 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
     });
     assert.ok(!mem.listProfiles({ groupId: 'private' }).some((p) => p.userId === '54002'), '后台 DLQ 重放严禁复活用户已删除的私聊档案');
 
-    // Case C: delete + recreate mid-flight (with higher rowid) must NOT overwrite recreated row with stale LLM output
-    mem.recordEvent({ scope: 'qq:private:54003', userId: '54003', nickname: '重建好友', text: '平时喜欢研究胶片暗房冲洗', isSelf: false, ts: now - 4_000 });
-    // Anchor row so SQLite assigns a strictly newer rowid when 54003 is deleted and re-inserted
-    mem.upsertProfile({ groupId: '10086', userId: '54999', nickname: '锚点成员', summary: '锚点' });
-    const replacedRes = await mem.consolidateMemberAsync({
-      groupId: 'private',
-      userId: '54003',
-      nowMs: now,
-      allowBootstrapPrivate: true,
-      llmConsolidate: async () => {
-        mem.deleteProfile({ groupId: 'private', userId: '54003' });
-        mem.upsertProfile({ groupId: 'private', userId: '54003', nickname: '全新档案', dmSummary: '重开后的全新空白备注' });
-        return {
-          relation: '旧整理结果关系',
-          aliases: [],
-          tags: ['旧胶片'],
-          summary: '旧整理结果摘要',
-          facts: [],
-          jokes: [],
-          relations: [],
-        };
-      },
-    });
-    assert.equal(replacedRes.ok, false, '等待期间档案被删后重建时必须拒绝写入旧 LLM 结果');
-    assert.equal(replacedRes.reason, 'profile_replaced');
-    const fresh54003 = mem.listProfiles({ groupId: 'private' }).find((p) => p.userId === '54003');
-    assert.equal(fresh54003.dmSummary, '重开后的全新空白备注', '重建后的新档案内容不得被旧整理结果覆盖');
+    // Case C: delete + recreate mid-flight on the ONLY (max-rowid) row in a fresh DB (so SQLite reuses rowid=1!) must STILL reject via profile_gen
+    {
+      const loneDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-mem-maxrowid-'));
+      let loneMem = null;
+      try {
+        loneMem = createSqliteMemoryEngine({ stateDir: loneDir, log: () => {} });
+        loneMem.recordEvent({ scope: 'qq:private:54003', userId: '54003', nickname: '最大行好友', text: '平时喜欢研究胶片暗房冲洗', isSelf: false, ts: now - 4_000 });
+        const replacedRes = await loneMem.consolidateMemberAsync({
+          groupId: 'private',
+          userId: '54003',
+          nowMs: now,
+          allowBootstrapPrivate: true,
+          llmConsolidate: async () => {
+            loneMem.deleteProfile({ groupId: 'private', userId: '54003' });
+            loneMem.upsertProfile({ groupId: 'private', userId: '54003', nickname: '全新档案', dmSummary: '重开后的全新空白备注' });
+            return {
+              relation: '旧整理结果关系',
+              aliases: [],
+              tags: ['旧胶片'],
+              summary: '旧整理结果摘要',
+              facts: [],
+              jokes: [],
+              relations: [],
+            };
+          },
+        });
+        assert.equal(replacedRes.ok, false, '即使删除的是最大 rowid 行并复用原 rowid，profile_gen 仍须拦截旧 LLM 结果');
+        assert.equal(replacedRes.reason, 'profile_replaced');
+        const fresh54003 = loneMem.listProfiles({ groupId: 'private' }).find((p) => p.userId === '54003');
+        assert.equal(fresh54003.dmSummary, '重开后的全新空白备注', '重建后的新档案内容不得被旧整理结果覆盖');
+
+        // Also verify DLQ replay after delete+recreate (even reusing rowid=1) refuses to touch successor and marks DLQ discarded
+        const dlqFail2 = await loneMem.consolidateMemberAsync({
+          groupId: 'private',
+          userId: '54003',
+          nowMs: now,
+          llmConsolidate: async () => { throw new Error('transient outage'); },
+        });
+        assert.ok(dlqFail2.dlqId > 0);
+        loneMem.deleteProfile({ groupId: 'private', userId: '54003' });
+        loneMem.upsertProfile({ groupId: 'private', userId: '54003', nickname: '二代全新档案', dmSummary: '二代手工备注' });
+        await loneMem.replayAllPendingDlq({
+          llmMemberConsolidate: async () => ({
+            relation: '旧死信关系',
+            aliases: [],
+            tags: ['旧死信'],
+            summary: '旧死信摘要',
+            facts: [{ content: '旧死信不应写入二代档案', kind: 'fact', category: '生活', importance: 4 }],
+            jokes: [],
+            relations: [],
+          }),
+        });
+        const gen2Prof = loneMem.listProfiles({ groupId: 'private' }).find((p) => p.userId === '54003');
+        assert.equal(gen2Prof.dmSummary, '二代手工备注', '旧 DLQ 任务不得写入删后重建的后继档案');
+        assert.equal(loneMem.listDlq({ status: 'discarded', limit: 10 }).length, 1, '已失效的旧 DLQ 任务应标记为 discarded');
+      } finally {
+        safeCloseAndClean(loneMem, loneDir);
+      }
+    }
 
     // Case D: lazy bootstrap on missing private row + LLM failure must NOT create orphan profile or DLQ task
     mem.recordEvent({ scope: 'qq:private:54004', userId: '54004', nickname: '缺行失败友', text: '我最近在自学钢琴即兴伴奏', isSelf: false, ts: now - 3_000 });
@@ -567,6 +599,56 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
     assert.equal(failBoot.reason, 'llm_failed_no_bootstrap');
     assert.ok(!mem.listProfiles({ groupId: 'private' }).some((p) => p.userId === '54004'), '缺行私聊整理模型失败时不得落地半成品空档案');
     assert.equal(mem.listDlq({ status: 'pending', limit: 50 }).length, dlqBefore, '从未建档的失败整理不得生成无效 DLQ 任务');
+
+    // Case E: lazy bootstrap while user deletes/dismisses the friend mid-flight must NOT recreate or undismiss
+    mem.recordEvent({ scope: 'qq:private:54005', userId: '54005', nickname: '在途隐藏友', text: '周末喜欢去海边吹风散步', isSelf: false, ts: now - 2_000 });
+    mem.deleteProfile({ groupId: 'private', userId: '54005' });
+    const midDismissRes = await mem.consolidateMemberAsync({
+      groupId: 'private',
+      userId: '54005',
+      nowMs: now,
+      allowBootstrapPrivate: true,
+      llmConsolidate: async () => {
+        mem.markProfileDeleted('private', '54005');
+        return {
+          relation: '爱看海的好友',
+          aliases: [],
+          tags: ['海边'],
+          summary: '周末喜欢去海边吹风散步。',
+          facts: [],
+          jokes: [],
+          relations: [],
+        };
+      },
+    });
+    assert.equal(midDismissRes.ok, false, '缺行整理等待期间用户执行删除/隐藏操作时必须取消建档');
+    assert.equal(midDismissRes.reason, 'profile_deleted');
+    assert.ok(!mem.listProfiles({ groupId: 'private' }).some((p) => p.userId === '54005'), '已取消建档后不得存在私聊档案');
+
+    // Case F: lazy bootstrap while another path creates the row mid-flight must NOT overwrite the concurrently created row
+    mem.recordEvent({ scope: 'qq:private:54006', userId: '54006', nickname: '并发建档友', text: '晚上习惯喝热牛奶看纪录片', isSelf: false, ts: now - 1_000 });
+    mem.deleteProfile({ groupId: 'private', userId: '54006' });
+    const midCreateRes = await mem.consolidateMemberAsync({
+      groupId: 'private',
+      userId: '54006',
+      nowMs: now,
+      allowBootstrapPrivate: true,
+      llmConsolidate: async () => {
+        mem.upsertProfile({ groupId: 'private', userId: '54006', nickname: '手动新保存', dmSummary: '并发保存的新私聊备注' });
+        return {
+          relation: '旧空白合成结果',
+          aliases: [],
+          tags: ['纪录片'],
+          summary: '基于旧空白状态生成的摘要',
+          facts: [],
+          jokes: [],
+          relations: [],
+        };
+      },
+    });
+    assert.equal(midCreateRes.ok, false, '缺行整理等待期间已有另一操作建档时不得覆盖新档案');
+    assert.equal(midCreateRes.reason, 'profile_replaced');
+    assert.equal(mem.listProfiles({ groupId: 'private' }).find((p) => p.userId === '54006')?.dmSummary, '并发保存的新私聊备注');
   } finally {
     safeCloseAndClean(mem, tmpDir);
   }
@@ -844,7 +926,7 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
   try {
     mem = createSqliteMemoryEngine({ stateDir: tmpDir, log: () => {} });
     const now = Date.now();
-    // Seed 550 trimmed-event ghost profiles (exceeds BOTH MAX_SCAN=200 and FLUSH_CACHE_LIMIT=500!)
+    // Seed 700 trimmed-event ghost profiles (exceeds BOTH MAX_PROBES=200 and FLUSH_CACHE_LIMIT=500!)
     const rawDb = new DatabaseSync(mem.dbPath);
     try {
       const ins = rawDb.prepare(`
@@ -852,14 +934,14 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
         VALUES ('10086', ?, ?, '', '[]', 10, ?, ?, 0)
       `);
       rawDb.exec('BEGIN');
-      for (let i = 0; i < 550; i += 1) {
+      for (let i = 0; i < 700; i += 1) {
         ins.run(String(70000 + i), `幽灵${i}`, now - 10_000 - i, now - 10_000 - i);
       }
       rawDb.exec('COMMIT');
     } finally {
       rawDb.close();
     }
-    // Seed 1 real eligible profile with older lastSeenAt so it sits at position 550 (past cache & scan window!)
+    // Seed 1 real eligible profile with older lastSeenAt so it sits at position 700 (past cache & probe window!)
     for (let m = 0; m < 6; m += 1) {
       mem.recordEvent({
         scope: 'qq:group:10086',
@@ -896,11 +978,11 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
       getMemContactsCached: async () => ({ friends: [], friendMap: new Map(), groupMap: new Map(), dismissedFriendUids: new Set() }),
       sanitizeDisplayName: (s) => String(s || '').trim(),
     });
-    // Rolling scan cursor reaches 79999 within bounded flushes even with 550 ghosts ahead of it
+    // Stable key-based cursor on unfiltered stableQueue reaches index 700 in exactly 4 flushes (200+200+200+101) despite 500-item cache eviction!
     for (let k = 0; k < 4 && embeddedIds.length === 0; k += 1) {
       await invokeMemoryRoute(handler, { method: 'POST', pathname: '/api/memory-v2/flush' });
     }
-    assert.ok(embeddedIds.length >= 1, '即使排在 550+ 幽灵之后且模型返回空壳触发规则提取，滚动游标仍应触达并同步新事实向量');
+    assert.ok(embeddedIds.length >= 1, '即使排在 700+ 幽灵之后且触发 500 项缓存淘汰，稳定键值游标仍应触达并同步新事实向量');
   } finally {
     safeCloseAndClean(mem, tmpDir);
   }

@@ -37,6 +37,7 @@ export function createAffectionAndProfileMethods({
   getIdentityCluster,
   buildClusterWhereSql,
   syncUserAffectionRows,
+  markProfileDeleted = () => 0,
   writeAudit,
 }) {
   function upsertProfile({
@@ -238,6 +239,7 @@ export function createAffectionAndProfileMethods({
     const digitUid = rawUid.replace(/\D/g, '');
     const uid = rawUid.startsWith('name:') ? rawUid : (digitUid || rawUid);
     if (!gid || !uid) return false;
+    markProfileDeleted(gid, uid);
     const res = db.prepareCached(`DELETE FROM member_profiles WHERE group_id = ? AND user_id = ?`).run(gid, uid);
     return Number(res.changes) > 0;
   }

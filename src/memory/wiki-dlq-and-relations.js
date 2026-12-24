@@ -448,7 +448,15 @@ export function createWikiDlqAndRelationMethods({
           nowMs,
           llmConsolidate: fn,
           recordDlqOnError: false,
+          expectedProfileGen: String(payload.profileGen || ''),
         });
+        if (cr?.ok === false && (cr.reason === 'profile_not_found' || cr.reason === 'profile_replaced')) {
+          db.prepareCached(`
+            UPDATE memory_dlq SET status = 'discarded', retry_count = retry_count + 1, error_message = ?, updated_at = ?
+            WHERE id = ?
+          `).run(String(cr.error || cr.reason).slice(0, 500), nowMs, Number(id));
+          return { ok: true, id: Number(id), discarded: true, factsAdded: 0 };
+        }
         if (cr?.llmFallbackReason) throw new Error(cr.llmFallbackReason);
         factsAdded = Number(cr?.factsAdded) || 0;
       } else {
