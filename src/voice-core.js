@@ -242,6 +242,42 @@ export async function probeAudio(file, { ffprobePath = 'ffprobe', timeoutMs = 10
 }
 
 /** 校验音频是否适合当 QQ 语音发。返回 { ok, size, duration, codec, warnings[], error }。 */
+function probeWavHeaderFallback(file) {
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const head = Buffer.alloc(4096);
+      const n = fs.readSync(fd, head, 0, head.length, 0);
+      if (n < 44 || head.toString('ascii', 0, 4) !== 'RIFF' || head.toString('ascii', 8, 12) !== 'WAVE') return null;
+      let offset = 12;
+      let byteRate = 0;
+      let sampleRate = 0;
+      let channels = 0;
+      let dataSize = 0;
+      while (offset + 8 <= n) {
+        const chunkId = head.toString('ascii', offset, offset + 4);
+        const chunkSize = head.readUInt32LE(offset + 4);
+        const bodyStart = offset + 8;
+        if (chunkId === 'fmt ' && bodyStart + 16 <= n) {
+          channels = head.readUInt16LE(bodyStart + 2);
+          sampleRate = head.readUInt32LE(bodyStart + 4);
+          byteRate = head.readUInt32LE(bodyStart + 8);
+        } else if (chunkId === 'data') {
+          dataSize = chunkSize;
+          break;
+        }
+        offset = bodyStart + chunkSize + (chunkSize % 2);
+      }
+      if (byteRate > 0 && dataSize > 0) {
+        return { ok: true, duration: dataSize / byteRate, codec: 'pcm', formatName: 'wav', sampleRate, channels };
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {}
+  return null;
+}
+
 export async function inspectAudio(file, {
   maxBytes = DEFAULT_MAX_BYTES,
   maxSeconds = DEFAULT_MAX_SECONDS,
@@ -260,11 +296,16 @@ export async function inspectAudio(file, {
   if (SILK_EXTS.has(path.extname(file).toLowerCase())) {
     return { ok: true, size: st.size, duration: null, codec: 'silk', formatName: 'silk', warnings };
   }
-  const p = await probeAudio(file, { ffprobePath, signal });
+  let p = await probeAudio(file, { ffprobePath, signal });
   if (p.aborted || signal?.aborted) throw createVoiceCoreAbortError(signal);
   if (!p.ok) {
-    warnings.push(`无法探测时长（${p.reason}）：将不做时长校验，直接交给网关`);
-    return { ok: true, size: st.size, duration: null, codec: '', formatName: '', warnings };
+    const wavFallback = probeWavHeaderFallback(file);
+    if (wavFallback) {
+      p = wavFallback;
+    } else {
+      warnings.push(`无法探测时长（${p.reason}）：将不做时长校验，直接交给网关`);
+      return { ok: true, size: st.size, duration: null, codec: '', formatName: '', warnings };
+    }
   }
   if (p.duration > maxSeconds) {
     return { ok: false, size: st.size, duration: p.duration, codec: p.codec, error: `时长 ${formatDuration(p.duration)} 超过上限 ${formatDuration(maxSeconds)}` };
