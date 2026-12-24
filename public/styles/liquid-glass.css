@@ -3903,10 +3903,10 @@ section#section-engine.card { padding: 13px 18px; border-radius: 20px; }
 #section-engine button.ms-model-card { padding: 9px 11px; min-height: 50px; border-radius: 14px; }
 #section-engine .ms-vendor-group-grid button.ms-model-card { padding: 9px 10px; }
 #dshEffortSideEffect:empty { display: none; }
-#obAgyEngineDetails { width: 100%; margin-top: 8px !important; padding: 0 !important; border-radius: 10px !important; }
-#obAgyEngineDetails > summary { padding: 5px 28px 5px 12px !important; font-size: 12px; min-height: 28px; }
-#obAgyEngineDetails > summary::after { right: 11px; }
-#obAgyEngineDetails[open] { width: 100%; margin-top: 9px !important; padding: 0 !important; border-radius: 12px !important; }
+#smallModelHubDetails, #obAgyEngineDetails { width: 100%; margin-top: 8px !important; padding: 0 !important; border-radius: 10px !important; }
+#smallModelHubDetails > summary, #obAgyEngineDetails > summary { padding: 5px 28px 5px 12px !important; font-size: 12px; min-height: 28px; }
+#smallModelHubDetails > summary::after, #obAgyEngineDetails > summary::after { right: 11px; }
+#smallModelHubDetails[open], #obAgyEngineDetails[open] { width: 100%; margin-top: 9px !important; padding: 0 !important; border-radius: 12px !important; }
 #section-feedback p.meta { margin: 2px 0 6px !important; font-size: 12px !important; line-height: 1.42 !important; }
 .overview-footnote { margin-top: 10px; padding-top: 8px; }
 .page-footer { margin-top: 12px; padding-top: 10px; }

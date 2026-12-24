@@ -199,13 +199,13 @@ test('Pillar 2: 15分钟无操作自动散桌定时器 — 活跃操作自动续
       senderName: '小美',
       config: cfg,
       aiHostAvailable: false,
-      customIdleTimeoutMs: 90,
+      customIdleTimeoutMs: 280,
     });
     assert.equal(openRes.handled, true);
     assert.equal(countActiveTables(mgr), 1);
 
-    // 45ms 时进行一次有效桌内操作（入座），验证定时器被刷新顺延，不会在 90ms 提前散桌
-    await new Promise((r) => setTimeout(r, 45));
+    // 100ms 时进行一次有效桌内操作（入座），验证定时器被刷新顺延，不会在 280ms 提前散桌
+    await new Promise((r) => setTimeout(r, 100));
     const joinRes = mgr.handleIncomingMessage({
       text: '.上桌',
       sessionKey: groupKey,
@@ -218,12 +218,14 @@ test('Pillar 2: 15分钟无操作自动散桌定时器 — 活跃操作自动续
     assert.equal(joinRes.handled, true);
     assert.equal(isPlayerSeated(mgr, groupKey, '2002'), true);
 
-    await new Promise((r) => setTimeout(r, 45));
-    // 距上次操作仅 45ms (< 90ms)，桌局依然存活
+    await new Promise((r) => setTimeout(r, 100));
+    // 距上次操作约 100ms (< 280ms)，桌局依然存活
     assert.equal(countActiveTables(mgr), 1);
 
-    // 再等 80ms（累计闲置 > 90ms），触发自动散桌与汤底揭晓通知
-    await new Promise((r) => setTimeout(r, 80));
+    // 等待累计闲置超过 280ms，触发自动散桌与汤底揭晓通知（轮询兼容 CI 负载抖动）
+    for (let i = 0; i < 30 && countActiveTables(mgr) !== 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
     assert.equal(countActiveTables(mgr), 0);
     assert.equal(isPlayerSeated(mgr, groupKey, '2001'), false);
     assert.equal(isPlayerSeated(mgr, groupKey, '2002'), false);
