@@ -5,7 +5,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseQqJsonCard, parseQqXmlCard } from '../src/qq-card-parser.js';
-import { createBiliClient, normalizeBiliConfig, parseVideoIdentifier } from '../src/bili-client.js';
+import { BILI_NATIVE_TARGET_MAX_BYTES, createBiliClient, normalizeBiliConfig, parseVideoIdentifier } from '../src/bili-client.js';
 import { createBilibiliRoutes } from '../src/routes/bilibili.js';
 import { hasExplicitBiliWatchIntent } from '../src/v2-hybrid-speedup.js';
 import { detectFfmpegBinary } from '../src/bili-client.js';
@@ -132,7 +132,9 @@ try {
 
   let fakeNow = Date.UTC(2026, 11, 21, 12, 0, 0);
   let streamFetchCount = 0;
+  assert.equal(BILI_NATIVE_TARGET_MAX_BYTES, 14 * 1024 * 1024, 'B站原生视频体积上限应为 14MB');
   let mockDurationSec = 240; // 4 分钟（群友 10 分钟内完整直看）
+  let activeStreamMp4 = sampleMp4;
 
   const mockFetch = async (urlStr) => {
     const u = new URL(urlStr);
@@ -160,6 +162,7 @@ try {
         BV1LongVid02: 9990002,
         BV1LongVid03: 9990003,
         BV1LongVid04: 9990004,
+        BV120MbVid01: 9990020,
       };
       const aidNum = aidMap[bv] || 114514;
       return Response.json({
@@ -184,14 +187,14 @@ try {
         data: {
           durl: [{
             url: 'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/demo.mp4',
-            size: sampleMp4.length,
+            size: activeStreamMp4.length,
           }],
         },
       });
     }
     if (u.hostname.endsWith('bilivideo.com')) {
       streamFetchCount += 1;
-      return new Response(sampleMp4, { status: 200, headers: { 'content-type': 'video/mp4' } });
+      return new Response(activeStreamMp4, { status: 200, headers: { 'content-type': 'video/mp4' } });
     }
     if (u.pathname.includes('/x/player/wbi/v2')) {
       return Response.json({ code: 0, data: { subtitle: { subtitles: [] } } });
@@ -350,6 +353,31 @@ try {
     assert.equal(groupAfterOwner15m.video?.alreadyWatched, true);
     assert.equal(groupAfterOwner15m.video?.clipMode, 'head-tail-15m');
     assert.equal(groupAfterOwner15m.video?.filePath, undefined);
+
+    // 3. 20MB (>14MB, <=28MB) B站视频流必须触发 FFmpeg 压缩至 <=14MB，且 >14MB 历史缓存在 forceRewatch 时必须重压
+    const twentyMbTarget = 20 * 1024 * 1024;
+    const freeLen = twentyMbTarget - sampleMp4.length;
+    const freeHdr = Buffer.alloc(8);
+    freeHdr.writeUInt32BE(freeLen, 0);
+    freeHdr.write('free', 4, 'ascii');
+    const twentyMbMp4 = Buffer.concat([sampleMp4, freeHdr, Buffer.alloc(freeLen - 8, 0)]);
+    activeStreamMp4 = twentyMbMp4;
+    mockDurationSec = 10;
+
+    const bili20m = await client.readVideo('BV120MbVid01', { visual: 'native', isOwner: false });
+    assert.equal(bili20m.video?.ok, true, '20MB B站视频应成功压缩落盘');
+    assert.equal(bili20m.video?.transcoded, true, '20MB (>14MB) B站视频必须触发 FFmpeg 压缩');
+    assert.ok(bili20m.video?.bytes > 0 && bili20m.video.bytes <= BILI_NATIVE_TARGET_MAX_BYTES);
+    assert.ok(fs.statSync(bili20m.video.filePath).size <= BILI_NATIVE_TARGET_MAX_BYTES);
+
+    fs.writeFileSync(bili20m.video.filePath, twentyMbMp4);
+    const biliRecompressed = await client.readVideo('BV120MbVid01', { visual: 'native', forceRewatch: true });
+    assert.equal(biliRecompressed.video?.ok, true);
+    assert.equal(biliRecompressed.video?.cached, false);
+    assert.equal(biliRecompressed.video?.transcoded, true);
+    assert.ok(biliRecompressed.video.bytes <= BILI_NATIVE_TARGET_MAX_BYTES);
+    assert.ok(fs.statSync(biliRecompressed.video.filePath).size <= BILI_NATIVE_TARGET_MAX_BYTES);
+    activeStreamMp4 = sampleMp4;
   }
 
   console.log('ALL BILI NATIVE VIDEO (v4.4.8) TESTS PASSED!');

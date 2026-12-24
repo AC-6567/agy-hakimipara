@@ -4,6 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { resolveFfmpeg } from '../src/voice-core.js';
 
 import {
   extractFirstVideoCandidateUrl,
@@ -391,7 +394,9 @@ test('Social Video Extractor: pure Node extraction for Weibo (t.cn + visitor red
 });
 
 test('Social Video Extractor: HTTP route /api/socialV2/extract-and-send-video (QQ + WeChat + sendToChat=false + throughSeq), Scoped MCP intent gate, and 0-Token .提取视频 command', async () => {
-  const tmpDir = makeTempDir('hakimi-vid-route-');
+  const dataRoot = makeTempDir('hakimi-vid-route-');
+  const tmpDir = path.join(dataRoot, 'state');
+  fs.mkdirSync(tmpDir, { recursive: true });
   try {
     // 1) Scoped Read-Only MCP intent sniffing & gate unlocking
     const idleSniff = sniffWakePromptIntents({
@@ -537,6 +542,21 @@ test('Social Video Extractor: HTTP route /api/socialV2/extract-and-send-video (Q
     assert.equal(inspectRes.respBody.sent, false);
     assert.equal(sentVideos.length, 0);
     assert.ok(fs.existsSync(inspectRes.respBody.filePath));
+    assert.equal(path.dirname(inspectRes.respBody.filePath), path.join(tmpDir, 'media-cache'), 'sendToChat=false 必须落盘在 media-cache 顶层而非子目录');
+    assert.match(path.basename(inspectRes.respBody.filePath), /^vid_[0-9a-f]{16}\.mp4$/i);
+
+    const guardHookPath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '..', 'cat-workspace', '.agents', 'plugins', 'qq-cat-runtime', 'guard-hook.mjs',
+    );
+    const guardOut = JSON.parse(
+      execFileSync(process.execPath, [guardHookPath], {
+        env: { ...process.env, QQ_CAT_DATA_DIR: dataRoot },
+        input: JSON.stringify({ tool_name: 'read_file', tool_input: { Path: inspectRes.respBody.filePath } }),
+        encoding: 'utf8',
+      }),
+    );
+    assert.equal(guardOut.decision, 'allow', 'guard-hook 必须免弹窗放行 sendToChat=false 返回的 vid_*.mp4');
 
     const sendRes = await callRoute({
       key: 'qq:group:654321',
@@ -552,6 +572,57 @@ test('Social Video Extractor: HTTP route /api/socialV2/extract-and-send-video (Q
     assert.equal(sentVideos.length, 1);
     assert.equal(sentVideos[0].opts.caption, '帮你把微博视频提取出来啦');
     assert.equal(stConv.unread.length, 0);
+
+    // 2b) 20MB 外链视频：sendToChat=false 必须触发 FFmpeg 压至 <=14MB 供 read_file 观看，而 sendToChat=true 仍直发 20MB 原片
+    const candFf = resolveFfmpeg();
+    const liveFf = (candFf && spawnSync(candFf, ['-version'], { stdio: 'ignore', windowsHide: true }).status === 0) ? candFf : '';
+    if (liveFf) {
+      const base20Path = path.join(dataRoot, 'base20.mp4');
+      execFileSync(liveFf, [
+        '-hide_banner', '-loglevel', 'error', '-y',
+        '-f', 'lavfi', '-i', 'color=c=orange:s=160x90:d=2:r=8',
+        '-f', 'lavfi', '-i', 'anullsrc=r=16000:cl=mono',
+        '-t', '2',
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac', '-b:a', '32k',
+        '-movflags', '+faststart',
+        base20Path,
+      ], { windowsHide: true });
+      const base20 = fs.readFileSync(base20Path);
+      const twentyMbLen = 20 * 1024 * 1024;
+      const freeLen = twentyMbLen - base20.length;
+      const freeHdr = Buffer.alloc(8);
+      freeHdr.writeUInt32BE(freeLen, 0);
+      freeHdr.write('free', 4, 'ascii');
+      const twentyMbMp4 = Buffer.concat([base20, freeHdr, Buffer.alloc(freeLen - 8, 0)]);
+
+      const origFetchFn = mockCtx.socialVideoFetchFn;
+      const targetRouteUrl = 'ht' + 'tps:' + '//' + ['weibo', 'com'].join('.') + '/1888888888/VidRoute1';
+      fs.rmSync(path.join(tmpDir, 'media-cache', 'extracted-videos'), { recursive: true, force: true });
+      mockCtx.socialVideoFetchFn = async (u) => {
+        if (String(u).endsWith('.mp4')) {
+          return { statusCode: 200, buffer: twentyMbMp4 };
+        }
+        return origFetchFn(u);
+      };
+
+      const watch20m = await callRoute({ key: 'qq:group:654321', url: targetRouteUrl, sendToChat: false });
+      assert.equal(watch20m.respCode, 200);
+      assert.equal(watch20m.respBody.ok, true);
+      assert.equal(watch20m.respBody.sent, false);
+      assert.equal(watch20m.respBody.transcoded, true, '20MB 外链视频在 sendToChat=false 观看模式下必须触发压缩');
+      assert.equal(watch20m.respBody.rawSizeBytes, twentyMbLen);
+      assert.ok(watch20m.respBody.sizeBytes > 0 && watch20m.respBody.sizeBytes <= 14 * 1024 * 1024, '压缩后观看文件必须 <=14MB');
+      assert.ok(fs.statSync(watch20m.respBody.filePath).size <= 14 * 1024 * 1024);
+
+      const chatSend20m = await callRoute({ key: 'qq:group:654321', url: targetRouteUrl, sendToChat: true });
+      assert.equal(chatSend20m.respCode, 200);
+      assert.equal(chatSend20m.respBody.sent, true);
+      assert.equal(fs.statSync(sentVideos[sentVideos.length - 1].filePath).size, twentyMbLen, 'sendToChat=true 发群模式应保持 20MB 原画不降质');
+
+      fs.rmSync(path.join(tmpDir, 'media-cache', 'extracted-videos'), { recursive: true, force: true });
+      mockCtx.socialVideoFetchFn = origFetchFn;
+    }
 
     // 3) 0-Token quote-reply `.提取视频` command via incoming-command-and-chat-handler
     const zeroTokenVideos = [];
@@ -654,7 +725,7 @@ test('Social Video Extractor: HTTP route /api/socialV2/extract-and-send-video (Q
     assert.equal(zeroTokenVideos.length, 1, 'quote-reply .提取视频 must extract and send video with 0 LLM wake');
     assert.match(zeroTokenVideos[0].opts.caption, /weibo视频/);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+    fs.rmSync(dataRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

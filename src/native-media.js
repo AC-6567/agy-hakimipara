@@ -32,7 +32,7 @@ export const LOCAL_VIDEO_POLICY_DEFAULTS = Object.freeze({
   ownerFullMaxSec: 1800,
   groupHeadTailSec: 300,
   ownerHeadTailSec: 900,
-  targetMaxBytes: 28 * 1024 * 1024,
+  targetMaxBytes: 14 * 1024 * 1024,
   groupRawMaxBytes: 90 * 1024 * 1024,
   ownerRawMaxBytes: 120 * 1024 * 1024,
 });
@@ -262,7 +262,7 @@ export async function probeVideoDurationSec(filePath, { ffmpegPath = '', timeout
 }
 
 /**
- * 超长本地视频头尾拼接（与 B 站视频能力完全一致：群友头尾各 5m / 主人头尾各 15m，<=28MB，含无音轨降级）。
+ * 超长本地视频头尾拼接（与 B 站视频能力完全一致：群友头尾各 5m / 主人头尾各 15m，<=14MB，含无音轨降级）。
  */
 export async function encodeHeadTailVideoClip({
   ffmpegPath = '',
@@ -284,12 +284,16 @@ export async function encodeHeadTailVideoClip({
     ? [
         { height: 360, fps: 6, crf: 32, audioBr: '40k', withAudio: true },
         { height: 360, fps: 4, crf: 35, audioBr: '32k', withAudio: true },
+        { height: 270, fps: 3, crf: 37, audioBr: '24k', withAudio: true },
         { height: 360, fps: 5, crf: 33, audioBr: '', withAudio: false },
+        { height: 270, fps: 3, crf: 37, audioBr: '', withAudio: false },
       ]
     : [
         { height: 480, fps: 8, crf: 30, audioBr: '48k', withAudio: true },
         { height: 360, fps: 6, crf: 33, audioBr: '40k', withAudio: true },
+        { height: 270, fps: 4, crf: 37, audioBr: '24k', withAudio: true },
         { height: 480, fps: 8, crf: 30, audioBr: '', withAudio: false },
+        { height: 270, fps: 3, crf: 37, audioBr: '', withAudio: false },
       ];
   const encTimeoutMs = isLongTotal ? 180_000 : 120_000;
   for (const cfg of attempts) {
@@ -487,6 +491,7 @@ function evaluateCachedEntryHit({
   messageId = '',
   groupFullMaxSec = LOCAL_VIDEO_POLICY_DEFAULTS.groupFullMaxSec,
   ownerFullMaxSec = LOCAL_VIDEO_POLICY_DEFAULTS.ownerFullMaxSec,
+  targetMaxBytes = LOCAL_VIDEO_POLICY_DEFAULTS.targetMaxBytes,
   noteTtlMs = LOCAL_VIDEO_POLICY_DEFAULTS.watchNoteTtlMs,
   nowMs = Date.now(),
   cacheObj = null,
@@ -502,10 +507,13 @@ function evaluateCachedEntryHit({
   const isFreshWatched = noteExp > nowMs && Number(entry.watchCount || 0) >= 1;
   const cacheSatisfiesClip = isFreshWatched
     && localVideoClipModeRank(entry.clipMode || 'full') >= localVideoClipModeRank(requestedClipMode);
+  let cachedFileSize = 0;
+  if (entry.filePath && Number(entry.fileExpiresAt) > nowMs && fs.existsSync(entry.filePath)) {
+    try { cachedFileSize = fs.statSync(entry.filePath).size; } catch { cachedFileSize = 0; }
+  }
   const hasFreshFile = Boolean(
-    entry.filePath
-    && Number(entry.fileExpiresAt) > nowMs
-    && fs.existsSync(entry.filePath)
+    cachedFileSize > 0
+    && (!targetMaxBytes || cachedFileSize <= targetMaxBytes)
     && localVideoClipModeRank(entry.clipMode || 'full') >= localVideoClipModeRank(requestedClipMode),
   );
 
@@ -594,6 +602,7 @@ export function lookupLocalVideoCacheByMessage({
   fileTtlMs = LOCAL_VIDEO_POLICY_DEFAULTS.videoFileTtlMs,
   groupFullMaxSec = LOCAL_VIDEO_POLICY_DEFAULTS.groupFullMaxSec,
   ownerFullMaxSec = LOCAL_VIDEO_POLICY_DEFAULTS.ownerFullMaxSec,
+  targetMaxBytes = LOCAL_VIDEO_POLICY_DEFAULTS.targetMaxBytes,
   nowMs = Date.now(),
 } = {}) {
   if (!stateDir) return null;
@@ -615,6 +624,7 @@ export function lookupLocalVideoCacheByMessage({
       messageId,
       groupFullMaxSec,
       ownerFullMaxSec,
+      targetMaxBytes,
       noteTtlMs,
       nowMs,
       cacheObj,
@@ -707,7 +717,7 @@ export function saveLocalVideoWatchNote({
  * 本地视频全功能管线（与 B 站视频能力完全一致）：
  * - 群友 10 分钟内完整直看 / 超长自动拼接头尾各 5 分钟；
  * - 主人 30 分钟内完整直看 / 超长自动拼接头尾各 15 分钟（支持从群友头尾版自动升级）；
- * - 完整模式原片 ≤28MB 零转码直存，>28MB 保留完整时长平滑压制；
+ * - 完整模式原片 ≤14MB 零转码直存，>14MB 保留完整时长平滑压制至 ≤14MB；
  * - 1 天本地视频文件缓存 + 3 天看片笔记与去重记录缓存（按内容哈希跨消息去重）。
  */
 export async function prepareLocalVideoWithCache({
@@ -771,6 +781,7 @@ export async function prepareLocalVideoWithCache({
       messageId,
       groupFullMaxSec,
       ownerFullMaxSec,
+      targetMaxBytes,
       noteTtlMs,
       nowMs,
       cacheObj,
@@ -850,13 +861,13 @@ export async function prepareLocalVideoWithCache({
       finalMime = 'video/mp4';
       transcoded = true;
     } else if ((detectedExt === '.mp4' || detectedExt === '.webm' || detectedExt === '.mov') && buffer.length <= targetMaxBytes) {
-      // 完整点播模式下体积 <=28MB 且容器原生受支持：零转码直存（与 B 站一致）
+      // 完整点播模式下体积 <=14MB 且容器原生受支持：零转码直存（与 B 站一致）
       finalBuf = buffer;
       finalExt = detectedExt;
       finalMime = detectedExt === '.webm' ? 'video/webm' : (detectedExt === '.mov' ? 'video/quicktime' : 'video/mp4');
       transcoded = false;
     } else {
-      // 完整点播模式下原片 >28MB 或非原生容器（如 AVI）：保留完整时长平滑压制到 <=28MB
+      // 完整点播模式下原片 >14MB 或非原生容器（如 AVI）：保留完整时长平滑压制到 <=14MB
       if (!ff) {
         return {
           ok: false,
@@ -871,10 +882,12 @@ export async function prepareLocalVideoWithCache({
         ? [
             { height: 360, fps: 6, crf: 32, audioBr: '40k' },
             { height: 360, fps: 4, crf: 35, audioBr: '32k' },
+            { height: 270, fps: 3, crf: 37, audioBr: '24k' },
           ]
         : [
             { height: 480, fps: 8, crf: 30, audioBr: '48k' },
             { height: 360, fps: 6, crf: 34, audioBr: '40k' },
+            { height: 270, fps: 4, crf: 37, audioBr: '24k' },
           ];
       for (const p of passes) {
         const res = await runFfmpegAsync(

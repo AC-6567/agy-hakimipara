@@ -120,7 +120,9 @@ try {
 
   let fakeNow = Date.now();
 
-  // A) 首次原生观看（4 分钟视频，群友身份 -> full，<=28MB 零转码直存，1 天视频缓存 + 3 天笔记缓存）
+  assert.equal(LOCAL_VIDEO_POLICY_DEFAULTS.targetMaxBytes, 14 * 1024 * 1024, '本地视频零转码与压缩目标上限应为 14MB');
+
+  // A) 首次原生观看（4 分钟视频，群友身份 -> full，<=14MB 零转码直存，1 天视频缓存 + 3 天笔记缓存）
   const first = await prepareLocalVideoWithCache({
     buffer: sampleMp4,
     stateDir,
@@ -134,7 +136,7 @@ try {
   assert.equal(first.ok, true);
   assert.equal(first.mode, 'native');
   assert.equal(first.clipMode, 'full');
-  assert.equal(first.transcoded, false, '完整模式下 <=28MB MP4 应零转码直存');
+  assert.equal(first.transcoded, false, '完整模式下 <=14MB MP4 应零转码直存');
   assert.equal(first.alreadyWatched, false);
   assert.ok(first.filePath && fs.existsSync(first.filePath), '首次应写入本地 mp4 缓存');
   assert.match(path.basename(first.filePath), /^vid_[0-9a-f]{16}\.mp4$/i);
@@ -456,6 +458,59 @@ try {
     });
     assert.equal(savedByKey.ok, true);
     assert.match(savedByKey.watchNote, /头尾15分钟/);
+
+    // J) 20MB (>14MB, <=28MB) 原片必须触发 FFmpeg 压缩至 <=14MB，且磁盘遗留 >14MB 缓存在 forceRewatch 时必须自动重压
+    const twentyMbTarget = 20 * 1024 * 1024;
+    const freeLen = twentyMbTarget - sampleMp4.length;
+    const freeHdr = Buffer.alloc(8);
+    freeHdr.writeUInt32BE(freeLen, 0);
+    freeHdr.write('free', 4, 'ascii');
+    const twentyMbMp4 = Buffer.concat([sampleMp4, freeHdr, Buffer.alloc(freeLen - 8, 0)]);
+    assert.equal(twentyMbMp4.length, twentyMbTarget);
+
+    const compressed20m = await prepareLocalVideoWithCache({
+      buffer: twentyMbMp4,
+      stateDir,
+      cacheDir,
+      sessionKey: 'qq:group:100',
+      messageId: 'msg-20mb',
+      isOwner: false,
+      durationSec: 10,
+      nowMs: fakeNow,
+    });
+    assert.equal(compressed20m.ok, true, '20MB 本地视频应成功压制落盘');
+    assert.equal(compressed20m.transcoded, true, '20MB (>14MB) 本地视频必须触发 FFmpeg 压缩');
+    assert.ok(compressed20m.bytes > 0 && compressed20m.bytes <= 14 * 1024 * 1024, '压缩后体积必须 <=14MB');
+    assert.ok(fs.statSync(compressed20m.filePath).size <= 14 * 1024 * 1024);
+
+    fs.writeFileSync(compressed20m.filePath, twentyMbMp4);
+    assert.equal(
+      lookupLocalVideoCacheByMessage({
+        stateDir,
+        sessionKey: 'qq:group:100',
+        messageId: 'msg-20mb',
+        isOwner: false,
+        forceRewatch: true,
+        nowMs: fakeNow,
+      }),
+      null,
+      '磁盘遗留 >14MB 旧缓存文件在 forceRewatch=true 时应判定失配并触发重压',
+    );
+    const recompressed = await prepareLocalVideoWithCache({
+      buffer: twentyMbMp4,
+      stateDir,
+      cacheDir,
+      sessionKey: 'qq:group:100',
+      messageId: 'msg-20mb',
+      isOwner: false,
+      forceRewatch: true,
+      durationSec: 10,
+      nowMs: fakeNow,
+    });
+    assert.equal(recompressed.ok, true);
+    assert.equal(recompressed.cached, false);
+    assert.equal(recompressed.transcoded, true);
+    assert.ok(recompressed.bytes <= 14 * 1024 * 1024 && fs.statSync(recompressed.filePath).size <= 14 * 1024 * 1024);
   }
 
   console.log('ALL LOCAL NATIVE VIDEO (v4.4.8) TESTS PASSED!');

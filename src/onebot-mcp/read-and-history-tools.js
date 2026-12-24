@@ -748,7 +748,7 @@ export function registerBiliAndDouyinMcpTools({
 
   server.tool(
     'bili_read_video',
-    '解析 QQ 聊天/私信里的 B 站视频链接或哔哩哔哩小程序卡片（BV/av/bilibili.com/b23.tv/bili2233.cn，只读；聊天唤醒回合必传 token，无需传 key）。注意：群聊中仅当收到群友明确指向性意图（@你、点名或明确请你帮忙看/总结/评价）或主人点播时才调用观看，群友随手互甩链接时切勿主动调用。默认 visual="native" 优先 720P 落盘 mp4 供 read_file 原生观看（群友点播 10 分钟内完整直看、超长自动拼接头尾各 5 分钟；主人点播 30 分钟内完整直看、超长自动拼接头尾各 15 分钟）。本地 mp4 缓存 1 天自动清理，看片笔记与已看去重记录缓存 3 天：首次看完后请传 saveNote="..." 保存 3 天看片笔记，3 天内再次聊到会直接返回 watchNote 笔记，不再重复观看消耗 token（仅当明确要求重看细节时传 forceRewatch=true）。',
+    '解析 QQ 聊天/私信里的 B 站视频链接或哔哩哔哩小程序卡片（BV/av/bilibili.com/b23.tv/bili2233.cn，只读；聊天唤醒回合必传 token，无需传 key）。注意：群聊中仅当收到群友明确指向性意图（@你、点名或明确请你帮忙看/总结/评价）或主人点播时才调用观看，群友随手互甩链接时切勿主动调用。默认 visual="native" 优先 720P 落盘 mp4 供 read_file 原生观看（群友点播 10 分钟内完整直看、超长自动拼接头尾各 5 分钟；主人点播 30 分钟内完整直看、超长自动拼接头尾各 15 分钟；原片 ≤14MB 零转码直存，超限自动压缩至 ≤14MB）。本地 mp4 缓存 1 天自动清理，看片笔记与已看去重记录缓存 3 天：首次看完后请传 saveNote="..." 保存 3 天看片笔记，3 天内再次聊到会直接返回 watchNote 笔记，不再重复观看消耗 token（仅当明确要求重看细节时传 forceRewatch=true）。',
     {
       target: z.string().optional().describe('视频 BV 号（如 BV1xx411c7mD）、av 号或完整的 bilibili.com / b23.tv / bili2233.cn 视频链接（也可使用别名 bvid 或 url）'),
       bvid: z.string().optional().describe('target 的别名：视频 BV 号（如 BV1xx411c7mD）'),

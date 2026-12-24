@@ -6,6 +6,7 @@ import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
 import { resolveTurnImageCallerContext } from '../imagegen-guard.js';
 import { validateRouteSessionTarget } from '../platform-key.js';
 import { extractVideoFromSocialUrl, isSsrfBlockedError } from '../social-video-extractor.js';
+import { LOCAL_VIDEO_POLICY_DEFAULTS, prepareLocalVideoWithCache } from '../native-media.js';
 import { resolveFfmpeg, syncLiveFfmpegPathFromDisk } from '../voice-core.js';
 
 const PRE_SEND_IMAGE_ERR_RE = /(?:找不到|不存在|缺失|损坏|为空|目录之外|禁止访问|未配置|未设置|未选中|未启用|无法读取|空图|不支持|格式|不能为空|下载.*失败|网络图片.*失败|Codex.*失败|未生成|unsafe|invalid|unsupported|ENOTFOUND|ECONNREFUSED)/i;
@@ -271,16 +272,17 @@ export async function handleExtractAndSendVideoRoute(ctx, req, url, { readBody, 
   }
 
   let extracted;
+  let resolvedFfmpeg = '';
   try {
     const liveFfmpegPath = syncLiveFfmpegPathFromDisk(ctx.cfg, ctx.ROOT);
     const extraRoot = String(ctx.cfg?.wechat?.whaleWebhook?.managedLauncher?.installDir || '').trim();
-    const resolvedFfmpeg = resolveFfmpeg({
+    resolvedFfmpeg = resolveFfmpeg({
       ffmpegPath: process.env.FFMPEG_PATH || liveFfmpegPath || ctx.cfg?.socialV2?.voice?.ffmpegPath || null,
       extraRoots: extraRoot ? [extraRoot] : [],
-    });
+    }) || '';
     extracted = await extractVideoFromSocialUrl(videoUrl, {
       stateDir: ctx.STATE_DIR,
-      ffmpegPath: resolvedFfmpeg || '',
+      ffmpegPath: resolvedFfmpeg,
       fetchFn: ctx.socialVideoFetchFn || null,
       lookupFn: ctx.socialVideoLookupFn || undefined,
     });
@@ -291,6 +293,34 @@ export async function handleExtractAndSendVideoRoute(ctx, req, url, { readBody, 
   }
 
   if (!sendToChat) {
+    const isOwner = (typeof ctx.isOwnerAgentToken === 'function' && Boolean(ctx.isOwnerAgentToken(token)))
+      || (typeof ctx.isOwnerSession === 'function' && Boolean(ctx.isOwnerSession(canonicalKey)));
+    let rawVideoBuf;
+    try {
+      rawVideoBuf = fs.readFileSync(extracted.filePath);
+    } catch (err) {
+      sendJson({ ok: false, error: `读取已提取外链视频失败：${err?.message ?? err}` }, 500);
+      return true;
+    }
+    const watchMsgId = `ext_${extracted.cacheKey || path.basename(extracted.filePath, path.extname(extracted.filePath))}`;
+    const prepared = await prepareLocalVideoWithCache({
+      buffer: rawVideoBuf,
+      stateDir: ctx.STATE_DIR,
+      sessionKey: canonicalKey,
+      messageId: watchMsgId,
+      isOwner,
+      forceRewatch: true,
+      durationSec: Number(extracted.durationSec) || 0,
+      ffmpegPath: resolvedFfmpeg,
+      targetMaxBytes: LOCAL_VIDEO_POLICY_DEFAULTS.targetMaxBytes,
+    });
+    if (!prepared?.ok || !prepared.filePath) {
+      sendJson({
+        ok: false,
+        error: `外链视频观看准备失败：${prepared?.error || '超出 14MB 原生观看上限'}`,
+      }, 413);
+      return true;
+    }
     ctx.appendActivity?.(`${canonicalKey} [video_extract] 已解析 ${extracted.platform} 视频供查看`);
     sendJson({
       ok: true,
@@ -299,10 +329,14 @@ export async function handleExtractAndSendVideoRoute(ctx, req, url, { readBody, 
       platform: extracted.platform,
       title: extracted.title,
       author: extracted.author,
-      durationSec: extracted.durationSec,
-      sizeBytes: extracted.sizeBytes,
-      filePath: extracted.filePath,
-      cached: extracted.cached,
+      durationSec: prepared.durationSec || extracted.durationSec,
+      sizeBytes: prepared.bytes,
+      rawSizeBytes: extracted.sizeBytes,
+      filePath: prepared.filePath,
+      cached: Boolean(extracted.cached && prepared.cached),
+      transcoded: Boolean(prepared.transcoded),
+      clipMode: prepared.clipMode || 'full',
+      videoKey: prepared.videoKey || '',
     });
     return true;
   }

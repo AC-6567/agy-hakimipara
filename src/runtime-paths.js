@@ -27,6 +27,7 @@ const LEGACY_STOCK_AGENTS_SHA256_SET = new Set([
   'cd3ac4a9039b4b08c296ef3d3560fbc956acd5b9c63d31a22b1d03eea0ac02a6',
   '7f643b1cc651f21fd747c881f0591e229ffe67fd046ba84cd3e4f5772845b4e4',
   '803990863a38209ad5f6f5087eacc6a88b71be8d388035cc8f15177e7ed00c8c',
+  '497d25f60be9e1de22882ac57c641c58ba30f4cd36ba13905a345229a65bee73',
 ]);
 function isLegacyStockAgentsPrompt(text) {
   const normalized = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');

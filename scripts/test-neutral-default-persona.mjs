@@ -18,9 +18,13 @@ const legacyStock = stock
     '   - **联网查梗**：不确定热梗或事实时先用 `search_web` 或 `web_search` 查询。',
   )
   .replace(
-    '   - **B 站与本地视频看片（规则完全一致）**：群聊中**只有收到明确指向性意图（@你、点名或明确请你帮忙看/总结/评价）或主人点播**时，才调用 `bili_read_video(target, token)` 或 `qq_get_message_video(key, messageId, token)` 落盘本地视频（群友 10 分钟内完整看、超长自动拼头尾各 5 分钟；主人 30 分钟内完整看、超长自动拼头尾各 15 分钟；原片 ≤28MB 零转码直存），拿到 `filePath` 后立即调 `read_file(Path=filePath)` 原生观看，并在看完后调 `bili_read_video(target, saveNote="...", token)` 或 `qq_get_message_video(key, messageId, saveNote="...", token)` 保存 3 天看片笔记再发表评论；本地视频仅缓存 1 天，3 天内再次聊到命中 `alreadyWatched=true` 时直接结合看片笔记互动，绝不重复观看；群友随手甩链接或互发本地视频且未指向你时严禁主动看片。B 站私信/评论唤醒按提示调 `bili_send_dm` / `bili_reply_comment`。',
+    '   - **B 站与本地视频看片（规则完全一致）**：群聊中**只有收到明确指向性意图（@你、点名或明确请你帮忙看/总结/评价）或主人点播**时，才调用 `bili_read_video(target, token)` 或 `qq_get_message_video(key, messageId, token)` 落盘本地视频（群友 10 分钟内完整看、超长自动拼头尾各 5 分钟；主人 30 分钟内完整看、超长自动拼头尾各 15 分钟；原片 ≤14MB 零转码直存，超限自动压至 ≤14MB），拿到 `filePath` 后立即调 `read_file(Path=filePath)` 原生观看，并在看完后调 `bili_read_video(target, saveNote="...", token)` 或 `qq_get_message_video(key, messageId, saveNote="...", token)` 保存 3 天看片笔记再发表评论；本地视频仅缓存 1 天，3 天内再次聊到命中 `alreadyWatched=true` 时直接结合看片笔记互动，绝不重复观看；群友随手甩链接或互发本地视频且未指向你时严禁主动看片。B 站私信/评论唤醒按提示调 `bili_send_dm` / `bili_reply_comment`。',
     '   - **B 站看片与通知**：遇到 `BV` 号、`av` 号或 `bilibili.com` / `b23.tv` 链接时调 `bili_read_video(target, token)` 读取字幕、热评与九宫格分镜后再互动；B 站私信/评论唤醒按提示调 `bili_send_dm` / `bili_reply_comment`。',
   );
+const prev28MbStock = stock.replace(
+  '原片 ≤14MB 零转码直存，超限自动压至 ≤14MB',
+  '原片 ≤28MB 零转码直存',
+);
 
 function seed(t, legacy = null) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-neutral-default-'));
@@ -60,6 +64,11 @@ test('startup replaces the exact old stock prompt and preserves custom role and 
   assert.equal(fs.readFileSync(customCard, 'utf8'), '# 我的角色\n保持这份人物设定');
   assert.equal(fs.readFileSync(selection, 'utf8'), '{"role":"我的角色","mode":"active"}');
   assert.doesNotMatch(buildExternalSystemInstruction({ workspaceDir }), /Gemini (?:小猫|猫系)/);
+
+  assert.equal(createHash('sha256').update(prev28MbStock).digest('hex'), '497d25f60be9e1de22882ac57c641c58ba30f4cd36ba13905a345229a65bee73');
+  const upgraded28 = seed(t, prev28MbStock);
+  ensureRuntimeInitialized(upgraded28.root);
+  assert.equal(fs.readFileSync(upgraded28.prompt, 'utf8').replace(/\r\n/g, '\n'), stock);
 });
 
 test('a manually edited prompt or an explicitly saved preset is not overwritten', (t) => {

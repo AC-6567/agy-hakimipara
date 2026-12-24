@@ -522,7 +522,7 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   qq_get_message_images: '查看消息中的图片或表情（多图自动预算压缩防落盘，传 imageIndex=1..N 单张放大；遇聊天记录/网页超长图自动返回第1段高清切片，传 sliceIndex=2..M 分页读后续段落）。',
   wechat_pat: '在微信 4.x 会话发送拍一拍（群聊可传 targetUserId 填昵称，传 throughSeq 一步收尾）。',
   wechat_send_file: '向微信 4.x 会话发送 cat-workspace/ 或生图目录下的本地文件/图片（支持 caption 与 throughSeq）。',
-  qq_get_message_video: '【仅明确指向意图才调】提取消息本地视频并落盘供 read_file 原生看（群友10分钟内完整/超长头尾各5分钟，主人30分钟内完整/超长头尾各15分钟；视频缓存1天，传 saveNote 保存3天看片笔记防重复看）。',
+  qq_get_message_video: '【仅明确指向意图才调】提取消息本地视频并落盘供 read_file 原生看（群友10分钟内完整/超长头尾各5分钟，主人30分钟内完整/超长头尾各15分钟；原片≤14MB直存/超限压至≤14MB；视频缓存1天，传 saveNote 保存3天看片笔记防重复看）。',
   qq_get_message_audio: '提取消息语音转写及受控音频 filePath（供 read_file 原生收听）。',
   qq_get_forward_msg: '读取合并转发聊天记录及内含图片/短视频（图片每批返回5张，超5张传 imageOffset=5,10… 翻页读完；传 imageIndex=N 单张放大，超长图加 sliceIndex=1..M 分段读）。',
   qq_list_stickers: '搜索或按分组查看可用表情包列表（返回 id 与备注）。',
@@ -534,7 +534,7 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   qq_send_self_image: '发送猫猫自己的形象照（仅在对方明确要看自拍/长相时调用）。',
   qq_send_generated_image: '发送本会话刚生成的图片。previewOnly=true 仅预览，不发送。',
   qq_send_web_image: '将公网 http(s) 图片链接发到当前会话（支持 fallbackUrl 与 caption）。',
-  qq_extract_and_send_video: '解析微博/小红书/抖音/B站/X等外链视频并直发 MP4 到群聊（或 sendToChat=false 落盘供 read_file 观看）。',
+  qq_extract_and_send_video: '解析微博/小红书/抖音/B站/X等外链视频并直发 MP4 到群聊（或 sendToChat=false 落盘≤14MB供 read_file 观看）。',
   qq_codex_generate_image: '调用本机 Codex image_gen 生图或参考群消息改图并一步发到当前会话。',
   qq_send_poke: '发送 QQ 拍一拍（群聊传 targetUserId 填群友 QQ 号或群昵称，刚被拍也可省略回拍；传 throughSeq 可一步标已读收尾）。',
   qq_react_emoji: '对指定消息贴表情回应（如 76 赞、66 爱心、128077 👍）。',
@@ -552,7 +552,7 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   ncm_room_join: '创建或加入网易云一起听房间（参数 input 传邀请链接或 roomId，留空为自建房）。',
   bili_get_user_dynamics: '只读查询 B 站用户近期动态（必传 token，无需传 key）。',
   bili_read_dynamic_comments: '只读查询 B 站动态评论及楼中楼（必传 token，无需传 key）。',
-  bili_read_video: '【仅明确指向意图才调】解析 B 站视频/QQ小程序卡片并落盘 720P mp4 供 read_file 原生看（必传 token，无需传 key；群友10分钟内完整/超长头尾各5分钟，主人30分钟内完整/超长头尾各15分钟；视频缓存1天，传 saveNote 保存3天看片笔记防重复看）。',
+  bili_read_video: '【仅明确指向意图才调】解析 B 站视频/QQ小程序卡片并落盘 720P mp4 供 read_file 原生看（必传 token，无需传 key；群友10分钟内完整/超长头尾各5分钟，主人30分钟内完整/超长头尾各15分钟；原片≤14MB直存/超限压至≤14MB；视频缓存1天，传 saveNote 保存3天看片笔记防重复看）。',
   bili_search_videos: '按关键词搜索 B 站视频列表（必传 token，无需传 key）。',
   music_listen: '解析歌曲，必要时用 read_file 读取返回的音频（必传 token，无需传 key）。',
   music_search: '搜索歌曲（必传 token，无需传 key）。',
@@ -1404,7 +1404,7 @@ if (cfg.socialV2?.tools?.getImages !== false) {
 
   server.tool(
     'qq_get_message_video',
-    '获取指定 QQ/微信消息中的本地视频（只读）。注意：群聊中仅当收到群友明确指向性意图（@你、点名或明确请你帮忙看/总结/评价）或主人点播时才调用观看，群友随手互发视频时切勿主动调用。默认 mode="native" 按分级时长落盘本地视频供 read_file 原生观看（群友点播 10 分钟内完整直看、超长自动拼接头尾各 5 分钟；主人点播 30 分钟内完整直看、超长自动拼接头尾各 15 分钟；原片 ≤28MB 零转码直存，超限保留完整时长平滑压缩，失败自动降级九宫格）。本地视频缓存 1 天自动清理，看片笔记与已看去重记录缓存 3 天：首次看完后请传 saveNote="..." 保存 3 天看片笔记，3 天内再次聊到（即使转发到别处）会直接返回 watchNote 笔记，不再重复观看消耗 token（仅当明确要求重看画面细节时传 forceRewatch=true）。',
+    '获取指定 QQ/微信消息中的本地视频（只读）。注意：群聊中仅当收到群友明确指向性意图（@你、点名或明确请你帮忙看/总结/评价）或主人点播时才调用观看，群友随手互发视频时切勿主动调用。默认 mode="native" 按分级时长落盘本地视频供 read_file 原生观看（群友点播 10 分钟内完整直看、超长自动拼接头尾各 5 分钟；主人点播 30 分钟内完整直看、超长自动拼接头尾各 15 分钟；原片 ≤14MB 零转码直存，超限保留完整时长平滑压缩至 ≤14MB，失败自动降级九宫格）。本地视频缓存 1 天自动清理，看片笔记与已看去重记录缓存 3 天：首次看完后请传 saveNote="..." 保存 3 天看片笔记，3 天内再次聊到（即使转发到别处）会直接返回 watchNote 笔记，不再重复观看消耗 token（仅当明确要求重看画面细节时传 forceRewatch=true）。',
     {
       key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       messageId: z.union([z.number(), z.string()]).describe('要查看的视频消息 id（或二代本地 seq）'),

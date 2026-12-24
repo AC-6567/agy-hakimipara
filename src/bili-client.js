@@ -43,7 +43,7 @@ const BILI_GROUP_FULL_MAX_DURATION_SEC = 600;
 const BILI_OWNER_FULL_MAX_DURATION_SEC = 1800;
 const BILI_GROUP_HEAD_TAIL_SEGMENT_SEC = 300;
 const BILI_OWNER_HEAD_TAIL_SEGMENT_SEC = 900;
-const BILI_NATIVE_TARGET_MAX_BYTES = 28 * 1024 * 1024;
+export const BILI_NATIVE_TARGET_MAX_BYTES = 14 * 1024 * 1024;
 const BILI_NATIVE_RAW_DOWNLOAD_MAX_BYTES = 90 * 1024 * 1024;
 const BILI_NATIVE_OWNER_RAW_MAX_BYTES = 120 * 1024 * 1024;
 const BILI_NATIVE_CACHE_FILE_RE = /^bili_[0-9a-f]{16}\.mp4$/i;
@@ -1414,7 +1414,7 @@ export function createBiliClient({
             buffer: prefetchedMp4,
             cacheDir,
             maxSeconds: 180,
-            maxBytes: 24 * 1024 * 1024,
+            maxBytes: BILI_NATIVE_TARGET_MAX_BYTES,
             maxHeight: 720,
             fps: 12,
             ffmpegPath: resolvedFfmpeg,
@@ -1771,12 +1771,16 @@ export function createBiliClient({
       ? [
           { height: 360, fps: 6, crf: 32, audioBr: '40k', withAudio: true },
           { height: 360, fps: 4, crf: 35, audioBr: '32k', withAudio: true },
+          { height: 270, fps: 3, crf: 37, audioBr: '24k', withAudio: true },
           { height: 360, fps: 5, crf: 33, audioBr: '', withAudio: false },
+          { height: 270, fps: 3, crf: 37, audioBr: '', withAudio: false },
         ]
       : [
           { height: 480, fps: 8, crf: 30, audioBr: '48k', withAudio: true },
           { height: 360, fps: 6, crf: 33, audioBr: '40k', withAudio: true },
+          { height: 270, fps: 4, crf: 37, audioBr: '24k', withAudio: true },
           { height: 480, fps: 8, crf: 30, audioBr: '', withAudio: false },
+          { height: 270, fps: 3, crf: 37, audioBr: '', withAudio: false },
         ];
     const encTimeoutMs = isLongTotal ? 180_000 : 120_000;
     for (const cfg of attempts) {
@@ -2086,10 +2090,12 @@ export function createBiliClient({
           ? [
               { height: 360, fps: 6, crf: 32, audioBr: '40k' },
               { height: 360, fps: 4, crf: 35, audioBr: '32k' },
+              { height: 270, fps: 3, crf: 37, audioBr: '24k' },
             ]
           : [
               { height: 480, fps: 8, crf: 30, audioBr: '48k' },
               { height: 360, fps: 6, crf: 34, audioBr: '40k' },
+              { height: 270, fps: 4, crf: 37, audioBr: '24k' },
             ];
         let compressed = null;
         for (const p of passes) {
@@ -2121,7 +2127,7 @@ export function createBiliClient({
           return {
             ok: false,
             clipMode,
-            reason: '视频压缩后仍超出 28MB 体积上限，已自动降级为字幕/热评/画面预览模式',
+            reason: '视频压缩后仍超出 14MB 体积上限，已自动降级为字幕/热评/画面预览模式',
           };
         }
         finalBuf = compressed;
@@ -2391,11 +2397,14 @@ export function createBiliClient({
       isFreshWatched
       && clipModeRank(existing.clipMode || 'full') >= clipModeRank(requestedClipMode),
     );
+    let existingFileSize = 0;
+    if (existing?.filePath && Number(existing.fileExpiresAt) > curNow && fs.existsSync(existing.filePath)) {
+      try { existingFileSize = fs.statSync(existing.filePath).size; } catch { existingFileSize = 0; }
+    }
     const hasFreshFile = Boolean(
       existing
-      && existing.filePath
-      && Number(existing.fileExpiresAt) > curNow
-      && fs.existsSync(existing.filePath)
+      && existingFileSize > 0
+      && existingFileSize <= BILI_NATIVE_TARGET_MAX_BYTES
       && clipModeRank(existing.clipMode || 'full') >= clipModeRank(requestedClipMode),
     );
     if (isFreshWatched && existing?.watchNote) {
