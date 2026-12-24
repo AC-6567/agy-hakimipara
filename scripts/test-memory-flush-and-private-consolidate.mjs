@@ -523,6 +523,50 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
       }),
     });
     assert.ok(!mem.listProfiles({ groupId: 'private' }).some((p) => p.userId === '54002'), '后台 DLQ 重放严禁复活用户已删除的私聊档案');
+
+    // Case C: delete + recreate mid-flight (with higher rowid) must NOT overwrite recreated row with stale LLM output
+    mem.recordEvent({ scope: 'qq:private:54003', userId: '54003', nickname: '重建好友', text: '平时喜欢研究胶片暗房冲洗', isSelf: false, ts: now - 4_000 });
+    // Anchor row so SQLite assigns a strictly newer rowid when 54003 is deleted and re-inserted
+    mem.upsertProfile({ groupId: '10086', userId: '54999', nickname: '锚点成员', summary: '锚点' });
+    const replacedRes = await mem.consolidateMemberAsync({
+      groupId: 'private',
+      userId: '54003',
+      nowMs: now,
+      allowBootstrapPrivate: true,
+      llmConsolidate: async () => {
+        mem.deleteProfile({ groupId: 'private', userId: '54003' });
+        mem.upsertProfile({ groupId: 'private', userId: '54003', nickname: '全新档案', dmSummary: '重开后的全新空白备注' });
+        return {
+          relation: '旧整理结果关系',
+          aliases: [],
+          tags: ['旧胶片'],
+          summary: '旧整理结果摘要',
+          facts: [],
+          jokes: [],
+          relations: [],
+        };
+      },
+    });
+    assert.equal(replacedRes.ok, false, '等待期间档案被删后重建时必须拒绝写入旧 LLM 结果');
+    assert.equal(replacedRes.reason, 'profile_replaced');
+    const fresh54003 = mem.listProfiles({ groupId: 'private' }).find((p) => p.userId === '54003');
+    assert.equal(fresh54003.dmSummary, '重开后的全新空白备注', '重建后的新档案内容不得被旧整理结果覆盖');
+
+    // Case D: lazy bootstrap on missing private row + LLM failure must NOT create orphan profile or DLQ task
+    mem.recordEvent({ scope: 'qq:private:54004', userId: '54004', nickname: '缺行失败友', text: '我最近在自学钢琴即兴伴奏', isSelf: false, ts: now - 3_000 });
+    mem.deleteProfile({ groupId: 'private', userId: '54004' });
+    const dlqBefore = mem.listDlq({ status: 'pending', limit: 50 }).length;
+    const failBoot = await mem.consolidateMemberAsync({
+      groupId: 'private',
+      userId: '54004',
+      nowMs: now,
+      allowBootstrapPrivate: true,
+      llmConsolidate: async () => { throw new Error('upstream timeout'); },
+    });
+    assert.equal(failBoot.ok, false);
+    assert.equal(failBoot.reason, 'llm_failed_no_bootstrap');
+    assert.ok(!mem.listProfiles({ groupId: 'private' }).some((p) => p.userId === '54004'), '缺行私聊整理模型失败时不得落地半成品空档案');
+    assert.equal(mem.listDlq({ status: 'pending', limit: 50 }).length, dlqBefore, '从未建档的失败整理不得生成无效 DLQ 任务');
   } finally {
     safeCloseAndClean(mem, tmpDir);
   }
@@ -768,14 +812,101 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
     const r2 = await invokeMemoryRoute(handler, { method: 'POST', pathname: '/api/memory-v2/flush' });
     assert.equal(calledUids[prevCount], '62004', '上次瞬时失败的候选应退避靠后，第 4 位健康候选必须优先获得处理机会');
     assert.equal(r2.payload.deepConsolidated, 3);
+    assert.equal(r2.payload.deepChecked, true);
     // 62004 received a new message mid-flight (ts > consolidatedAt), plus 1 remaining from 62001..62003 => 2 pending!
     assert.equal(r2.payload.deepPendingProfiles, 2, '等待 LLM 期间收到新消息的成员必须在整理后重新计入 deepPendingProfiles');
+
+    // Also verify deepChecked=false when openai-compatible backend has no Base URL
+    const noUrlHandler = createMemoryV2Routes({
+      getCfg: () => ({ semanticAux: { backend: 'openai-compatible', openaiBaseUrl: '' }, allow: { groups: ['10086'] } }),
+      ROOT: tmpDir,
+      readConfigObject: () => ({}),
+      atomicWriteJson: () => {},
+      botPermissions: {},
+      silenceJudge: {},
+      sqliteMemory: mem,
+      semanticAux: { consolidateMemberProfileWithLlm: async () => ({}) },
+      getMemContactsCached: async () => ({ friends: [], friendMap: new Map(), groupMap: new Map(), dismissedFriendUids: new Set() }),
+      sanitizeDisplayName: (s) => String(s || '').trim(),
+    });
+    const rUnready = await invokeMemoryRoute(noUrlHandler, { method: 'POST', pathname: '/api/memory-v2/flush' });
+    assert.equal(rUnready.payload.ok, true);
+    assert.equal(rUnready.payload.deepChecked, false, '语义后端未就绪时必须返回 deepChecked=false 供前端区分');
   } finally {
     safeCloseAndClean(mem, tmpDir);
   }
 }
 
-// 9. Frontend contracts: dedicated private consolidation button, flush pending toast even when deepCnt=0, and merged-card same-platform DM binding
+// 9. /api/memory-v2/flush rule-mode fact embedding + rolling scan cursor past MAX_SCAN (200) & cache limit (500)
+{
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-mem-cursor-'));
+  let mem = null;
+  try {
+    mem = createSqliteMemoryEngine({ stateDir: tmpDir, log: () => {} });
+    const now = Date.now();
+    // Seed 550 trimmed-event ghost profiles (exceeds BOTH MAX_SCAN=200 and FLUSH_CACHE_LIMIT=500!)
+    const rawDb = new DatabaseSync(mem.dbPath);
+    try {
+      const ins = rawDb.prepare(`
+        INSERT INTO member_profiles(group_id, user_id, nickname, summary, tags_json, msg_count, last_seen_at, updated_at, consolidated_at)
+        VALUES ('10086', ?, ?, '', '[]', 10, ?, ?, 0)
+      `);
+      rawDb.exec('BEGIN');
+      for (let i = 0; i < 550; i += 1) {
+        ins.run(String(70000 + i), `幽灵${i}`, now - 10_000 - i, now - 10_000 - i);
+      }
+      rawDb.exec('COMMIT');
+    } finally {
+      rawDb.close();
+    }
+    // Seed 1 real eligible profile with older lastSeenAt so it sits at position 550 (past cache & scan window!)
+    for (let m = 0; m < 6; m += 1) {
+      mem.recordEvent({
+        scope: 'qq:group:10086',
+        groupId: '10086',
+        userId: '79999',
+        nickname: '队尾真实群友',
+        text: m === 0 ? '我喜欢麻辣火锅' : `今天也在认真写代码第${m}条`,
+        isSelf: false,
+        ts: now - 500_000 + m * 100,
+      });
+    }
+    const embeddedIds = [];
+    const handler = createMemoryV2Routes({
+      getCfg: () => ({ semanticAux: { backend: 'antigravity' }, allow: { groups: ['10086'] } }),
+      ROOT: tmpDir,
+      readConfigObject: () => ({}),
+      atomicWriteJson: () => {},
+      botPermissions: {},
+      silenceJudge: {},
+      sqliteMemory: mem,
+      semanticAux: {
+        // Return hollow object so consolidateMember falls back to 'rule' mode while rule extraction adds a fact!
+        consolidateMemberProfileWithLlm: async () => ({
+          relation: '',
+          aliases: [],
+          tags: [],
+          summary: '',
+          facts: [],
+          jokes: [],
+          relations: [],
+        }),
+      },
+      embedSingleFactQuietly: (id) => { embeddedIds.push(id); },
+      getMemContactsCached: async () => ({ friends: [], friendMap: new Map(), groupMap: new Map(), dismissedFriendUids: new Set() }),
+      sanitizeDisplayName: (s) => String(s || '').trim(),
+    });
+    // Rolling scan cursor reaches 79999 within bounded flushes even with 550 ghosts ahead of it
+    for (let k = 0; k < 4 && embeddedIds.length === 0; k += 1) {
+      await invokeMemoryRoute(handler, { method: 'POST', pathname: '/api/memory-v2/flush' });
+    }
+    assert.ok(embeddedIds.length >= 1, '即使排在 550+ 幽灵之后且模型返回空壳触发规则提取，滚动游标仍应触达并同步新事实向量');
+  } finally {
+    safeCloseAndClean(mem, tmpDir);
+  }
+}
+
+// 10. Frontend contracts: dedicated private consolidation button, flush pending/unready toast, and merged-card same-platform DM binding
 {
   const memJs = fs.readFileSync(path.resolve('public/views/memory.js'), 'utf8');
   const auditJs = fs.readFileSync(path.resolve('public/views/memory-audit-wiki.js'), 'utf8');
@@ -786,6 +917,7 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
   assert.ok(memJs.includes('samePlatformArr'), '跨平台合并卡片必须把私聊展示字段绑定到 primary 同一平台');
   assert.ok(auditJs.includes('r.deepConsolidated') && auditJs.includes('r.deepPendingProfiles'), '消化积压 Toast 应反馈 AI 深度画像整理数与剩余待消化数');
   assert.ok(auditJs.includes('本轮未新增 AI 深度画像，仍有'), '即使本轮 deepConsolidated=0，存在剩余待整理画像时 Toast 也必须明确提示');
+  assert.ok(auditJs.includes('r.deepChecked === false'), '语义模型未就绪时 Toast 应与深度检查为零区分提示');
 }
 
 console.log('✅ test-memory-flush-and-private-consolidate passed');

@@ -48,11 +48,13 @@ export function createMemoryV2Routes(ctx) {
     log = () => {},
   } = ctx;
 
-  // 进程内记录 /api/memory-v2/flush 的无可用语料跳过状态与瞬时失败退避，避免坏候选长期霸占前 3 槽位饿死其他成员
+  // 进程内记录 /api/memory-v2/flush 的无可用语料跳过状态、瞬时失败退避与轮转游标，避免坏候选长期霸占前 3 槽位饿死其他成员
   const FLUSH_ERROR_BACKOFF_MS = 5 * 60_000;
+  const FLUSH_NO_EVENTS_TTL_MS = 30 * 60_000;
   const FLUSH_CACHE_LIMIT = 500;
   const flushNoEventsState = new Map();
   const flushErrorBackoff = new Map();
+  let flushScanCursor = 0;
   const putBoundedMap = (map, key, val) => {
     map.delete(key);
     map.set(key, val);
@@ -777,13 +779,14 @@ export function createMemoryV2Routes(ctx) {
     const embedRecentMemberFacts = (gid, uid, addedFacts = null) => {
       if (typeof embedSingleFactQuietly !== 'function') return;
       try {
+        const seenIds = new Set();
         if (Array.isArray(addedFacts) && addedFacts.length > 0) {
           for (const f of addedFacts) {
-            if (f?.id && f?.content) {
+            if (f?.id && f?.content && !seenIds.has(f.id)) {
+              seenIds.add(f.id);
               void embedSingleFactQuietly(f.id, f.content);
             }
           }
-          return;
         }
         const cleanGid = String(gid || '').trim();
         const cleanUid = String(uid || '').trim();
@@ -796,7 +799,10 @@ export function createMemoryV2Routes(ctx) {
         const det = sqliteMemory.getMemberDetail({ groupId: cleanGid, userId: cleanUid });
         const list = isPriv ? (det?.dmFacts || []) : (det?.publicFacts || []);
         for (const f of list.filter((x) => x?.id && x?.content && validScopes.has(String(x.scope || ''))).slice(0, 8)) {
-          void embedSingleFactQuietly(f.id, f.content);
+          if (!seenIds.has(f.id)) {
+            seenIds.add(f.id);
+            void embedSingleFactQuietly(f.id, f.content);
+          }
         }
       } catch {}
     };
@@ -806,9 +812,12 @@ export function createMemoryV2Routes(ctx) {
       const sc = cfg?.semanticAux || {};
       const canUseLlm = typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
         && (sc.backend !== 'openai-compatible' || Boolean(String(sc.openaiBaseUrl || '').trim()));
+      const canScanProfiles = typeof sqliteMemory.listStaleProfilesForConsolidation === 'function'
+        || typeof sqliteMemory.listProfiles === 'function';
+      const deepChecked = Boolean(base?.ok && canUseLlm && canScanProfiles);
       let deepConsolidated = 0;
       let deepPendingProfiles = 0;
-      if (base?.ok && canUseLlm && (typeof sqliteMemory.listStaleProfilesForConsolidation === 'function' || typeof sqliteMemory.listProfiles === 'function')) {
+      if (deepChecked) {
         const autoSummaryRe = /^(?:私聊好友|私聊常联系好友|私聊认识的好友|高频互动活跃群友|熟识群友|群里冒泡群友|群聊成员)(?:（群内常称[^）]*）)?（累计 \d+ 条发言/;
         const isPrioritySummary = (p) => {
           const isPriv = p?.groupId === 'private' || p?.groupId === 'wechat:private';
@@ -849,7 +858,9 @@ export function createMemoryV2Routes(ctx) {
               const skipEntry = flushNoEventsState.get(key);
               if (skipEntry) {
                 const curSeen = Number(p?.lastSeenAt) || 0;
-                if (curSeen <= skipEntry.lastSeenAt) return false;
+                if (curSeen <= skipEntry.lastSeenAt && (nowTs - skipEntry.attemptedAt) < FLUSH_NO_EVENTS_TTL_MS) {
+                  return false;
+                }
                 flushNoEventsState.delete(key);
               }
               return true;
@@ -866,9 +877,11 @@ export function createMemoryV2Routes(ctx) {
         const allCandidates = collectFlushCandidates(Date.now());
         const MAX_LLM_ATTEMPTS = 3;
         const MAX_SCAN = Math.min(allCandidates.length, 200);
+        const startIdx = allCandidates.length > MAX_SCAN ? (flushScanCursor % allCandidates.length) : 0;
         let llmAttempts = 0;
-        for (let i = 0; i < MAX_SCAN && llmAttempts < MAX_LLM_ATTEMPTS; i += 1) {
-          const p = allCandidates[i];
+        let scanned = 0;
+        for (; scanned < MAX_SCAN && llmAttempts < MAX_LLM_ATTEMPTS; scanned += 1) {
+          const p = allCandidates[(startIdx + scanned) % allCandidates.length];
           const key = profileKeyOf(p);
           try {
             const cr = await sqliteMemory.consolidateMemberAsync({
@@ -878,15 +891,17 @@ export function createMemoryV2Routes(ctx) {
               llmConsolidate: (args) => semanticAux.consolidateMemberProfileWithLlm(args),
             });
             if (cr?.insufficientEvents) {
-              putBoundedMap(flushNoEventsState, key, { lastSeenAt: Number(p.lastSeenAt) || 0 });
+              putBoundedMap(flushNoEventsState, key, { attemptedAt: Date.now(), lastSeenAt: Number(p.lastSeenAt) || 0 });
               continue;
             }
             llmAttempts += 1;
+            if (cr?.ok && cr.factsAdded > 0) {
+              embedRecentMemberFacts(p.groupId, p.userId, cr.addedFacts);
+            }
             if (cr?.ok && cr.mode === 'llm') {
               deepConsolidated += 1;
               flushNoEventsState.delete(key);
               flushErrorBackoff.delete(key);
-              if (cr.factsAdded > 0) embedRecentMemberFacts(p.groupId, p.userId, cr.addedFacts);
             } else {
               putBoundedMap(flushErrorBackoff, key, { attemptedAt: Date.now(), lastSeenAt: Number(p.lastSeenAt) || 0 });
             }
@@ -895,12 +910,16 @@ export function createMemoryV2Routes(ctx) {
             putBoundedMap(flushErrorBackoff, key, { attemptedAt: Date.now(), lastSeenAt: Number(p.lastSeenAt) || 0 });
           }
         }
+        flushScanCursor = allCandidates.length > MAX_SCAN
+          ? (startIdx + scanned) % allCandidates.length
+          : 0;
         deepPendingProfiles = collectFlushCandidates(Date.now()).length;
       }
       if (base?.sleep && deepConsolidated > 0) {
         base.sleep.updatedProfiles = (Number(base.sleep.updatedProfiles) || 0) + deepConsolidated;
       }
       if (base && typeof base === 'object') {
+        base.deepChecked = deepChecked;
         base.deepConsolidated = deepConsolidated;
         base.deepPendingProfiles = deepPendingProfiles;
       }
