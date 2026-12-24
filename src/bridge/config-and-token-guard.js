@@ -39,6 +39,7 @@ import {
   DEFAULT_OWNER_PROACTIVE_SCHEDULE,
   normalizeOwnerProactiveSchedule,
 } from '../owner-proactive.js';
+import { normalizeFriendProactiveConfigs } from '../friend-proactive.js';
 import {
   SUPPORTED_PLATFORMS,
   parsePlatformKey,
@@ -523,6 +524,8 @@ export function createConfigAndTokenGuard({
         proactive: {
           enabled: false,
           ownerPrivateEnabled: false,
+          friendPrivateEnabled: false,
+          friendPrivateConfigs: {},
           checkIntervalMinMs: 30 * 60 * 1000,
           checkIntervalMaxMs: 90 * 60 * 1000,
           idleThresholdMs: 15 * 60 * 1000,
@@ -739,12 +742,14 @@ export function createConfigAndTokenGuard({
     cfg.socialV2.proactive = {
       enabled: false,
       ownerPrivateEnabled: false,
+      friendPrivateEnabled: false,
       checkIntervalMinMs: 30 * 60 * 1000,
       checkIntervalMaxMs: 90 * 60 * 1000,
       idleThresholdMs: 15 * 60 * 1000,
       probability: 0.2,
       ...(isPlainCfgObj(cfg.socialV2?.proactive) ? cfg.socialV2.proactive : {}),
       ownerSchedule: normalizeOwnerProactiveSchedule(cfg.socialV2?.proactive?.ownerSchedule),
+      friendPrivateConfigs: normalizeFriendProactiveConfigs(cfg.socialV2?.proactive?.friendPrivateConfigs),
     };
     cfg.socialV2.context = {
       recentLimit: 100,

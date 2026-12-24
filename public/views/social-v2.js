@@ -480,6 +480,8 @@ async function loadV2Config(options = {}) {
     document.getElementById('v2ProactiveEnabled').checked = pa.enabled === true;
     const paOwnerEl = document.getElementById('v2ProactiveOwnerPrivate');
     if (paOwnerEl) paOwnerEl.checked = pa.ownerPrivateEnabled === true;
+    const paFriendEl = document.getElementById('v2ProactiveFriendPrivate');
+    if (paFriendEl) paFriendEl.checked = pa.friendPrivateEnabled === true;
     document.getElementById('v2ProactiveIntervalMin').value = Math.round((pa.checkIntervalMinMs ?? 1800000) / 60000);
     document.getElementById('v2ProactiveIntervalMax').value = Math.round((pa.checkIntervalMaxMs ?? 5400000) / 60000);
     document.getElementById('v2ProactiveIdleThreshold').value = Math.round((pa.idleThresholdMs ?? 900000) / 60000);
@@ -710,6 +712,7 @@ async function saveV2Config(options = {}) {
     proactive: {
       enabled: document.getElementById('v2ProactiveEnabled').checked,
       ownerPrivateEnabled: document.getElementById('v2ProactiveOwnerPrivate')?.checked === true,
+      friendPrivateEnabled: document.getElementById('v2ProactiveFriendPrivate')?.checked === true,
       checkIntervalMinMs: Math.round(Number(document.getElementById('v2ProactiveIntervalMin').value) || 30) * 60000,
       checkIntervalMaxMs: Math.round(Number(document.getElementById('v2ProactiveIntervalMax').value) || 90) * 60000,
       idleThresholdMs: Math.round(Number(document.getElementById('v2ProactiveIdleThreshold').value) || 15) * 60000,
@@ -1196,7 +1199,7 @@ const V2_HUB_CATS = [
 const V2_HUB_COST_LABEL = { high: '高耗', mid: '中耗', low: '低耗', zero: '0 Token' };
 const V2_HUB_FEATURES = [
   { id: 'proactive', cat: 'trigger', name: '群聊主动冒泡', cost: 'high', short: '在已开启的群里按概率主动开话题', desc: '在已开启的群里，冷场一段时间后按概率主动开话题。点右侧齿轮按白名单群独立开关。', el: 'v2ProactiveEnabled', body: (on) => ({ proactive: { enabled: on } }) },
-  { id: 'proactiveOwner', cat: 'trigger', name: '管理员私聊主动搭话', cost: 'mid', short: '私聊冷场后主动找你搭话', desc: '仅在你（ownerQQ）的 QQ 私聊冷场一段时间后主动找你聊天或问候近况，不打扰其他好友，可独立于群聊冒泡开启。', el: 'v2ProactiveOwnerPrivate', body: (on) => ({ proactive: { ownerPrivateEnabled: on } }) },
+  { id: 'proactiveOwner', cat: 'trigger', name: '私聊主动搭话', cost: 'mid', short: '私聊冷场后主动找你或指定好友搭话', desc: '默认仅在你（ownerQQ）的私聊冷场后主动找你搭话；点右侧齿轮可分别展开配置「管理员（主人）私聊主动搭话」与「好友私聊主动搭话（按人独立配置）」。', el: 'v2ProactiveOwnerPrivate', body: (on) => ({ proactive: { ownerPrivateEnabled: on } }) },
   { id: 'preSleep', cat: 'trigger', name: '结束前蹲守', cost: 'high', short: '回合结束前等一下续话', desc: '回合结束前多等一会儿看有没有人接话，对话更连贯但会拉长占用。', el: 'v2PreSleepWaitEnabled', body: (on) => ({ wake: { preSleepWaitEnabled: on } }), extra: 'preSleep' },
   { id: 'recQuestion', cat: 'trigger', name: '提问唤醒', cost: 'mid', short: '群里有人提问时主动唤醒', desc: '群里出现疑似提问时也唤醒猫猫回答。', el: 'v2RecQuestion', body: (on) => ({ wake: { recommendedQuestion: on } }) },
   { id: 'recPoke', cat: 'trigger', name: '拍一拍唤醒', cost: 'low', short: '被拍一拍时唤醒回应', desc: '有人拍一拍猫猫时唤醒回应。', el: 'v2RecPoke', body: (on) => ({ wake: { recommendedPoke: on } }) },
@@ -1303,7 +1306,7 @@ function v2HubCardHtml(f) {
     + `<div class="v2-feat-main"><div class="v2-feat-top">${title}<span class="v2-feat-cost ${f.cost}">${V2_HUB_COST_LABEL[f.cost] || ''}</span></div>`
     + `<div class="v2-feat-desc-row"><div class="v2-feat-desc" title="${esc(descStr)}">${esc(shortStr)}</div>${infoTag}</div><div class="v2-feat-extra"></div></div>`
     + (f.id === 'proactive' ? '<button type="button" class="v2-group-gear" data-open-proactive-groups aria-label="分群主动冒泡设置" title="按群独立设置主动冒泡" aria-controls="v2GroupProactivePage"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m10 2-.5 2.4-2 .9-2.2-.8-2 3.5L5 9.6v2.8L3.3 14l2 3.5 2.2-.8 2 .9.5 2.4h4l.5-2.4 2-.9 2.2.8 2-3.5-1.7-1.6V9.6L20.7 8l-2-3.5-2.2.8-2-.9L14 2z"/><circle cx="12" cy="11" r="3"/></svg></button>' : '')
-    + (f.id === 'proactiveOwner' ? '<button type="button" class="v2-group-gear" data-open-proactive-owner aria-label="管理员私聊主动搭话调试" title="打开作息权重与事件闹钟调试页" aria-controls="v2OwnerProactivePage"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m10 2-.5 2.4-2 .9-2.2-.8-2 3.5L5 9.6v2.8L3.3 14l2 3.5 2.2-.8 2 .9.5 2.4h4l.5-2.4 2-.9 2.2.8 2-3.5-1.7-1.6V9.6L20.7 8l-2-3.5-2.2.8-2-.9L14 2z"/><circle cx="12" cy="11" r="3"/></svg></button>' : '')
+    + (f.id === 'proactiveOwner' ? '<button type="button" class="v2-group-gear" data-open-proactive-owner aria-label="私聊主动搭话配置" title="分别展开配置管理员与普通好友私聊主动搭话" aria-controls="v2OwnerProactivePage"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m10 2-.5 2.4-2 .9-2.2-.8-2 3.5L5 9.6v2.8L3.3 14l2 3.5 2.2-.8 2 .9.5 2.4h4l.5-2.4 2-.9 2.2.8 2-3.5-1.7-1.6V9.6L20.7 8l-2-3.5-2.2.8-2-.9L14 2z"/><circle cx="12" cy="11" r="3"/></svg></button>' : '')
     + (f.id === 'music' ? '<button type="button" class="v2-group-gear" data-open-music-config aria-label="网易云与 QQ 音乐设置" title="配置试听截取时长、可选 VIP Cookie 与链接测试" aria-controls="v2MusicConfigPage"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m10 2-.5 2.4-2 .9-2.2-.8-2 3.5L5 9.6v2.8L3.3 14l2 3.5 2.2-.8 2 .9.5 2.4h4l.5-2.4 2-.9 2.2.8 2-3.5-1.7-1.6V9.6L20.7 8l-2-3.5-2.2.8-2-.9L14 2z"/><circle cx="12" cy="11" r="3"/></svg></button>' : '')
     + ((f.id === 'voiceTts' || f.id === 'voiceSpontaneous') ? '<button type="button" class="v2-group-gear" data-open-tts-studio aria-label="前往声线与语音设置" title="前往人格工坊配置声线、自主开口与自动发语音概率"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m10 2-.5 2.4-2 .9-2.2-.8-2 3.5L5 9.6v2.8L3.3 14l2 3.5 2.2-.8 2 .9.5 2.4h4l.5-2.4 2-.9 2.2.8 2-3.5-1.7-1.6V9.6L20.7 8l-2-3.5-2.2.8-2-.9L14 2z"/><circle cx="12" cy="11" r="3"/></svg></button>' : '')
     + `<label class="v2-switch" title="${on ? '点击关闭' : '点击开启'}"><input type="checkbox" role="switch" aria-checked="${on ? 'true' : 'false'}" data-feat-toggle="${esc(f.id)}"${on ? ' checked' : ''} aria-label="${esc(f.name)}"><span></span></label>`

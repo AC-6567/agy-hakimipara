@@ -608,13 +608,19 @@
         <section class="v2-hub" id="v2OwnerProactivePage" aria-labelledby="v2OwnerProactiveTitle" hidden>
           <div class="v2-group-heading v2-op-heading">
             <button type="button" class="small" id="v2OwnerProactiveBack" aria-label="返回群聊触发与互动">‹ 返回</button>
-            <strong class="v2-hub-title" id="v2OwnerProactiveTitle">管理员私聊主动搭话</strong>
-            <span class="v2-op-badge" id="v2OpModeBadge">加载中</span>
-            <label class="v2-switch" style="margin-left:auto" title="管理员私聊主动搭话总开关">
-              <input type="checkbox" role="switch" id="v2OpMasterSwitch" aria-label="管理员私聊主动搭话总开关">
-              <span></span>
-            </label>
+            <strong class="v2-hub-title" id="v2OwnerProactiveTitle">私聊主动搭话</strong>
           </div>
+
+          <details class="settings-group" id="v2OpOwnerDropdown" open>
+            <summary class="v2-op-dropdown-summary" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span>管理员（主人）私聊主动搭话</span>
+              <span class="v2-op-badge" id="v2OpModeBadge">加载中</span>
+              <label class="v2-switch" data-stop-summary-toggle style="margin-left:auto" title="管理员私聊主动搭话总开关">
+                <input type="checkbox" role="switch" id="v2OpMasterSwitch" aria-label="管理员私聊主动搭话总开关">
+                <span></span>
+              </label>
+            </summary>
+            <div class="settings-content">
 
           <!-- 优化版顶部总览看板（Hero 倒计时 + 3 格紧凑指标） -->
           <div class="v2-op-hero">
@@ -838,6 +844,31 @@
               </div>
             </div>
           </div>
+            </div>
+          </details>
+
+          <details class="settings-group" id="v2OpFriendDropdown">
+            <summary class="v2-op-dropdown-summary" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span>好友私聊主动搭话（按人独立配置）</span>
+              <span class="v2-op-badge" id="v2FpCountBadge">0/0 位已启用</span>
+              <label class="v2-switch" data-stop-summary-toggle style="margin-left:auto" title="好友私聊主动搭话总开关">
+                <input type="checkbox" role="switch" id="v2FpMasterSwitch" aria-label="好友私聊主动搭话总开关">
+                <span></span>
+              </label>
+            </summary>
+            <div class="settings-content" id="v2FriendProactiveSection">
+              <div class="meta u-mb-8" id="v2FpStatus" role="status">默认仅主动私聊主人；仅手动添加到下方列表的好友才会按各自独立参数尝试主动搭话。</div>
+              <div class="lg-inset-box u-mb-10" style="padding:10px 12px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+                <select id="v2FpFriendSelect" aria-label="从 QQ 好友列表选择" style="min-width:180px;flex:1 1 200px">
+                  <option value="">从好友列表选择…</option>
+                </select>
+                <input type="text" id="v2FpManualQq" placeholder="或直接输入好友 QQ 号" inputmode="numeric" style="min-width:160px;flex:1 1 160px" />
+                <button type="button" class="small primary" id="v2FpAddBtn">+ 添加好友</button>
+                <button type="button" class="small" id="v2FpRefreshBtn">刷新列表</button>
+              </div>
+              <div class="v2-group-list" id="v2FpList" style="display:flex;flex-direction:column;gap:10px"></div>
+            </div>
+          </details>
         </section>
         <section class="v2-hub" id="v2MusicConfigPage" aria-labelledby="v2MusicConfigTitle" hidden>
           <div class="v2-group-heading v2-op-heading">
@@ -1059,6 +1090,13 @@
                   <div class="setting-row-desc">仅在管理员个人 QQ 私聊安静一段时间后按间隔与概率主动搭话。</div>
                 </div>
                 <div class="setting-row-ctrl"><input type="checkbox" id="v2ProactiveOwnerPrivate"></div>
+              </label>
+              <label class="setting-row u-pointer">
+                <div class="setting-row-info">
+                  <span class="setting-row-title">允许向指定好友私聊主动搭话（按人独立配置）</span>
+                  <div class="setting-row-desc">默认关闭；开启后仅对「好友私聊主动搭话」页面中手动添加并启用的好友生效。</div>
+                </div>
+                <div class="setting-row-ctrl"><input type="checkbox" id="v2ProactiveFriendPrivate"></div>
               </label>
             </div>
             <div class="row">

@@ -1434,6 +1434,17 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     if (target === 'section-v2-factcheck' || target === 'section-v2-trpg' || target === 'section-v2-tabletop' || target === 'section-v2-qzone' || target === 'section-v2-idiom') {
       if (typeof setV2AddonTab === 'function') setV2AddonTab(target, { animate: false });
       setV2MainTab('addons', { animate: false });
+    } else if (target === 'v2OwnerProactivePage') {
+      setV2MainTab('features', { animate: false });
+      if (typeof openOwnerProactivePage === 'function') void openOwnerProactivePage();
+    } else if (target === 'v2FriendProactivePage') {
+      setV2MainTab('features', { animate: false });
+      if (typeof openFriendProactivePage === 'function') void openFriendProactivePage();
+    } else if (target === 'v2GroupProactivePage') {
+      setV2MainTab('features', { animate: false });
+      if (typeof openProactiveGroups === 'function') void openProactiveGroups();
+    } else if (target === 'v2FeatureHub') {
+      setV2MainTab('features', { animate: false });
     } else {
       setV2MainTab(typeof currentV2MainTab === 'string' ? currentV2MainTab : 'wake', { animate: false });
     }

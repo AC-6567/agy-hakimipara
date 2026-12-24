@@ -11,6 +11,7 @@ import { buildTurnTtsPromptAndAutoVoicePlan, evaluateGroupRhythmGuardrails, eval
 import { sanitizeDisplayName } from '../memory-sqlite.js';
 import { truncateText, truncateTextTail } from '../md-to-plain.js';
 import { buildOwnerAlarmPrompt, buildOwnerProactivePrompt, buildOwnerProactiveToolGuide, classifyOwnerProactiveEvent, containsGoodnightKeyword, deriveOwnerSleepWindow, normalizeOwnerEventAlarm, resolveOwnerProactiveSlot } from '../owner-proactive.js';
+import { lookupFriendProactiveConfig } from '../friend-proactive.js';
 import { resolveCircadianPhase } from '../companion-state.js';
 import { parsePlatformKey, isGroupSessionKey, isPrivateSessionKey } from '../platform-key.js';
 import { buildSuspectedMemeTurnHint, hasConfirmedLocalSlangMatch } from '../meme-suspect.js';
@@ -138,6 +139,9 @@ export function createWakePromptAndScheduler(deps) {
     if (checkOwnerChat(key)) {
       onOwnerPrivateIncomingV2(key, st, plainContent || textContent);
     } else {
+      if (isPrivateSessionKey(key) && Number(st.friendProactiveUnanswered) > 0) {
+        st.friendProactiveUnanswered = 0;
+      }
       // 被动收到非主人/群聊消息（含全程潜水旁观）绝不消耗社交精力，仅在实际开口回复时结算
       try { companionState?.recordChatInteraction?.({ scope: key, userText: plainContent || textContent, consumeEnergy: false, nowMs: msg.time }); } catch {}
     }
@@ -938,6 +942,12 @@ export function createWakePromptAndScheduler(deps) {
         sharedMemLine,
         ownerCircContext,
       });
+      if (reason === 'proactiveCheck' && isPrivateSessionKey(key) && !checkOwnerChat(key)) {
+        const friendCfg = lookupFriendProactiveConfig(cfg, key);
+        if (friendCfg?.remark) {
+          resultPrompt += `\n【对该好友的主动搭话备注】${friendCfg.remark}`;
+        }
+      }
     } else if (reason === 'poke') {
       resultPrompt = `${effBase}【唤醒】${key}\n原因：有人拍了一拍（可能拍了你，也可能拍了别人）。\n先看未读/最近消息里的 [拍一拍] 事件：如果是拍你，可以自然回应一句（想顺手拍回去可直接在标签加 poke="对方QQ号或昵称"，如 <cat-reply seq="快照readThroughSeq" poke="对方昵称">回应内容</cat-reply>，或只回拍不说话 <cat-silent seq="快照readThroughSeq" poke="对方昵称"/>，也可调 qq_send_poke(key, targetUserId, throughSeq)）；如果是拍别人，觉得有趣也可以接梗。除了回应，偶尔也可以主动戳一下正在聊的人/熟人，像真人手贱/提醒/逗一下，但别频繁。不想接就直接 <cat-silent seq="快照readThroughSeq"/> 安静收尾。`;
     } else if (reason === 'group_increase') {
@@ -1298,6 +1308,7 @@ export function createWakePromptAndScheduler(deps) {
     isOwnerPrivateSessionKey,
     getOwnerInteropContext,
     getSocialV2State,
+    saveSocialV2State,
     resolveSessionWakeOverrideV2,
     resolveSessionRole,
     extractContextQueryV2,
@@ -1350,6 +1361,7 @@ export function createWakePromptAndScheduler(deps) {
     syncProactiveTimersV2: schedulerRuntime.syncProactiveTimersV2,
     getOwnerProactiveSchedule: schedulerRuntime.getOwnerProactiveSchedule,
     scheduleProactiveCheckV2: schedulerRuntime.scheduleProactiveCheckV2,
+    runFriendProactiveCheckNowV2: schedulerRuntime.runFriendProactiveCheckNowV2,
     clearSocialV2Timers: schedulerRuntime.clearSocialV2Timers,
     clearAllSocialV2Timers: schedulerRuntime.clearAllSocialV2Timers,
   };

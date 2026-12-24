@@ -76,6 +76,12 @@ import {
   stripHiddenProactiveTags,
 } from '../owner-proactive.js';
 import {
+  DEFAULT_FRIEND_PROACTIVE_ITEM,
+  normalizeFriendProactiveKey,
+  normalizeFriendProactiveItem,
+  normalizeFriendProactiveConfigs,
+} from '../friend-proactive.js';
+import {
   DEFAULT_MUSIC_CONFIG,
   normalizeMusicConfig,
 } from '../music-client.js';
@@ -332,12 +338,18 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
         }
         if (merged.proactive.enabled !== undefined) merged.proactive.enabled = merged.proactive.enabled === true;
         if (merged.proactive.ownerPrivateEnabled !== undefined) merged.proactive.ownerPrivateEnabled = merged.proactive.ownerPrivateEnabled === true;
+        if (merged.proactive.friendPrivateEnabled !== undefined) merged.proactive.friendPrivateEnabled = merged.proactive.friendPrivateEnabled === true;
         if (merged.proactive.probability !== undefined) merged.proactive.probability = Math.min(1, Math.max(0, Number(merged.proactive.probability) || 0));
         if (body.proactive.ownerSchedule !== undefined) {
           merged.proactive.ownerSchedule = normalizeOwnerProactiveSchedule(
             body.proactive.ownerSchedule,
             current.proactive?.ownerSchedule ?? DEFAULT_OWNER_PROACTIVE_SCHEDULE,
           );
+        }
+        if (body.proactive.friendPrivateConfigs !== undefined) {
+          merged.proactive.friendPrivateConfigs = normalizeFriendProactiveConfigs(body.proactive.friendPrivateConfigs);
+        } else {
+          merged.proactive.friendPrivateConfigs = normalizeFriendProactiveConfigs(current.proactive?.friendPrivateConfigs);
         }
       }
       // sticker：表情包体系参数归一化
@@ -529,6 +541,13 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
       if (isPlainObj(body.proactive) && (body.proactive.ownerSchedule !== undefined || body.proactive.ownerPrivateEnabled !== undefined)) {
         ctx.scheduleOwnerProactiveV2?.('', { reschedule: true });
       }
+      if (isPlainObj(body.proactive) && (body.proactive.friendPrivateEnabled !== undefined || body.proactive.friendPrivateConfigs !== undefined)) {
+        const friendMap = ctx.cfg.socialV2?.proactive?.friendPrivateConfigs || {};
+        for (const k of Object.keys(friendMap)) {
+          ctx.cancelProactiveCheckV2?.(k);
+        }
+        ctx.syncProactiveTimersV2?.();
+      }
       const maskedPostConfig = isPlainObj(ctx.cfg.socialV2) && isPlainObj(ctx.cfg.socialV2.voice) && isPlainObj(ctx.cfg.socialV2.voice.tts)
         ? { ...ctx.cfg.socialV2, voice: { ...ctx.cfg.socialV2.voice, tts: maskTtsConfig(ctx.cfg.socialV2.voice.tts) } }
         : ctx.cfg.socialV2;
@@ -540,6 +559,223 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
         ? ctx.getOwnerProactiveStatusV2()
         : { ok: false, error: '当前运行态未启用管理员私聊主动搭话状态接口' };
       sendJson(status);
+      return true;
+    }
+
+    // ── 普通好友私聊主动搭话（按人独立参数，默认空列表仅主动私聊主人） ────────
+    const buildFriendProactivePayload = async ({ refreshContacts = false } = {}) => {
+      ctx.seedContactsCacheFromDisk?.();
+      const proCfg = ctx.cfg.socialV2?.proactive ?? {};
+      const masterEnabled = proCfg.friendPrivateEnabled === true;
+      const rawMap = normalizeFriendProactiveConfigs(proCfg.friendPrivateConfigs);
+      const isOwnerKey = (k) => Boolean(
+        ctx.isOwnerChatSessionKey?.(k) || ctx.isOwnerQqSessionKey?.(k) || ctx.isOwnerPrivateSessionKey?.(k),
+      );
+      const selfId = String(
+        (typeof ctx.getSelfUserId === 'function' ? ctx.getSelfUserId() : ctx.selfUserId) || '',
+      ).trim();
+      let contacts = ctx.memContactsCache || {};
+      if (refreshContacts || !Array.isArray(contacts?.friends) || !contacts.friends.length) {
+        if (typeof ctx.getMemContactsCached === 'function') {
+          try {
+            const loaded = await ctx.getMemContactsCached(refreshContacts);
+            if (loaded && typeof loaded === 'object') contacts = loaded;
+          } catch {}
+        }
+      }
+      const friendsList = Array.isArray(contacts?.friends) ? contacts.friends : [];
+      const nameByKey = new Map();
+      const availableMap = new Map();
+      for (const f of friendsList) {
+        const uid = String(f?.user_id ?? f?.id ?? '').trim();
+        const plat = String(f?.platform || 'qq').trim().toLowerCase() === 'wechat' ? 'wechat' : 'qq';
+        if (plat === 'qq' && selfId && uid === selfId) continue;
+        const fk = normalizeFriendProactiveKey(uid, plat);
+        if (!fk || isOwnerKey(fk)) continue;
+        const displayName = String(f?.remark || f?.nickname || f?.name || '').trim();
+        if (displayName) nameByKey.set(fk, displayName);
+        if (!Object.prototype.hasOwnProperty.call(rawMap, fk) && !availableMap.has(fk)) {
+          availableMap.set(fk, {
+            key: fk,
+            id: uid,
+            platform: plat,
+            name: displayName || uid,
+          });
+        }
+      }
+      const allowPrivs = Array.isArray(ctx.cfg.allow?.private) ? ctx.cfg.allow.private : [];
+      for (const rawEntry of allowPrivs) {
+        const fk = normalizeFriendProactiveKey(rawEntry);
+        if (!fk || isOwnerKey(fk) || Object.prototype.hasOwnProperty.call(rawMap, fk) || availableMap.has(fk)) continue;
+        const parsed = parsePlatformKey(fk);
+        if (!parsed) continue;
+        if (parsed.platform === 'qq' && selfId && parsed.id === selfId) continue;
+        const meta = ctx.resolveSessionDisplayMeta?.(fk)
+          || (parsed.platform === 'qq' ? ctx.resolveSessionDisplayMeta?.(`private:${parsed.id}`) : null);
+        const displayName = String(nameByKey.get(fk) || meta?.remark || meta?.nickname || meta?.displayName || '').trim();
+        availableMap.set(fk, {
+          key: fk,
+          id: parsed.id,
+          platform: parsed.platform,
+          name: displayName || parsed.id,
+        });
+      }
+      const availableFriends = [...availableMap.values()];
+      const items = Object.entries(rawMap)
+        .filter(([k]) => !isOwnerKey(k))
+        .map(([k, itemCfg]) => {
+          const parsed = parsePlatformKey(k);
+          const id = parsed?.id || k;
+          const platform = parsed?.platform || 'qq';
+          const meta = ctx.resolveSessionDisplayMeta?.(k)
+            || (platform === 'qq' ? ctx.resolveSessionDisplayMeta?.(`private:${id}`) : null);
+          const st = ctx.socialV2?.conversations?.get(k)
+            || (platform === 'qq' ? ctx.socialV2?.conversations?.get(`private:${id}`) : null);
+          const name = nameByKey.get(k) || meta?.remark || meta?.nickname || meta?.displayName || '';
+          const isAllowed = typeof ctx.isSessionAllowedInCurrentMode === 'function'
+            ? Boolean(ctx.isSessionAllowedInCurrentMode(k))
+            : true;
+          return {
+            key: k,
+            id,
+            platform,
+            name,
+            allowed: isAllowed,
+            config: itemCfg,
+            runtime: {
+              unanswered: Number(st?.friendProactiveUnanswered) || 0,
+              lastIncomingAt: Number(st?.lastIncomingAt) || 0,
+              lastTriggerAt: Number(st?.friendProactiveLastTriggerAt) || 0,
+              nextCheckAt: Number(st?.friendProactiveNextCheckAt) || 0,
+              timerActive: Boolean(st?.proactiveTimer),
+            },
+          };
+        });
+      return {
+        ok: true,
+        masterEnabled,
+        defaults: DEFAULT_FRIEND_PROACTIVE_ITEM,
+        items,
+        availableFriends,
+      };
+    };
+
+    if (req.method === 'GET' && url.pathname === '/api/socialV2/friend-proactive') {
+      sendJson(await buildFriendProactivePayload({ refreshContacts: url.searchParams.get('refresh') === '1' }));
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/socialV2/friend-proactive') {
+      const body = await readBody();
+      const action = String(body?.action || '').trim();
+      const configFile = path.join(ctx.ROOT, 'config.json');
+      const isOwnerKey = (k) => Boolean(
+        ctx.isOwnerChatSessionKey?.(k) || ctx.isOwnerQqSessionKey?.(k) || ctx.isOwnerPrivateSessionKey?.(k),
+      );
+      const persistFriendProactive = (mutator) => {
+        const file = ctx.readConfigObject(configFile);
+        const fileV2 = isPlainObj(file.socialV2) ? file.socialV2 : {};
+        const filePro = isPlainObj(fileV2.proactive) ? fileV2.proactive : {};
+        const curEnabled = filePro.friendPrivateEnabled !== undefined
+          ? filePro.friendPrivateEnabled === true
+          : (ctx.cfg.socialV2?.proactive?.friendPrivateEnabled === true);
+        const curMap = normalizeFriendProactiveConfigs(
+          filePro.friendPrivateConfigs ?? ctx.cfg.socialV2?.proactive?.friendPrivateConfigs,
+        );
+        const next = mutator({ enabled: curEnabled, map: { ...curMap } });
+        file.socialV2 = {
+          ...fileV2,
+          proactive: {
+            ...filePro,
+            friendPrivateEnabled: next.enabled === true,
+            friendPrivateConfigs: normalizeFriendProactiveConfigs(next.map),
+          },
+        };
+        ctx.atomicWriteJson(configFile, file);
+        if (!isPlainObj(ctx.cfg.socialV2)) ctx.cfg.socialV2 = {};
+        if (!isPlainObj(ctx.cfg.socialV2.proactive)) ctx.cfg.socialV2.proactive = {};
+        ctx.cfg.socialV2.proactive.friendPrivateEnabled = file.socialV2.proactive.friendPrivateEnabled;
+        ctx.cfg.socialV2.proactive.friendPrivateConfigs = file.socialV2.proactive.friendPrivateConfigs;
+      };
+
+      if (action === 'master') {
+        if (typeof body?.enabled !== 'boolean') {
+          sendJson({ ok: false, error: '请提供有效的 enabled 开关状态' }, 400);
+          return true;
+        }
+        persistFriendProactive(({ map }) => ({ enabled: body.enabled, map }));
+        const map = ctx.cfg.socialV2?.proactive?.friendPrivateConfigs || {};
+        for (const k of Object.keys(map)) ctx.cancelProactiveCheckV2?.(k);
+        if (body.enabled) ctx.syncProactiveTimersV2?.();
+        sendJson(await buildFriendProactivePayload());
+        return true;
+      }
+
+      if (action === 'upsert') {
+        const plat = String(body?.platform || 'qq').trim().toLowerCase() === 'wechat' ? 'wechat' : 'qq';
+        const normKey = normalizeFriendProactiveKey(body?.key ?? body?.friendId ?? body?.qq, plat);
+        if (!normKey) {
+          sendJson({ ok: false, error: '请输入有效的 QQ 号或好友会话标识' }, 400);
+          return true;
+        }
+        if (isOwnerKey(normKey)) {
+          sendJson({ ok: false, error: '主人请使用「管理员私聊主动搭话」独立配置页' }, 400);
+          return true;
+        }
+        persistFriendProactive(({ enabled, map }) => {
+          const prev = map[normKey] || DEFAULT_FRIEND_PROACTIVE_ITEM;
+          map[normKey] = normalizeFriendProactiveItem(body?.config ?? body, prev);
+          return { enabled, map };
+        });
+        ctx.cancelProactiveCheckV2?.(normKey);
+        const savedItem = ctx.cfg.socialV2?.proactive?.friendPrivateConfigs?.[normKey];
+        if (ctx.cfg.socialV2?.proactive?.friendPrivateEnabled === true && savedItem?.enabled === true) {
+          ctx.scheduleProactiveCheckV2?.(normKey);
+        }
+        sendJson(await buildFriendProactivePayload());
+        return true;
+      }
+
+      if (action === 'remove') {
+        const normKey = normalizeFriendProactiveKey(body?.key ?? body?.friendId ?? body?.qq);
+        if (!normKey) {
+          sendJson({ ok: false, error: '缺少有效的好友会话标识' }, 400);
+          return true;
+        }
+        persistFriendProactive(({ enabled, map }) => {
+          delete map[normKey];
+          return { enabled, map };
+        });
+        ctx.cancelProactiveCheckV2?.(normKey);
+        sendJson(await buildFriendProactivePayload());
+        return true;
+      }
+
+      if (action === 'reset_cooldown') {
+        const normKey = normalizeFriendProactiveKey(body?.key ?? body?.friendId ?? body?.qq);
+        if (!normKey) {
+          sendJson({ ok: false, error: '缺少有效的好友会话标识' }, 400);
+          return true;
+        }
+        const st = ctx.socialV2?.conversations?.get(normKey);
+        if (st) {
+          st.friendProactiveUnanswered = 0;
+          ctx.saveSocialV2State?.({ key: normKey });
+        }
+        sendJson({ ...(await buildFriendProactivePayload()), message: '已重置该好友的未回冷却计数' });
+        return true;
+      }
+
+      if (action === 'check_now') {
+        const normKey = normalizeFriendProactiveKey(body?.key ?? body?.friendId ?? body?.qq);
+        const result = typeof ctx.runFriendProactiveCheckNowV2 === 'function'
+          ? ctx.runFriendProactiveCheckNowV2(normKey, { force: body?.force === true })
+          : { ok: false, error: '当前运行态未启用好友主动搭话测试接口' };
+        sendJson({ ...(await buildFriendProactivePayload()), actionResult: result, ok: result.ok, error: result.error });
+        return true;
+      }
+
+      sendJson({ ok: false, error: `未知操作: ${action}` }, 400);
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/socialV2/owner-proactive/action') {

@@ -41,6 +41,10 @@ import {
 import { sanitizeUntrustedText } from '../qq-model-view.js';
 import { buildStickerContext } from '../sticker-lib.js';
 import { boundedTimerDelay, convKey } from './bootstrap-fs-and-lock.js';
+import {
+  lookupFriendProactiveConfig,
+  normalizeFriendProactiveKey,
+} from '../friend-proactive.js';
 
 const WAKE_PRIORITY_TABLE = Object.freeze({
   bootstrap: 120,
@@ -306,7 +310,7 @@ export function buildOwnerProactiveOrAlarmPromptV2({
       return `${effBase}${ownerDirective}${topicLine}`;
     }
     if (isPrivateSessionKey(key)) {
-      return `${effBase}【主动机会】${key}\n原因：你和管理员已经有一段时间没私聊了，这是一次你可以主动发消息找他搭话的机会。\n可以自然问候近况、顺口聊聊【跨端共享记忆】里他刚忙完的事、或者分享一个刚想到的趣事/吐槽，像熟悉室友发 1~2 条简短手机消息（可配一张贴切表情包）；不要端着也不要写长文，如果确实没什么好聊也可以直接 qq_mark_read 安静收尾。`;
+      return `${effBase}【普通好友私聊主动机会】${key}\n身份提醒：对方只是你的普通 QQ 好友，不是你的主人/管理员，严禁称呼对方为“主人”或“管理员”，也不要提及主人的私密日常。\n原因：你和这位好友已经有一段时间没私聊了，这是一次你可以主动发消息找对方搭话的机会。\n可以像熟悉的朋友一样自然打招呼、聊聊上次和对方聊过的话题、或分享一个轻松的日常/趣事，发 1~2 条简短手机消息（可配一张贴切表情包）；不要端着也不要写长文，如果确实没什么好聊也可以直接 qq_mark_read 安静收尾。`;
     }
     return `${effBase}【主动机会】${key}\n原因：群里已经安静了一段时间，这是一次你可以主动冒泡的机会。\n优先主动开个话题、追问上次没聊完的事、分享一个刚想到的想法；如果一时想不到，可以用 mcp__web-search-safe__web_search 搜一下当前热点/时事/网络热梗，再结合记忆里的群友兴趣挑一个自然角度。只要内容自然，就大胆开口；如果实在没话想说，再安静收尾（qq_mark_read 或 qq_set_wake_config）。`;
   }
@@ -454,6 +458,7 @@ export function createWakeSchedulerRuntime({
   isOwnerPrivateSessionKey,
   getOwnerInteropContext,
   getSocialV2State,
+  saveSocialV2State = null,
   resolveSessionWakeOverrideV2,
   resolveSessionRole,
   extractContextQueryV2,
@@ -1265,7 +1270,14 @@ export function createWakeSchedulerRuntime({
     if (!parsed) return false;
     if (parsed.kind === 'private') {
       const ownerFn = typeof checkOwnerChat === 'function' ? checkOwnerChat : isOwnerQqSessionKey;
-      return p?.ownerPrivateEnabled === true && Boolean(ownerFn?.(key));
+      if (ownerFn?.(key)) {
+        return p?.ownerPrivateEnabled === true;
+      }
+      if (p?.friendPrivateEnabled !== true) return false;
+      const friendCfg = typeof lookupFriendProactiveConfig === 'function' ? lookupFriendProactiveConfig(cfg, key) : null;
+      if (!friendCfg || friendCfg.enabled !== true) return false;
+      if (resolveSessionWakeOverrideV2(key)?.proactiveDisabled) return false;
+      return isSessionAllowedInCurrentMode(key);
     }
     if (parsed.kind !== 'group' || p?.enabled !== true) return false;
     if (resolveSessionWakeOverrideV2(key)?.proactiveDisabled) return false;
@@ -1286,6 +1298,18 @@ export function createWakeSchedulerRuntime({
       if (cfg.ownerQQ) scheduleProactiveCheckV2(convKey('private', cfg.ownerQQ, 'qq'));
       else if (cfg.wechat?.ownerWechatId) scheduleOwnerProactiveV2('');
     }
+    if (cfg.socialV2?.proactive?.friendPrivateEnabled === true) {
+      const friendMap = cfg.socialV2?.proactive?.friendPrivateConfigs;
+      if (friendMap && typeof friendMap === 'object') {
+        const ownerFn = typeof checkOwnerChat === 'function' ? checkOwnerChat : isOwnerQqSessionKey;
+        for (const [rawKey, item] of Object.entries(friendMap)) {
+          if (!item || item.enabled !== true) continue;
+          const normKey = typeof normalizeFriendProactiveKey === 'function' ? normalizeFriendProactiveKey(rawKey) : '';
+          if (!normKey || ownerFn?.(normKey)) continue;
+          scheduleProactiveCheckV2(normKey);
+        }
+      }
+    }
   }
 
   function getOwnerProactiveSchedule() {
@@ -1303,12 +1327,20 @@ export function createWakeSchedulerRuntime({
     if (socialV2.paused || curMode !== 'reserved2') return;
     const st = getSocialV2State(key);
     if (st.notInGroup || st.proactiveTimer) return;
-    const p = cfg.socialV2?.proactive ?? {};
+    const isPrivKey = typeof isPrivateSessionKey === 'function'
+      ? isPrivateSessionKey(key)
+      : /^(?:(?:qq|wechat):)?private:/.test(String(key));
+    const friendCfg = (isPrivKey && typeof lookupFriendProactiveConfig === 'function')
+      ? lookupFriendProactiveConfig(cfg, key)
+      : null;
+    const p = friendCfg || (cfg.socialV2?.proactive ?? {});
     const min = boundedTimerDelay(Number(p.checkIntervalMinMs) || 1800000, 1800000, 60000);
     const max = boundedTimerDelay(Number(p.checkIntervalMaxMs) || 5400000, 5400000, min);
     const delay = boundedTimerDelay(Math.floor(min + Math.random() * (max - min)), min, 60000);
+    if (isPrivKey) st.friendProactiveNextCheckAt = Date.now() + delay;
     st.proactiveTimer = setTimeout(() => {
       st.proactiveTimer = null;
+      if (isPrivKey) st.friendProactiveNextCheckAt = 0;
       if (!proactiveTargetEnabled(key)) return;
       const isGrpKey = typeof isGroupSessionKey === 'function'
         ? isGroupSessionKey(key)
@@ -1317,26 +1349,83 @@ export function createWakeSchedulerRuntime({
         scheduleProactiveCheckV2(key);
         return;
       }
+      const hour = new Date().getHours();
+      if (isPrivKey) {
+        const curFriendCfg = typeof lookupFriendProactiveConfig === 'function' ? lookupFriendProactiveConfig(cfg, key) : null;
+        if (!curFriendCfg || curFriendCfg.enabled !== true) return;
+        if (curFriendCfg.nightQuiet !== false && (hour >= 23 || hour < 8)) {
+          scheduleProactiveCheckV2(key);
+          return;
+        }
+        const maxUnans = Number(curFriendCfg.maxUnanswered) || 0;
+        const curUnans = Number(st.friendProactiveUnanswered) || 0;
+        if (maxUnans > 0 && curUnans >= maxUnans) {
+          scheduleProactiveCheckV2(key);
+          return;
+        }
+      }
       ensureWakeableV2(st, { key });
-      const idleThreshold = Number(p.idleThresholdMs) || 15 * 60 * 1000;
+      const activeCfg = isPrivKey
+        ? ((typeof lookupFriendProactiveConfig === 'function' ? lookupFriendProactiveConfig(cfg, key) : null) || p)
+        : p;
+      const idleThreshold = Number(activeCfg.idleThresholdMs) || 15 * 60 * 1000;
       const idle = Date.now() - (st.lastIncomingAt || 0);
-      const probBase = Number(p.probability);
+      const probBase = Number(activeCfg.probability);
       let prob = Math.min(1, Math.max(0, Number.isFinite(probBase) ? probBase : 0.4));
       const pendingThoughts = Array.isArray(st.pendingThoughts) ? st.pendingThoughts.filter((t) => t && (!t.expiresAt || Date.now() < Number(t.expiresAt))).length : 0;
       if (pendingThoughts > 0) prob = Math.min(1, prob * 1.4);
       if (st.lastAiReplyAt && Date.now() - Number(st.lastAiReplyAt) < 30 * 60 * 1000) prob *= 0.5;
-      const hour = new Date().getHours();
-      if (hour >= 23 || hour < 8) prob *= 0.3;
+      if (!isPrivKey && (hour >= 23 || hour < 8)) prob *= 0.3;
       const recent = Array.isArray(st.recentMessages) ? st.recentMessages : [];
       const aiCount = recent.filter((m) => m && m.isSelf && Date.now() - Number(m.time || 0) < 60 * 60 * 1000).length;
       if (aiCount >= 5) prob *= 0.3;
       if (idle >= idleThreshold && Math.random() < prob && !isConversationBusyV2(key, st)) {
+        if (isPrivKey) {
+          st.friendProactiveUnanswered = (Number(st.friendProactiveUnanswered) || 0) + 1;
+          st.friendProactiveLastTriggerAt = Date.now();
+          saveSocialV2State?.({ key });
+        }
         void sendWakePromptV2(key, 'proactiveCheck').catch((error) => log(`[reserved2] proactive 唤醒异常 ${key}:`, error?.message ?? error));
       }
       scheduleProactiveCheckV2(key);
     }, delay);
     st.proactiveTimer.unref?.();
     log(`[reserved2] 已安排主动机会检查 ${key}，约 ${Math.round(delay / 60000)}min 后`);
+  }
+
+  function runFriendProactiveCheckNowV2(rawKey, { force = false } = {}) {
+    const normKey = normalizeFriendProactiveKey(rawKey);
+    if (!normKey) return { ok: false, error: '无效的好友会话标识' };
+    const ownerFn = typeof checkOwnerChat === 'function' ? checkOwnerChat : isOwnerQqSessionKey;
+    if (ownerFn?.(normKey)) return { ok: false, error: '主人请使用「管理员私聊主动搭话」调试页' };
+    if (!isSessionAllowedInCurrentMode(normKey)) {
+      return { ok: false, error: '该好友当前不在私聊准入范围内，请先在「群聊与好友」放行' };
+    }
+    const friendCfg = lookupFriendProactiveConfig(cfg, normKey);
+    if (!friendCfg) return { ok: false, error: '未找到该好友的主动搭话配置' };
+    const curMode = typeof getCurrentMode === 'function' ? getCurrentMode() : (typeof currentMode !== 'undefined' ? currentMode : 'chat');
+    if (socialV2.paused || curMode !== 'reserved2') {
+      return { ok: false, error: '当前处于暂停状态或非发言模式' };
+    }
+    const st = getSocialV2State(normKey);
+    if (isConversationBusyV2(normKey, st)) {
+      return { ok: false, error: '该好友会话当前正在处理中，请稍后再试' };
+    }
+    if (!force) {
+      if (cfg.socialV2?.proactive?.friendPrivateEnabled !== true || friendCfg.enabled !== true) {
+        return { ok: false, error: '好友私聊主动搭话总开关或该好友独立开关未开启' };
+      }
+      const maxUnans = Number(friendCfg.maxUnanswered) || 0;
+      if (maxUnans > 0 && (Number(st.friendProactiveUnanswered) || 0) >= maxUnans) {
+        return { ok: false, error: `已达连续未回上限（${st.friendProactiveUnanswered}/${maxUnans}），可先重置冷却或等待对方回复` };
+      }
+    }
+    ensureWakeableV2(st, { key: normKey });
+    st.friendProactiveUnanswered = (Number(st.friendProactiveUnanswered) || 0) + 1;
+    st.friendProactiveLastTriggerAt = Date.now();
+    saveSocialV2State?.({ key: normKey });
+    void sendWakePromptV2(normKey, 'proactiveCheck').catch((error) => log(`[reserved2] 好友手动 proactive 唤醒异常 ${normKey}:`, error?.message ?? error));
+    return { ok: true, key: normKey, message: '已触发一次好友主动搭话检查' };
   }
 
   function clearSocialV2Timers(key) {
@@ -1407,6 +1496,7 @@ export function createWakeSchedulerRuntime({
     syncProactiveTimersV2,
     getOwnerProactiveSchedule,
     scheduleProactiveCheckV2,
+    runFriendProactiveCheckNowV2,
     clearSocialV2Timers,
     clearAllSocialV2Timers,
   };
