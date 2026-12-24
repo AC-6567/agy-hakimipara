@@ -337,10 +337,21 @@ export function createMediaPipeline(ctx) {
     return null;
   }
 
-  async function fetchOneBotAvBuffer(media, { messageId = '', sessionKey = '', maxBytes = 0 } = {}) {
+  async function fetchOneBotAvBuffer(media, { messageId = '', sessionKey = '', maxBytes = 0, timeoutMs = 0, signal = null } = {}) {
+    if (signal?.aborted) return { error: '请求已取消', aborted: true };
     const rawCap = Number(maxBytes) > 0
       ? Math.min(128 * 1024 * 1024, Math.max(MAX_AV_FETCH_BYTES, Math.round(Number(maxBytes))))
       : MAX_AV_FETCH_BYTES;
+    const defaultAvTimeoutMs = rawCap > 20 * 1024 * 1024 ? 45_000 : 20_000;
+    const avTimeoutMs = Number(timeoutMs) > 0
+      ? Math.min(90_000, Math.max(1_500, Math.round(Number(timeoutMs))))
+      : defaultAvTimeoutMs;
+    const avFetchOpts = {
+      allowPorts: MEDIA_FETCH_ALLOW_PORTS,
+      requireImage: false,
+      timeoutMs: avTimeoutMs,
+      ...(signal ? { signal } : {}),
+    };
     const bot = typeof getBotForMedia === 'function' ? getBotForMedia(media, { messageId, sessionKey }) : getBot();
     if (typeof getBotForMedia === 'function' && !bot) {
       return { error: '媒体所属通道与当前会话平台不匹配，已拒绝跨平台读取' };
@@ -385,9 +396,9 @@ export function createMediaPipeline(ctx) {
       const localDirect = tryReadLocal(obj.file) || tryReadLocal(obj.path);
       if (localDirect) return localDirect;
       const objUrl = String(obj.url ?? '').trim();
-      if (/^https?:\/\//i.test(objUrl)) {
+      if (/^https?:\/\//i.test(objUrl) && !signal?.aborted) {
         try {
-          const fetched = await safeFetchBuffer(objUrl, rawCap, { allowPorts: MEDIA_FETCH_ALLOW_PORTS, requireImage: false });
+          const fetched = await safeFetchBuffer(objUrl, rawCap, avFetchOpts);
           if (fetched?.buffer?.length) return { buffer: fetched.buffer };
         } catch {}
       }
@@ -426,8 +437,9 @@ export function createMediaPipeline(ctx) {
     // 避免优先直连腾讯 multimedia.nt.qq.com.cn 原始下载链接拿到未解码 #!SILK_V3 流提前返回。
     if (isAudio && bot && rpcCandidates.length) {
       for (const candidate of rpcCandidates) {
+        if (signal?.aborted) return { error: '请求已取消', aborted: true };
         try {
-          const rec = await bot.call('get_record', { file: candidate, out_format: 'mp3' }, { timeoutMs: 12000 });
+          const rec = await bot.call('get_record', { file: candidate, out_format: 'mp3' }, { timeoutMs: Math.min(12000, avTimeoutMs) });
           const accepted = acceptAvCandidate(await tryFileOrBase64FromRpcObj(rec));
           if (accepted) return accepted;
         } catch {}
@@ -435,8 +447,9 @@ export function createMediaPipeline(ctx) {
     }
 
     for (const u of urls) {
+      if (signal?.aborted) return { error: '请求已取消', aborted: true };
       try {
-        const fetched = await safeFetchBuffer(u, rawCap, { allowPorts: MEDIA_FETCH_ALLOW_PORTS, requireImage: false });
+        const fetched = await safeFetchBuffer(u, rawCap, avFetchOpts);
         const accepted = acceptAvCandidate(fetched?.buffer?.length ? { buffer: fetched.buffer } : null);
         if (accepted) return accepted;
       } catch {}
@@ -444,11 +457,12 @@ export function createMediaPipeline(ctx) {
 
     if (bot && rpcCandidates.length) {
       for (const candidate of rpcCandidates) {
+        if (signal?.aborted) return { error: '请求已取消', aborted: true };
         try {
           const gf = await bot.call('get_file', {
             file: candidate,
             ...(safeFileId ? { file_id: safeFileId } : {}),
-          }, { timeoutMs: 15000 });
+          }, { timeoutMs: Math.min(15000, avTimeoutMs) });
           const accepted = acceptAvCandidate(await tryFileOrBase64FromRpcObj(gf));
           if (accepted) return accepted;
         } catch {}
@@ -456,26 +470,27 @@ export function createMediaPipeline(ctx) {
     }
 
     const numMid = Number(messageId);
-    if (bot && Number.isSafeInteger(numMid)) {
+    if (bot && Number.isSafeInteger(numMid) && !signal?.aborted) {
       try {
         const rawMsg = await bot.getMessage(numMid);
         const extracted = extractMediaFromSegments(rawMsg?.message ?? []).filter((m) => m.kind === media?.kind);
         for (const item of extracted) {
+          if (signal?.aborted) return { error: '请求已取消', aborted: true };
           const loc = acceptAvCandidate(tryReadLocal(item.file) || tryReadLocal(item.url));
           if (loc) return loc;
           if (isAudio) {
             for (const itemRef of toSafeRpcRefs(item.file, item.fileId)) {
-              if (rpcCandidates.includes(itemRef)) continue;
+              if (rpcCandidates.includes(itemRef) || signal?.aborted) continue;
               try {
-                const rec = await bot.call('get_record', { file: itemRef, out_format: 'mp3' }, { timeoutMs: 12000 });
+                const rec = await bot.call('get_record', { file: itemRef, out_format: 'mp3' }, { timeoutMs: Math.min(12000, avTimeoutMs) });
                 const accepted = acceptAvCandidate(await tryFileOrBase64FromRpcObj(rec));
                 if (accepted) return accepted;
               } catch {}
             }
           }
-          if (item.url && /^https?:\/\//i.test(item.url)) {
+          if (item.url && /^https?:\/\//i.test(item.url) && !signal?.aborted) {
             try {
-              const fetched = await safeFetchBuffer(item.url, rawCap, { allowPorts: MEDIA_FETCH_ALLOW_PORTS, requireImage: false });
+              const fetched = await safeFetchBuffer(item.url, rawCap, avFetchOpts);
               const accepted = acceptAvCandidate(fetched?.buffer?.length ? { buffer: fetched.buffer } : null);
               if (accepted) return accepted;
             } catch {}

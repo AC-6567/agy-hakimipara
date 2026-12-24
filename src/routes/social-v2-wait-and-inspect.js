@@ -719,6 +719,23 @@ export function createWaitAndInspectRoutes(ctx) {
         fwdSliceIndex = parsedFwdSlice;
       }
       if (!media.length) { sendJson({ ok: true, key, media: [], images: [], videos: [] }); return true; }
+      const routeStartedAt = Date.now();
+      const rawBudgetMs = Number(body.budgetMs);
+      const effectiveBudgetMs = Number.isFinite(rawBudgetMs) && rawBudgetMs > 0
+        ? Math.min(165_000, Math.max(1_500, Math.round(rawBudgetMs)))
+        : (req.headers['x-agent-token'] ? 135_000 : 0);
+      const deadlineMs = effectiveBudgetMs > 0 ? routeStartedAt + effectiveBudgetMs : 0;
+      const minTranscodeBudgetMs = Number.isFinite(Number(body.minTranscodeBudgetMs)) && Number(body.minTranscodeBudgetMs) > 0
+        ? Math.min(60_000, Math.max(2_000, Math.round(Number(body.minTranscodeBudgetMs))))
+        : 15_000;
+      const abortCtrl = new AbortController();
+      const onConnClosed = () => {
+        if (!res?.writableEnded && !abortCtrl.signal.aborted) {
+          abortCtrl.abort(new Error('client_disconnected'));
+        }
+      };
+      req?.on?.('close', onConnClosed);
+      res?.on?.('close', onConnClosed);
       try {
         const visualMedia = media.filter((m) => m.kind !== 'video' && m.kind !== 'audio');
         const videoMedia = media.filter((m) => m.kind === 'video').slice(0, 2);
@@ -731,15 +748,21 @@ export function createWaitAndInspectRoutes(ctx) {
               autoSliceLongImage: body.autoSliceLongImage !== false,
             })
           : [];
-        const videos = [];
-        if (videoMedia.length) {
+        let videos = [];
+        if (videoMedia.length && !abortCtrl.signal.aborted) {
           const cacheDir = path.join(ctx.STATE_DIR, 'media-cache');
           const agentTok = String(req.headers['x-agent-token'] ?? '').trim();
           const isOwner = resolveVideoCallerIsOwner(ctx, canonKey || key, agentTok);
           const forceRewatch = body.forceRewatch === true || body.forceRewatch === '1' || body.forceRewatch === 'true';
           const rawMaxBytes = isOwner ? LOCAL_VIDEO_POLICY_DEFAULTS.ownerRawMaxBytes : LOCAL_VIDEO_POLICY_DEFAULTS.groupRawMaxBytes;
-          for (let i = 0; i < videoMedia.length; i += 1) {
-            const item = videoMedia[i];
+          videos = await Promise.all(videoMedia.map(async (item, i) => {
+            const dispIndex = Number.isInteger(Number(item?._displayIndex)) && Number(item._displayIndex) > 0
+              ? Number(item._displayIndex)
+              : (i + 1);
+            const sumMeta = item.summary ? { summary: item.summary } : {};
+            if (abortCtrl.signal.aborted) {
+              return { index: dispIndex, ok: false, aborted: true, error: '请求连接已关闭', ...sumMeta };
+            }
             const fwdRef = `fwd:${ctx.forwardMediaKey?.(item) || i}`;
             try {
               if (videoMode !== 'grid') {
@@ -752,58 +775,106 @@ export function createWaitAndInspectRoutes(ctx) {
                   nowMs: typeof ctx.now === 'function' ? ctx.now() : Date.now(),
                 });
                 if (cachedHit && cachedHit[0]) {
-                  videos.push({ ...cachedHit[0], index: i + 1, ...(item.summary ? { summary: item.summary } : {}) });
-                  continue;
+                  return { ...cachedHit[0], index: dispIndex, ...sumMeta };
                 }
               }
-              const fetched = await ctx.fetchOneBotAvBuffer(item, { sessionKey: canonKey || key, maxBytes: rawMaxBytes });
+              const remBeforeFetch = deadlineMs > 0 ? deadlineMs - Date.now() : Infinity;
+              if (remBeforeFetch < 2_200) {
+                return {
+                  index: dispIndex,
+                  ok: false,
+                  budgetExhausted: true,
+                  error: '合并转发媒体总时间预算已耗尽，请传 videoOffset 或用 qq_get_message_video 单条读取',
+                  ...sumMeta,
+                };
+              }
+              const fetchTimeoutMs = Number.isFinite(remBeforeFetch)
+                ? Math.min(60_000, Math.max(2_000, remBeforeFetch - 2_000))
+                : 45_000;
+              const fetched = await ctx.fetchOneBotAvBuffer(item, {
+                sessionKey: canonKey || key,
+                maxBytes: rawMaxBytes,
+                timeoutMs: fetchTimeoutMs,
+                signal: abortCtrl.signal,
+              });
+              if (abortCtrl.signal.aborted) {
+                return { index: dispIndex, ok: false, aborted: true, error: '请求连接已关闭', ...sumMeta };
+              }
               if (!fetched?.buffer) {
-                videos.push({
-                  index: i + 1,
+                return {
+                  index: dispIndex,
                   ok: false,
                   error: fetched?.error || '未能从 OneBot 获取转发视频文件',
-                  ...(item.summary ? { summary: item.summary } : {}),
-                });
-                continue;
+                  ...sumMeta,
+                };
               }
               if (videoMode === 'grid') {
-                const grid = await extractVideoStoryboardGrid({ buffer: fetched.buffer });
-                videos.push(grid.ok
-                  ? { index: i + 1, ok: true, mode: 'grid', mimeType: grid.mimeType, data: grid.data, bytes: grid.bytes, ...(item.summary ? { summary: item.summary } : {}) }
-                  : { index: i + 1, ok: false, error: grid.error, ...(item.summary ? { summary: item.summary } : {}) });
-              } else {
-                const prep = await prepareLocalVideoWithCache({
+                const grid = await extractVideoStoryboardGrid({
                   buffer: fetched.buffer,
-                  stateDir: ctx.STATE_DIR,
-                  cacheDir,
-                  sessionKey: canonKey || key,
-                  messageId: fwdRef,
-                  isOwner,
-                  forceRewatch,
-                  nowMs: typeof ctx.now === 'function' ? ctx.now() : Date.now(),
+                  signal: abortCtrl.signal,
+                  deadlineMs,
                 });
-                if (prep.ok) {
-                  videos.push({
-                    index: i + 1,
-                    ...prep,
-                    ...(item.summary ? { summary: item.summary } : {}),
-                  });
-                } else {
-                  const grid = await extractVideoStoryboardGrid({ buffer: fetched.buffer });
-                  videos.push(grid.ok
-                    ? { index: i + 1, ok: true, mode: 'grid', mimeType: grid.mimeType, data: grid.data, bytes: grid.bytes, ...(item.summary ? { summary: item.summary } : {}) }
-                    : { index: i + 1, ok: false, error: prep.error || grid.error, ...(item.summary ? { summary: item.summary } : {}) });
-                }
+                return grid.ok
+                  ? { index: dispIndex, ok: true, mode: 'grid', mimeType: grid.mimeType, data: grid.data, bytes: grid.bytes, ...sumMeta }
+                  : { index: dispIndex, ok: false, error: grid.error, ...sumMeta };
               }
+              const prep = await prepareLocalVideoWithCache({
+                buffer: fetched.buffer,
+                stateDir: ctx.STATE_DIR,
+                cacheDir,
+                sessionKey: canonKey || key,
+                messageId: fwdRef,
+                isOwner,
+                forceRewatch,
+                nowMs: typeof ctx.now === 'function' ? ctx.now() : Date.now(),
+                signal: abortCtrl.signal,
+                deadlineMs,
+                minTranscodeBudgetMs,
+              });
+              if (prep.ok) {
+                return {
+                  index: dispIndex,
+                  ...prep,
+                  ...sumMeta,
+                };
+              }
+              if (abortCtrl.signal.aborted || prep.aborted) {
+                return { index: dispIndex, ok: false, aborted: true, error: prep.error || '请求连接已关闭', ...sumMeta };
+              }
+              const grid = await extractVideoStoryboardGrid({
+                buffer: fetched.buffer,
+                signal: abortCtrl.signal,
+                deadlineMs,
+              });
+              return grid.ok
+                ? {
+                    index: dispIndex,
+                    ok: true,
+                    mode: 'grid',
+                    mimeType: grid.mimeType,
+                    data: grid.data,
+                    bytes: grid.bytes,
+                    ...(prep.error ? { fallbackReason: prep.error } : {}),
+                    ...(prep.budgetExhausted ? { degradedByBudget: true } : {}),
+                    ...sumMeta,
+                  }
+                : { index: dispIndex, ok: false, error: prep.error || grid.error, ...sumMeta };
             } catch (err) {
-              videos.push({ index: i + 1, ok: false, error: err?.message ?? String(err), ...(item.summary ? { summary: item.summary } : {}) });
+              return { index: dispIndex, ok: false, error: err?.message ?? String(err), ...sumMeta };
             }
-          }
+          }));
         }
-        sendJson({ ok: true, key, media, images, ...(videos.length ? { videos } : {}) });
+        if (!abortCtrl.signal.aborted) {
+          sendJson({ ok: true, key, media, images, ...(videos.length ? { videos } : {}) });
+        }
       } catch (error) {
-        ctx.log(`转发媒体读取失败 ${key}:`, error?.message ?? error);
-        sendJson({ ok: false, error: `转发媒体读取失败：${error?.message ?? error}` }, 500);
+        if (!abortCtrl.signal.aborted) {
+          ctx.log(`转发媒体读取失败 ${key}:`, error?.message ?? error);
+          sendJson({ ok: false, error: `转发媒体读取失败：${error?.message ?? error}` }, 500);
+        }
+      } finally {
+        req?.off?.('close', onConnClosed);
+        res?.off?.('close', onConnClosed);
       }
       return true;
     }

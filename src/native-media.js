@@ -162,9 +162,30 @@ export function pruneMediaCache(
 let activeFfmpegJobs = 0;
 const ffmpegWaiters = [];
 
-function withFfmpegSlot(taskFn) {
+function withFfmpegSlot(taskFn, signal = null) {
+  if (signal?.aborted) {
+    return Promise.resolve({ status: -1, stderr: '', aborted: true });
+  }
   return new Promise((resolve, reject) => {
+    let queued = false;
+    const onQueueAbort = () => {
+      if (!queued) return;
+      queued = false;
+      const idx = ffmpegWaiters.indexOf(start);
+      if (idx >= 0) ffmpegWaiters.splice(idx, 1);
+      resolve({ status: -1, stderr: '', aborted: true });
+    };
     const start = () => {
+      if (queued && signal) {
+        queued = false;
+        try { signal.removeEventListener('abort', onQueueAbort); } catch {}
+      }
+      if (signal?.aborted) {
+        const next = ffmpegWaiters.shift();
+        if (next) next();
+        resolve({ status: -1, stderr: '', aborted: true });
+        return;
+      }
       activeFfmpegJobs += 1;
       Promise.resolve()
         .then(taskFn)
@@ -175,17 +196,48 @@ function withFfmpegSlot(taskFn) {
           if (next) next();
         });
     };
-    if (activeFfmpegJobs < 2) start();
-    else ffmpegWaiters.push(start);
+    if (activeFfmpegJobs < 2) {
+      start();
+    } else {
+      queued = true;
+      ffmpegWaiters.push(start);
+      if (signal) {
+        try { signal.addEventListener('abort', onQueueAbort, { once: true }); } catch {}
+      }
+    }
   });
 }
 
-function runFfmpegAsync(ffmpegPath, args, timeoutMs, { captureStderr = false } = {}) {
+function runFfmpegAsync(ffmpegPath, args, timeoutMs, { captureStderr = false, signal = null } = {}) {
+  if (signal?.aborted) {
+    return Promise.resolve({ status: -1, stderr: '', aborted: true });
+  }
   return withFfmpegSlot(() => new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve({ status: -1, stderr: '', aborted: true });
+      return;
+    }
     let settled = false;
     let timer = null;
     let stderrText = '';
     let proc;
+    const onProcAbort = () => {
+      try { proc?.kill('SIGKILL'); } catch {}
+      finish(-1, true);
+    };
+    function finish(code, wasAborted = false) {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (signal) {
+        try { signal.removeEventListener('abort', onProcAbort); } catch {}
+      }
+      resolve({
+        status: typeof code === 'number' ? code : -1,
+        stderr: stderrText,
+        ...(wasAborted || signal?.aborted ? { aborted: true } : {}),
+      });
+    }
     try {
       const ffStr = String(ffmpegPath || '');
       const useWinCmdShell = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(ffStr);
@@ -208,15 +260,16 @@ function runFfmpegAsync(ffmpegPath, args, timeoutMs, { captureStderr = false } =
         });
       }
     } catch {
-      resolve({ status: -1, stderr: '' });
+      finish(-1);
       return;
     }
-    const finish = (code) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      resolve({ status: typeof code === 'number' ? code : -1, stderr: stderrText });
-    };
+    if (signal) {
+      if (signal.aborted) {
+        onProcAbort();
+        return;
+      }
+      try { signal.addEventListener('abort', onProcAbort, { once: true }); } catch {}
+    }
     timer = setTimeout(() => {
       try { proc.kill('SIGKILL'); } catch {}
       finish(-1);
@@ -224,7 +277,7 @@ function runFfmpegAsync(ffmpegPath, args, timeoutMs, { captureStderr = false } =
     timer.unref?.();
     proc.on('error', () => finish(-1));
     proc.on('close', (code) => finish(code));
-  }));
+  }), signal);
 }
 
 function formatDurationText(sec) {
@@ -247,11 +300,34 @@ export function localVideoClipModeRank(mode) {
 /**
  * 利用 ffmpeg stderr 探测本地视频时长（秒），不依赖单独的 ffprobe。
  */
-export async function probeVideoDurationSec(filePath, { ffmpegPath = '', timeoutMs = 15_000 } = {}) {
+export function computeDynamicVideoRateCap({
+  targetMaxBytes = LOCAL_VIDEO_POLICY_DEFAULTS.targetMaxBytes,
+  durationSec = 0,
+  audioKbps = 48,
+} = {}) {
+  const dur = Number(durationSec);
+  const capBytes = Number(targetMaxBytes);
+  if (!Number.isFinite(dur) || dur <= 0 || !Number.isFinite(capBytes) || capBytes <= 0) {
+    return { totalTargetKbps: 0, videoMaxKbps: 0, bufsizeKbps: 0 };
+  }
+  // 预留 10% 容器封装与 VBV 瞬时波动余量，确保长视频/高动态画面单遍命中 <= targetMaxBytes
+  const usableBits = Math.floor(capBytes * 0.90) * 8;
+  const totalTargetKbps = Math.max(32, Math.floor(usableBits / 1000 / Math.max(1, dur)));
+  const cleanAudio = Math.max(0, Math.round(Number(audioKbps) || 0));
+  const videoMaxKbps = Math.min(2400, Math.max(28, totalTargetKbps - cleanAudio));
+  return {
+    totalTargetKbps,
+    videoMaxKbps,
+    bufsizeKbps: videoMaxKbps * 2,
+  };
+}
+
+export async function probeVideoDurationSec(filePath, { ffmpegPath = '', timeoutMs = 15_000, signal = null } = {}) {
+  if (signal?.aborted) return 0;
   const ff = ffmpegPath || resolveFfmpeg();
   if (!ff || !filePath || !fs.existsSync(filePath)) return 0;
   try {
-    const res = await runFfmpegAsync(ff, ['-hide_banner', '-i', filePath], timeoutMs, { captureStderr: true });
+    const res = await runFfmpegAsync(ff, ['-hide_banner', '-i', filePath], timeoutMs, { captureStderr: true, signal });
     const m = String(res?.stderr || '').match(/Duration:\s*(\d{1,3}):(\d{2}):(\d{2}(?:\.\d+)?)/i);
     if (!m) return 0;
     const total = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
@@ -271,15 +347,19 @@ export async function encodeHeadTailVideoClip({
   segmentSec = LOCAL_VIDEO_POLICY_DEFAULTS.groupHeadTailSec,
   outPath,
   maxBytes = LOCAL_VIDEO_POLICY_DEFAULTS.targetMaxBytes,
+  signal = null,
+  deadlineMs = 0,
 } = {}) {
   const ff = ffmpegPath || resolveFfmpeg();
   if (!ff || !inputPath || !outPath) return { ok: false, buffer: null };
+  if (signal?.aborted) return { ok: false, buffer: null, aborted: true };
   const inputArgs = (ss) => [
     '-ss', String(Math.max(0, Math.floor(ss))),
     '-t', String(segmentSec),
     '-i', inputPath,
   ];
   const isLongTotal = segmentSec > 300;
+  const totalClipSec = Math.max(2, Math.round(Number(segmentSec) || 300) * 2);
   const attempts = isLongTotal
     ? [
         { height: 360, fps: 6, crf: 32, audioBr: '40k', withAudio: true },
@@ -297,6 +377,15 @@ export async function encodeHeadTailVideoClip({
       ];
   const encTimeoutMs = isLongTotal ? 180_000 : 120_000;
   for (const cfg of attempts) {
+    if (signal?.aborted) return { ok: false, buffer: null, aborted: true };
+    const remMs = deadlineMs > 0 ? deadlineMs - Date.now() : Infinity;
+    if (remMs < 8_000) return { ok: false, buffer: null, budgetExhausted: true };
+    const audioKbps = cfg.withAudio ? (parseInt(cfg.audioBr, 10) || 40) : 0;
+    const rateCap = computeDynamicVideoRateCap({
+      targetMaxBytes: maxBytes,
+      durationSec: totalClipSec,
+      audioKbps,
+    });
     const filterComplex = cfg.withAudio
       ? `[0:v]scale=-2:'min(${cfg.height},ih)',fps=${cfg.fps},setpts=PTS-STARTPTS[v0];[0:a]asetpts=PTS-STARTPTS[a0];[1:v]scale=-2:'min(${cfg.height},ih)',fps=${cfg.fps},setpts=PTS-STARTPTS[v1];[1:a]asetpts=PTS-STARTPTS[a1];[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]`
       : `[0:v]scale=-2:'min(${cfg.height},ih)',fps=${cfg.fps},setpts=PTS-STARTPTS[v0];[1:v]scale=-2:'min(${cfg.height},ih)',fps=${cfg.fps},setpts=PTS-STARTPTS[v1];[v0][v1]concat=n=2:v=1:a=0[v]`;
@@ -310,13 +399,18 @@ export async function encodeHeadTailVideoClip({
       '-c:v', 'libx264',
       '-preset', 'veryfast',
       '-crf', String(cfg.crf),
+      ...(rateCap.videoMaxKbps > 0 ? ['-maxrate', `${rateCap.videoMaxKbps}k`, '-bufsize', `${rateCap.bufsizeKbps}k`] : []),
       '-pix_fmt', 'yuv420p',
       ...(cfg.withAudio ? ['-c:a', 'aac', '-ac', '1', '-b:a', cfg.audioBr] : ['-an']),
       '-movflags', '+faststart',
       outPath,
     ];
     try {
-      const res = await runFfmpegAsync(ff, args, encTimeoutMs);
+      const attemptTimeout = Number.isFinite(remMs)
+        ? Math.max(2000, Math.min(encTimeoutMs, remMs - 2500))
+        : encTimeoutMs;
+      const res = await runFfmpegAsync(ff, args, attemptTimeout, { signal });
+      if (res.aborted) return { ok: false, buffer: null, aborted: true };
       if (res.status === 0 && fs.existsSync(outPath)) {
         const buf = fs.readFileSync(outPath);
         if (detectVideoFormat(buf) === '.mp4' && buf.length > 0 && buf.length <= maxBytes) {
@@ -480,6 +574,19 @@ function saveLocalVideoCache(stateDir, cacheObj) {
     entries: cacheObj?.entries && typeof cacheObj.entries === 'object' ? cacheObj.entries : {},
     messageIndex: cacheObj?.messageIndex && typeof cacheObj.messageIndex === 'object' ? cacheObj.messageIndex : {},
   });
+}
+
+/**
+ * 写前重读合并 local-video-cache.json：单次事件循环内无 await 同步读取最新落盘快照并合并，
+ * 确保双槽并行压制完成时不会用压制前的旧快照互相覆盖对方刚写入的条目与 messageIndex。
+ */
+function mergeAndSaveLocalVideoCache(stateDir, { noteTtlMs, fileTtlMs, nowMs } = {}, mutateFn) {
+  const latest = loadAndPruneLocalVideoCache({ stateDir, noteTtlMs, fileTtlMs, nowMs });
+  if (typeof mutateFn === 'function') {
+    mutateFn(latest);
+  }
+  saveLocalVideoCache(stateDir, latest);
+  return latest;
 }
 
 function evaluateCachedEntryHit({
@@ -738,7 +845,13 @@ export async function prepareLocalVideoWithCache({
   groupHeadTailSec = LOCAL_VIDEO_POLICY_DEFAULTS.groupHeadTailSec,
   ownerHeadTailSec = LOCAL_VIDEO_POLICY_DEFAULTS.ownerHeadTailSec,
   targetMaxBytes = LOCAL_VIDEO_POLICY_DEFAULTS.targetMaxBytes,
+  signal = null,
+  deadlineMs = 0,
+  minTranscodeBudgetMs = 15_000,
 } = {}) {
+  if (signal?.aborted) {
+    return { ok: false, aborted: true, error: '客户端连接已断开，已中止视频处理' };
+  }
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
     return { ok: false, error: '视频内容为空' };
   }
@@ -758,13 +871,13 @@ export async function prepareLocalVideoWithCache({
   const refKey = buildMessageRefKey(sessionKey, messageId);
   const existing = cacheObj.entries[contentHash] || null;
 
-  const linkMessageRef = () => {
-    if (!refKey) return;
-    const prevRefs = Array.isArray(cacheObj.messageIndex[refKey]) ? cacheObj.messageIndex[refKey] : [];
+  const linkMessageRefOn = (targetCache) => {
+    if (!refKey || !targetCache) return;
+    const prevRefs = Array.isArray(targetCache.messageIndex[refKey]) ? targetCache.messageIndex[refKey] : [];
     if (!prevRefs.includes(contentHash)) {
-      cacheObj.messageIndex[refKey] = [...prevRefs, contentHash];
+      targetCache.messageIndex[refKey] = [...prevRefs, contentHash];
     }
-    const entry = cacheObj.entries[contentHash];
+    const entry = targetCache.entries[contentHash];
     if (entry) {
       entry.messageRefs = [...new Set([...(Array.isArray(entry.messageRefs) ? entry.messageRefs : []), refKey])].slice(-20);
     }
@@ -784,18 +897,32 @@ export async function prepareLocalVideoWithCache({
       targetMaxBytes,
       noteTtlMs,
       nowMs,
-      cacheObj,
-      stateDir: resolvedStateDir,
+      cacheObj: null,
+      stateDir: '',
     });
     if (hit) {
-      if (refKey) {
-        linkMessageRef();
-        saveLocalVideoCache(resolvedStateDir, cacheObj);
+      if (refKey || hit.rewatching) {
+        mergeAndSaveLocalVideoCache(resolvedStateDir, { noteTtlMs, fileTtlMs, nowMs }, (fresh) => {
+          const cur = fresh.entries[contentHash];
+          if (cur && hit.rewatching) {
+            const nextNoteExp = nowMs + noteTtlMs;
+            cur.watchCount = Math.max(Number(cur.watchCount) || 1, Number(hit.watchCount) || 1);
+            cur.lastWatchedAt = nowMs;
+            cur.noteExpiresAt = nextNoteExp;
+            cur.expiresAt = nextNoteExp;
+            if (sessionKey) {
+              cur.watchedBySessions = { ...(cur.watchedBySessions || {}), [String(sessionKey)]: nowMs };
+            }
+          }
+          linkMessageRefOn(fresh);
+        });
       }
       return hit;
     }
   }
 
+  const remainingBudgetMs = () => (deadlineMs > 0 ? deadlineMs - Date.now() : Infinity);
+  const effectiveMinTranscodeMs = Math.max(2_000, Number(minTranscodeBudgetMs) || 15_000);
   const ff = ffmpegPath || resolveFfmpeg();
   let durationSec = Number(explicitDurationSec) > 0 ? Math.round(Number(explicitDurationSec)) : (Number(existing?.durationSec) || 0);
   let tmpDir = '';
@@ -811,8 +938,22 @@ export async function prepareLocalVideoWithCache({
   };
 
   try {
+    const isZeroTranscodeCandidate = (detectedExt === '.mp4' || detectedExt === '.webm' || detectedExt === '.mov')
+      && buffer.length <= targetMaxBytes;
     if (!durationSec && ff) {
-      durationSec = await probeVideoDurationSec(ensureTmpInput(), { ffmpegPath: ff });
+      if (signal?.aborted) return { ok: false, aborted: true, error: '客户端连接已断开，已中止视频处理' };
+      if (!isZeroTranscodeCandidate && remainingBudgetMs() < effectiveMinTranscodeMs) {
+        return {
+          ok: false,
+          budgetExhausted: true,
+          error: '剩余响应时间预算不足以完成完整视频压制，已提前切换九宫格快览',
+        };
+      }
+      const probeTimeout = Number.isFinite(remainingBudgetMs())
+        ? Math.max(1500, Math.min(15_000, remainingBudgetMs() - 2000))
+        : 15_000;
+      durationSec = await probeVideoDurationSec(ensureTmpInput(), { ffmpegPath: ff, timeoutMs: probeTimeout, signal });
+      if (signal?.aborted) return { ok: false, aborted: true, error: '客户端连接已断开，已中止视频处理' };
     }
     const fullLimitSec = isOwner ? ownerFullMaxSec : groupFullMaxSec;
     const needHeadTail = durationSec > fullLimitSec;
@@ -838,6 +979,16 @@ export async function prepareLocalVideoWithCache({
           error: `视频时长 ${formatDurationText(durationSec)} 超过${isOwner ? '主人 30 分钟' : '群友 10 分钟'}完整点播上限，需 FFmpeg 截取头尾各 ${isOwner ? '15' : '5'} 分钟，但未检测到 ffmpeg`,
         };
       }
+      if (signal?.aborted) return { ok: false, aborted: true, clipMode, durationSec, error: '客户端连接已断开，已中止视频压制' };
+      if (remainingBudgetMs() < effectiveMinTranscodeMs) {
+        return {
+          ok: false,
+          budgetExhausted: true,
+          clipMode,
+          durationSec,
+          error: '剩余响应时间预算不足以完成超长视频头尾压制，已提前切换九宫格快览',
+        };
+      }
       const inPath = ensureTmpInput();
       const outPath = path.join(tmpDir, 'head_tail.mp4');
       const ht = await encodeHeadTailVideoClip({
@@ -847,20 +998,28 @@ export async function prepareLocalVideoWithCache({
         segmentSec: segSec,
         outPath,
         maxBytes: targetMaxBytes,
+        signal,
+        deadlineMs,
       });
       if (!ht.ok || !ht.buffer) {
         return {
           ok: false,
           clipMode,
           durationSec,
-          error: `超长视频头尾各 ${isOwner ? '15' : '5'} 分钟拼接失败`,
+          ...(ht.aborted ? { aborted: true } : {}),
+          ...(ht.budgetExhausted ? { budgetExhausted: true } : {}),
+          error: ht.aborted
+            ? '客户端连接已断开，已中止视频压制'
+            : (ht.budgetExhausted
+              ? '剩余响应时间预算不足，已提前切换九宫格快览'
+              : `超长视频头尾各 ${isOwner ? '15' : '5'} 分钟拼接失败`),
         };
       }
       finalBuf = ht.buffer;
       finalExt = '.mp4';
       finalMime = 'video/mp4';
       transcoded = true;
-    } else if ((detectedExt === '.mp4' || detectedExt === '.webm' || detectedExt === '.mov') && buffer.length <= targetMaxBytes) {
+    } else if (isZeroTranscodeCandidate) {
       // 完整点播模式下体积 <=14MB 且容器原生受支持：零转码直存（与 B 站一致）
       finalBuf = buffer;
       finalExt = detectedExt;
@@ -876,9 +1035,23 @@ export async function prepareLocalVideoWithCache({
           error: `视频体积 (${Math.round(buffer.length / 1024 / 1024)}MB) 超过原生直看上限 (${Math.round(targetMaxBytes / 1024 / 1024)}MB) 且未检测到 ffmpeg 压缩`,
         };
       }
+      if (signal?.aborted) return { ok: false, aborted: true, clipMode, durationSec, error: '客户端连接已断开，已中止视频压制' };
+      if (remainingBudgetMs() < effectiveMinTranscodeMs) {
+        return {
+          ok: false,
+          budgetExhausted: true,
+          clipMode,
+          durationSec,
+          error: '剩余响应时间预算不足以完成完整视频压制，已提前切换九宫格快览',
+        };
+      }
       const inPath = ensureTmpInput();
       const outPath = path.join(tmpDir, 'out.mp4');
-      const passes = durationSec > 900
+      const baseCap = durationSec > 0
+        ? computeDynamicVideoRateCap({ targetMaxBytes, durationSec, audioKbps: 40 })
+        : null;
+      const useCompactPasses = durationSec > 900 || (baseCap && baseCap.totalTargetKbps < 140);
+      const passes = useCompactPasses
         ? [
             { height: 360, fps: 6, crf: 32, audioBr: '40k' },
             { height: 360, fps: 4, crf: 35, audioBr: '32k' },
@@ -889,7 +1062,24 @@ export async function prepareLocalVideoWithCache({
             { height: 360, fps: 6, crf: 34, audioBr: '40k' },
             { height: 270, fps: 4, crf: 37, audioBr: '24k' },
           ];
+      let budgetShort = false;
       for (const p of passes) {
+        if (signal?.aborted) return { ok: false, aborted: true, clipMode, durationSec, error: '客户端连接已断开，已中止视频压制' };
+        const remPassMs = remainingBudgetMs();
+        if (remPassMs < Math.min(8_000, effectiveMinTranscodeMs)) {
+          budgetShort = true;
+          break;
+        }
+        const passRateCap = durationSec > 0
+          ? computeDynamicVideoRateCap({
+              targetMaxBytes,
+              durationSec,
+              audioKbps: parseInt(p.audioBr, 10) || 40,
+            })
+          : null;
+        const passTimeoutMs = Number.isFinite(remPassMs)
+          ? Math.max(2000, Math.min(120_000, remPassMs - 2500))
+          : 120_000;
         const res = await runFfmpegAsync(
           ff,
           [
@@ -899,6 +1089,9 @@ export async function prepareLocalVideoWithCache({
             '-c:v', 'libx264',
             '-preset', 'veryfast',
             '-crf', String(p.crf),
+            ...(passRateCap?.videoMaxKbps > 0
+              ? ['-maxrate', `${passRateCap.videoMaxKbps}k`, '-bufsize', `${passRateCap.bufsizeKbps}k`]
+              : []),
             '-pix_fmt', 'yuv420p',
             '-c:a', 'aac',
             '-ac', '1',
@@ -906,8 +1099,10 @@ export async function prepareLocalVideoWithCache({
             '-movflags', '+faststart',
             outPath,
           ],
-          120_000,
+          passTimeoutMs,
+          { signal },
         );
+        if (res.aborted) return { ok: false, aborted: true, clipMode, durationSec, error: '客户端连接已断开，已中止视频压制' };
         if (res.status === 0 && fs.existsSync(outPath)) {
           const cmpBuf = fs.readFileSync(outPath);
           if (detectVideoFormat(cmpBuf) === '.mp4' && cmpBuf.length > 0 && cmpBuf.length <= targetMaxBytes) {
@@ -924,7 +1119,10 @@ export async function prepareLocalVideoWithCache({
           ok: false,
           clipMode,
           durationSec,
-          error: `视频压缩后仍超出 ${Math.round(targetMaxBytes / 1024 / 1024)}MB 体积上限，可降级为九宫格模式`,
+          ...(budgetShort ? { budgetExhausted: true } : {}),
+          error: budgetShort
+            ? '剩余响应时间预算不足以继续多遍视频压制，已提前切换九宫格快览'
+            : `视频压缩后仍超出 ${Math.round(targetMaxBytes / 1024 / 1024)}MB 体积上限，可降级为九宫格模式`,
         };
       }
     }
@@ -932,42 +1130,55 @@ export async function prepareLocalVideoWithCache({
     const filePath = path.resolve(resolvedCacheDir, buildLocalVideoCacheFileName(contentHash, clipMode, finalExt));
     atomicWriteBuffer(filePath, finalBuf);
 
-    const prevFilePath = existing?.filePath && existing.filePath !== filePath ? existing.filePath : '';
-    if (prevFilePath && LOCAL_VIDEO_FILE_RE.test(path.basename(prevFilePath))) {
-      try { if (fs.existsSync(prevFilePath)) fs.unlinkSync(prevFilePath); } catch {}
-    }
-
     const noteExpiresAt = nowMs + noteTtlMs;
     const fileExpiresAt = nowMs + fileTtlMs;
-    const nextWatchCount = (Number(existing?.watchCount) || 0) + 1;
-    const isFreshWatched = Boolean(existing && Number(existing.noteExpiresAt || existing.expiresAt) > nowMs && Number(existing.watchCount || 0) >= 1);
+    let committedWatchNote = String(existing?.watchNote || '');
+    let isFreshWatched = false;
 
-    cacheObj.entries[contentHash] = {
-      key: contentHash,
-      contentHash,
-      clipMode,
-      durationSec,
-      filePath,
-      mimeType: finalMime,
-      bytes: finalBuf.length,
-      transcoded,
-      createdAt: Number(existing?.createdAt) || nowMs,
-      fileCreatedAt: nowMs,
-      fileExpiresAt,
-      lastWatchedAt: nowMs,
-      noteExpiresAt,
-      expiresAt: noteExpiresAt,
-      watchCount: nextWatchCount,
-      watchNote: String(existing?.watchNote || ''),
-      noteUpdatedAt: Number(existing?.noteUpdatedAt) || 0,
-      watchedBySessions: {
-        ...(existing?.watchedBySessions || {}),
-        ...(sessionKey ? { [String(sessionKey)]: nowMs } : {}),
-      },
-      messageRefs: [...new Set([...(Array.isArray(existing?.messageRefs) ? existing.messageRefs : []), ...(refKey ? [refKey] : [])])].slice(-20),
-    };
-    linkMessageRef();
-    saveLocalVideoCache(resolvedStateDir, cacheObj);
+    mergeAndSaveLocalVideoCache(resolvedStateDir, { noteTtlMs, fileTtlMs, nowMs }, (freshCache) => {
+      const latestPrev = freshCache.entries[contentHash] || existing || null;
+      const prevFilePath = latestPrev?.filePath && latestPrev.filePath !== filePath ? latestPrev.filePath : '';
+      if (prevFilePath && LOCAL_VIDEO_FILE_RE.test(path.basename(prevFilePath))) {
+        try { if (fs.existsSync(prevFilePath)) fs.unlinkSync(prevFilePath); } catch {}
+      }
+      const nextWatchCount = (Number(latestPrev?.watchCount) || 0) + 1;
+      isFreshWatched = Boolean(
+        latestPrev
+        && Number(latestPrev.noteExpiresAt || latestPrev.expiresAt) > nowMs
+        && Number(latestPrev.watchCount || 0) >= 1,
+      );
+      committedWatchNote = String(latestPrev?.watchNote || existing?.watchNote || '');
+      freshCache.entries[contentHash] = {
+        key: contentHash,
+        contentHash,
+        clipMode,
+        durationSec,
+        filePath,
+        mimeType: finalMime,
+        bytes: finalBuf.length,
+        transcoded,
+        createdAt: Number(latestPrev?.createdAt || existing?.createdAt) || nowMs,
+        fileCreatedAt: nowMs,
+        fileExpiresAt,
+        lastWatchedAt: nowMs,
+        noteExpiresAt,
+        expiresAt: noteExpiresAt,
+        watchCount: nextWatchCount,
+        watchNote: committedWatchNote,
+        noteUpdatedAt: Number(latestPrev?.noteUpdatedAt || existing?.noteUpdatedAt) || 0,
+        watchedBySessions: {
+          ...(existing?.watchedBySessions || {}),
+          ...(latestPrev?.watchedBySessions || {}),
+          ...(sessionKey ? { [String(sessionKey)]: nowMs } : {}),
+        },
+        messageRefs: [...new Set([
+          ...(Array.isArray(existing?.messageRefs) ? existing.messageRefs : []),
+          ...(Array.isArray(latestPrev?.messageRefs) ? latestPrev.messageRefs : []),
+          ...(refKey ? [refKey] : []),
+        ])].slice(-20),
+      };
+      linkMessageRefOn(freshCache);
+    });
 
     const isHeadTail = clipMode === 'head-tail-5m' || clipMode === 'head-tail-15m';
     const segMinLabel = clipMode === 'head-tail-15m' ? '15' : '5';
@@ -999,7 +1210,7 @@ export async function prepareLocalVideoWithCache({
       alreadyWatched: isFreshWatched,
       ...(isFreshWatched && forceRewatch ? { rewatching: true } : {}),
       transcoded,
-      watchNote: String(existing?.watchNote || ''),
+      watchNote: committedWatchNote,
       fileExpiresAt: new Date(fileExpiresAt).toISOString(),
       noteExpiresAt: new Date(noteExpiresAt).toISOString(),
       expiresAt: new Date(noteExpiresAt).toISOString(),
@@ -1131,9 +1342,21 @@ export async function prepareNativeVideoFile({
 /**
  * 兜底/九宫格模式：从视频抽取 9 帧拼成 3×3 JPEG 雪碧图。
  */
-export async function extractVideoStoryboardGrid({ buffer, ffmpegPath = '', tileWidth = 320 } = {}) {
+export async function extractVideoStoryboardGrid({
+  buffer,
+  ffmpegPath = '',
+  tileWidth = 320,
+  signal = null,
+  deadlineMs = 0,
+} = {}) {
+  if (signal?.aborted) return { ok: false, aborted: true, error: '客户端连接已断开，已中止九宫格抽帧' };
   const ff = ffmpegPath || resolveFfmpeg();
   if (!ff) return { ok: false, error: '未检测到 ffmpeg，无法抽取视频九宫格画面' };
+  const remMs = deadlineMs > 0 ? deadlineMs - Date.now() : Infinity;
+  if (remMs < 1200) return { ok: false, budgetExhausted: true, error: '剩余响应时间预算不足，已跳过九宫格抽帧' };
+  const gridTimeoutMs = Number.isFinite(remMs)
+    ? Math.max(1500, Math.min(NATIVE_VIDEO_DEFAULTS.timeoutMs, remMs - 300))
+    : NATIVE_VIDEO_DEFAULTS.timeoutMs;
   const ext = detectVideoFormat(buffer) || '.mp4';
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-grid-'));
   const inFile = path.join(tmpDir, `in${ext}`);
@@ -1150,8 +1373,10 @@ export async function extractVideoStoryboardGrid({ buffer, ffmpegPath = '', tile
         '-q:v', '4',
         outFile,
       ],
-      NATIVE_VIDEO_DEFAULTS.timeoutMs,
+      gridTimeoutMs,
+      { signal },
     );
+    if (res.aborted) return { ok: false, aborted: true, error: '客户端连接已断开，已中止九宫格抽帧' };
     if (res.status === 0 && fs.existsSync(outFile)) {
       const outBuf = fs.readFileSync(outFile);
       if (outBuf.length > 0) {
