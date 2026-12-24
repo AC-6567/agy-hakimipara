@@ -1,0 +1,219 @@
+name: Auto GitHub Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  schedule:
+    # 每周五 UTC 12:00 = 北京时间 20:00，自动补发尚未创建 Release 的最新稳定版 v* tag
+    - cron: '0 12 * * 5'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '指定要发布的 v* tag（留空则自动检查主分支最新稳定版 v* tag）'
+        required: false
+        type: string
+      dry_run:
+        description: '仅预览生成的 Release Notes，不创建 Release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: auto-github-release
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+
+      - name: Resolve target release tag and range
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          node --input-type=module <<'EOF'
+          import fs from 'node:fs';
+          import { execFileSync } from 'node:child_process';
+          import { compareSemverTags, isPrereleaseTag, parseSemverTag } from './scripts/prepare-release-notes.mjs';
+
+          const eventName = process.env.EVENT_NAME || '';
+          const refName = process.env.REF_NAME || '';
+          const inputTag = String(process.env.INPUT_TAG || '').trim();
+          const dryRun = process.env.DRY_RUN === 'true';
+          const repo = process.env.GITHUB_REPOSITORY || '';
+          const outFile = process.env.GITHUB_OUTPUT;
+
+          const setOutput = (k, v) => fs.appendFileSync(outFile, `${k}=${String(v ?? '')}\n`);
+          const gitLines = (args) => execFileSync('git', args, { encoding: 'utf8' })
+            .split(/\r?\n/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+
+          let targetTag = '';
+          if (eventName === 'push') {
+            targetTag = refName;
+          } else if (inputTag) {
+            targetTag = inputTag;
+          } else {
+            const tags = gitLines(['tag', '--merged', 'HEAD', 'v*'])
+              .filter((t) => parseSemverTag(t) && !isPrereleaseTag(t))
+              .sort((a, b) => compareSemverTags(b, a));
+            targetTag = tags[0] || '';
+          }
+
+          if (!targetTag) {
+            console.log('未找到符合条件的稳定版 v* tag，跳过本次发布。');
+            setOutput('should_generate', 'false');
+            setOutput('should_publish', 'false');
+            process.exit(0);
+          }
+
+          if (!parseSemverTag(targetTag)) {
+            console.error(`非法的 SemVer tag: ${targetTag}`);
+            process.exit(1);
+          }
+
+          try {
+            execFileSync('git', ['rev-parse', '-q', '--verify', `refs/tags/${targetTag}`], { stdio: 'ignore' });
+          } catch {
+            console.error(`仓库中不存在 tag: ${targetTag}`);
+            process.exit(1);
+          }
+
+          let releaseExists = false;
+          try {
+            execFileSync('gh', ['release', 'view', targetTag, '--repo', repo], { stdio: 'ignore' });
+            releaseExists = true;
+          } catch {}
+
+          if (releaseExists && !dryRun) {
+            console.log(`Release ${targetTag} 已存在，跳过自动发布（不覆盖手动发布的说明）。`);
+            setOutput('target_tag', targetTag);
+            setOutput('should_generate', 'false');
+            setOutput('should_publish', 'false');
+            process.exit(0);
+          }
+
+          const targetIsPre = isPrereleaseTag(targetTag);
+
+          let prevTag = '';
+          try {
+            const rawReleases = execFileSync('gh', ['api', `repos/${repo}/releases?per_page=50`], { encoding: 'utf8' });
+            const releases = JSON.parse(rawReleases);
+            const candidates = releases
+              .filter((r) => !r.draft && r.tag_name && parseSemverTag(r.tag_name))
+              .filter((r) => targetIsPre || !r.prerelease)
+              .map((r) => r.tag_name)
+              .filter((t) => compareSemverTags(t, targetTag) < 0)
+              .sort((a, b) => compareSemverTags(b, a));
+            prevTag = candidates[0] || '';
+          } catch (err) {
+            console.warn(`查询历史 Releases 失败，回退至 git tag 推断上一版本: ${err?.message || err}`);
+          }
+
+          const reachableTags = gitLines(['tag', '--merged', targetTag, 'v*'])
+            .filter((t) => parseSemverTag(t))
+            .filter((t) => targetIsPre || !isPrereleaseTag(t));
+
+          if (!prevTag) {
+            const older = reachableTags
+              .filter((t) => compareSemverTags(t, targetTag) < 0)
+              .sort((a, b) => compareSemverTags(b, a));
+            prevTag = older[0] || '';
+          }
+
+          const tagsInRange = reachableTags
+            .filter((t) => compareSemverTags(t, targetTag) <= 0 && (!prevTag || compareSemverTags(t, prevTag) > 0))
+            .sort((a, b) => compareSemverTags(b, a));
+
+          console.log(`TARGET_TAG=${targetTag}`);
+          console.log(`PREV_TAG=${prevTag || '(none)'}`);
+          console.log(`TAGS_IN_RANGE=${tagsInRange.join(',')}`);
+          console.log(`RELEASE_EXISTS=${releaseExists}`);
+
+          setOutput('target_tag', targetTag);
+          setOutput('prev_tag', prevTag);
+          setOutput('tags_in_range', tagsInRange.join(','));
+          setOutput('is_prerelease', targetIsPre ? 'true' : 'false');
+          setOutput('should_generate', 'true');
+          setOutput('should_publish', (!releaseExists && !dryRun) ? 'true' : 'false');
+          EOF
+
+      - name: Generate release notes
+        if: steps.resolve.outputs.should_generate == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ steps.resolve.outputs.target_tag }}
+          PREV_TAG: ${{ steps.resolve.outputs.prev_tag }}
+          TAGS_IN_RANGE: ${{ steps.resolve.outputs.tags_in_range }}
+        run: |
+          set -euo pipefail
+          ARGS=(
+            --tag "$TARGET_TAG"
+            --changelog CHANGELOG.md
+            --output release-notes.md
+            --title-output release-title.txt
+          )
+          if [ -n "$PREV_TAG" ]; then
+            ARGS+=(--prev-tag "$PREV_TAG")
+          fi
+          if [ -n "$TAGS_IN_RANGE" ]; then
+            ARGS+=(--tags-in-range "$TAGS_IN_RANGE")
+          fi
+          node scripts/prepare-release-notes.mjs "${ARGS[@]}"
+
+      - name: Write preview to workflow summary
+        if: steps.resolve.outputs.should_generate == 'true'
+        env:
+          TARGET_TAG: ${{ steps.resolve.outputs.target_tag }}
+          SHOULD_PUBLISH: ${{ steps.resolve.outputs.should_publish }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Release Preview: ${TARGET_TAG} (publish=${SHOULD_PUBLISH})"
+            echo ""
+            cat release-notes.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish GitHub Release
+        if: steps.resolve.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ steps.resolve.outputs.target_tag }}
+          IS_PRERELEASE: ${{ steps.resolve.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          TITLE=$(cat release-title.txt)
+          ARGS=(
+            release create "$TARGET_TAG"
+            --repo "$GITHUB_REPOSITORY"
+            --title "$TITLE"
+            --notes-file release-notes.md
+          )
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            ARGS+=(--prerelease --latest=false)
+          fi
+          gh "${ARGS[@]}"
