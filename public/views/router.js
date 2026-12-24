@@ -1746,7 +1746,7 @@ window.setConsolePage = setConsolePage;
     // 等比微起泡（1.0 -> 1.036），不改变宽高比以严格保持 11px 真圆角
     const bubbleScale = 1 + 0.036 * liftClamped;
     const isLive = Boolean(st.pressing || st.dragging || liftClamped > 0.03 || flight > 0.04 || dist > 0.5);
-    const liveTextLens = Boolean(st.pressing || st.dragging);
+    const liveTextLens = Boolean(st.pressing || st.dragging || flight > 0.12 || dist > 3);
 
     if (Math.abs(curW - lastNavW) >= 0.1) {
       thumb.style.width = `${curW.toFixed(1)}px`;
