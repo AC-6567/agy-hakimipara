@@ -1,7 +1,7 @@
 import { sessionSendConfig } from '../send-limits.js';
 import { ImageRateLimitError } from '../image-send-limits.js';
 import { createWaitAndInspectRoutes } from './social-v2-wait-and-inspect.js';
-import { handleExtractAndSendVideoRoute, handleWechatSendFileRoute, reserveGroupImageQuotaSync, reserveImagegenGuardOrReject, shouldRollbackImageQuota } from './social-v2-wechat-file.js';
+import { handleExtractAndSendVideoRoute, handleSendBiliDigestForwardRoute, handleWechatSendFileRoute, reserveGroupImageQuotaSync, reserveImagegenGuardOrReject, shouldRollbackImageQuota } from './social-v2-wechat-file.js';
 /**
  * 二代社交贴图/语音/长等待/工具日志/记忆/转发/媒体拉取与统一发送 HTTP 路由模块 (src/routes/social-v2-media.js)
  */
@@ -1534,6 +1534,7 @@ export function createSocialV2MediaRoutes(ctx) {
     }
     if (await handleWechatSendFileRoute(ctx, req, url, { readBody, sendJson, reserveGroupImageQuotaSync })) return true;
     if (await handleExtractAndSendVideoRoute(ctx, req, url, { readBody, sendJson, reserveGroupImageQuotaSync })) return true;
+    if (await handleSendBiliDigestForwardRoute(ctx, req, url, { readBody, sendJson, reserveGroupImageQuotaSync })) return true;
     return await handleWaitAndInspectRoutes(req, res, url, { readBody, sendJson, closedAgentMedia });
   };
 }

@@ -287,6 +287,7 @@ const TOOL_ARGUMENT_ALIASES = {
   wechat_send_file: { key: ['target'], filePath: ['path', 'file'], throughSeq: ['readThroughSeq', 'seq'] },
   qq_get_message_video: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
   qq_extract_and_send_video: { key: ['target'], url: ['videoUrl', 'link', 'targetUrl'], replyToMessageId: ['replyTo'], throughSeq: ['readThroughSeq', 'seq'] },
+  qq_send_bili_digest_forward: { key: ['targetKey'], target: ['url', 'bvid', 'videoUrl'], summary: ['digest', 'text', 'content'], replyToMessageId: ['replyTo'], throughSeq: ['readThroughSeq', 'seq'] },
   qq_get_message_audio: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
   qq_react_emoji: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
   qq_recall_message: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
@@ -455,6 +456,7 @@ const GROUP_ACTION_TOOL_CATEGORY = new Map([
   ['qq_send_generated_image', 'imageSend'],
   ['qq_send_web_image', 'imageGen'],
   ['qq_extract_and_send_video', 'videoExtract'],
+  ['qq_send_bili_digest_forward', 'biliDigest'],
   ['qq_codex_generate_image', 'imageGen'],
   ['qq_share_music', 'music'],
   ['qq_compose_music', 'music'],
@@ -554,6 +556,7 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   bili_read_dynamic_comments: '只读查询 B 站动态评论及楼中楼（必传 token，无需传 key）。',
   bili_read_video: '【仅明确指向意图才调】解析 B 站视频/QQ小程序卡片并落盘 720P mp4 供 read_file 原生看（必传 token，无需传 key；群友10分钟内完整/超长头尾各5分钟，主人30分钟内完整/超长头尾各15分钟；原片≤14MB直存/超限压至≤14MB；视频缓存1天，传 saveNote 保存3天看片笔记防重复看）。',
   bili_search_videos: '按关键词搜索 B 站视频列表（必传 token，无需传 key）。',
+  qq_send_bili_digest_forward: '将 B 站视频链接、MP4 文件与省流总结打包成合并转发聊天记录发送到当前会话（支持 throughSeq 一步收尾）。',
   music_listen: '解析歌曲，必要时用 read_file 读取返回的音频（必传 token，无需传 key）。',
   music_search: '搜索歌曲（必传 token，无需传 key）。',
   qq_share_music: '搜歌并向当前会话发送可播放音乐分享卡片（支持 comment 与 throughSeq）。',
@@ -580,6 +583,10 @@ const CLIENT_LS_SLIM_HIDDEN_OPTIONAL_FIELDS = Object.freeze({
     'emotionTag',
     'emotionLabel',
     'milestone',
+  ]),
+  qq_send_bili_digest_forward: new Set([
+    'taskId',
+    'videoOnly',
   ]),
 });
 

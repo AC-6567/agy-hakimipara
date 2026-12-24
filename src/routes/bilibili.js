@@ -200,10 +200,8 @@ export function createBilibiliRoutes(ctx) {
         atomicWriteJson(configFile, file);
         cfg.bilibili = nextBili;
         scheduleBiliWatch();
-        if (prevBili.enabled !== nextBili.enabled || Boolean(prevBili.ownerMid) !== Boolean(nextBili.ownerMid)) {
-          triggerBiliMcpRefresh();
-        }
-        log(`控制台：已保存 B 站接入配置 (enabled=${nextBili.enabled}, ownerMid=${nextBili.ownerMid || '未设'}, allowDm=${nextBili.allowSendDm}, allowComment=${nextBili.allowPublicComment}, shareTargets=${nextBili.roamShareTargets.join('|') || '默认B站私信'})`);
+        triggerBiliMcpRefresh();
+        log(`控制台：已保存 B 站接入配置 (enabled=${nextBili.enabled}, ownerMid=${nextBili.ownerMid || '未设'}, allowDm=${nextBili.allowSendDm}, allowComment=${nextBili.allowPublicComment}, digestForward=${nextBili.digestForwardEnabled}, shareTargets=${nextBili.roamShareTargets.join('|') || '默认B站私信'})`);
         const status = await biliClient.getStatus({
           verifyOnline: Boolean(nextBili.ownerMid),
           ownerMid: nextBili.ownerMid,

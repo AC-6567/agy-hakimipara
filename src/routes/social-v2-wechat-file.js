@@ -1,13 +1,16 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { stripHiddenProactiveTags } from '../owner-proactive.js';
 import { SENSITIVE_RE } from '../sensitive.js';
-import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
+import { evaluateReplyGuard, hasExplicitBiliDigestIntent } from '../v2-hybrid-speedup.js';
 import { resolveTurnImageCallerContext } from '../imagegen-guard.js';
 import { validateRouteSessionTarget } from '../platform-key.js';
 import { extractVideoFromSocialUrl, isSsrfBlockedError } from '../social-video-extractor.js';
 import { LOCAL_VIDEO_POLICY_DEFAULTS, prepareLocalVideoWithCache } from '../native-media.js';
 import { resolveFfmpeg, syncLiveFfmpegPathFromDisk } from '../voice-core.js';
+import { normalizeBiliConfig } from '../bili-client.js';
 
 const PRE_SEND_IMAGE_ERR_RE = /(?:找不到|不存在|缺失|损坏|为空|目录之外|禁止访问|未配置|未设置|未选中|未启用|无法读取|空图|不支持|格式|不能为空|下载.*失败|网络图片.*失败|Codex.*失败|未生成|unsafe|invalid|unsupported|ENOTFOUND|ECONNREFUSED)/i;
 const AMBIGUOUS_SEND_ERR_RE = /(?:超时|timeout|timed?\s*out|ETIMEDOUT|AbortError|ONEBOT_RECONFIGURED|ONEBOT_RESET|ONEBOT_CLOSED|WebSocket 已断开|已断开|socket|ECONNRESET|EPIPE)/i;
@@ -52,6 +55,75 @@ export function reserveGroupImageQuotaSync(ctx, kind, id, key, hasAt = false) {
   if (!pImg.allowed) return { allowed: false, reason: pImg.reason, committed: false, reservation: null };
   if (hasAt) ctx.botPermissions.evaluate({ action: 'atMention', actorRole: 'autonomous', groupId: String(id), sessionKey: key, atCount: 1, commit: true });
   return { allowed: true, committed: true, reservation: pImg.reservation || null };
+}
+
+const BILI_DIGEST_BV_RE = /\b(BV[0-9A-Za-z]{10})\b/;
+const BILI_DIGEST_AV_RE = /(?:\/av|\bav|[?&]aid=)(\d{1,16})\b/i;
+const BILI_DIGEST_SHORT_URL_RE = /^https?:\/\/(?:[\w-]+\.)?(?:b23\.tv|bili2233\.cn|bilibili\.com)\/[^\s"'<>]+$/i;
+
+function parseBiliDigestTarget(rawTarget = '') {
+  const raw = String(rawTarget ?? '').trim();
+  if (!raw) return null;
+  const pageMatch = /[?&]p=(\d{1,4})\b/i.exec(raw);
+  const page = pageMatch ? Math.max(1, Number(pageMatch[1]) || 1) : 1;
+  const partSuffix = page > 1 ? `?p=${page}` : '';
+  const bvMatch = BILI_DIGEST_BV_RE.exec(raw);
+  if (bvMatch) {
+    const bvid = `BV${bvMatch[1].slice(2)}`;
+    return { bvid, aid: '', page, canonicalUrl: `https://www.bilibili.com/video/${bvid}${partSuffix}` };
+  }
+  const avMatch = BILI_DIGEST_AV_RE.exec(raw);
+  if (avMatch) {
+    const aid = avMatch[1];
+    return { bvid: '', aid, page, canonicalUrl: `https://www.bilibili.com/video/av${aid}${partSuffix}` };
+  }
+  if (BILI_DIGEST_SHORT_URL_RE.test(raw)) {
+    return { bvid: '', aid: '', page, canonicalUrl: raw.slice(0, 360) };
+  }
+  return null;
+}
+
+function formatDurationClock(secRaw) {
+  const sec = Math.max(0, Math.round(Number(secRaw) || 0));
+  if (!sec) return '';
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  const pad = (n) => String(n).padStart(2, '0');
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+}
+
+function parseDurationClockToSec(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return Math.round(raw);
+  const s = String(raw ?? '').trim();
+  if (!s) return 0;
+  if (/^\d+$/.test(s)) return Math.round(Number(s));
+  const parts = s.split(':').map((p) => Number(p.trim()));
+  if (parts.length === 2 && parts.every((n) => Number.isFinite(n) && n >= 0)) {
+    return Math.round(parts[0] * 60 + parts[1]);
+  }
+  if (parts.length === 3 && parts.every((n) => Number.isFinite(n) && n >= 0)) {
+    return Math.round(parts[0] * 3600 + parts[1] * 60 + parts[2]);
+  }
+  return 0;
+}
+
+function findCachedBiliVideoEntry(cacheObj, parsedTarget) {
+  const entries = (cacheObj && typeof cacheObj === 'object' && cacheObj.entries && typeof cacheObj.entries === 'object')
+    ? cacheObj.entries
+    : {};
+  const targetPage = parsedTarget.page || 1;
+  for (const item of Object.values(entries)) {
+    if (!item || typeof item !== 'object') continue;
+    if (Number(item.page || 1) !== targetPage) continue;
+    if (parsedTarget.bvid && String(item.bvid || '').toLowerCase() === parsedTarget.bvid.toLowerCase()) {
+      return item;
+    }
+    if (parsedTarget.aid && String(item.aid || '') === String(parsedTarget.aid)) {
+      return item;
+    }
+  }
+  return null;
 }
 
 export async function handleWechatSendFileRoute(ctx, req, url, { readBody, sendJson, reserveGroupImageQuotaSync }) {
@@ -429,6 +501,848 @@ export async function handleExtractAndSendVideoRoute(ctx, req, url, { readBody, 
       ctx.botPermissions?.releaseImageQuota?.({ groupId: String(id), sessionKey: canonicalKey, reservation: quotaRes.reservation });
     }
     sendJson({ ok: false, error: `发送提取视频失败：${err?.message ?? err}` }, 500);
+  }
+  return true;
+}
+
+const BILI_DIGEST_TASK_TTL_MS = 15 * 60 * 1000;
+const BILI_DIGEST_TASK_MAX = 128;
+const biliDigestTasks = new Map();
+const biliDigestInFlight = new Map();
+
+function pruneBiliDigestTasks(now = Date.now()) {
+  for (const [tid, entry] of biliDigestTasks.entries()) {
+    if (entry.status !== 'in_progress' && (now - (entry.updatedAt || entry.startedAt || 0)) > BILI_DIGEST_TASK_TTL_MS) {
+      biliDigestTasks.delete(tid);
+    }
+  }
+  while (biliDigestTasks.size > BILI_DIGEST_TASK_MAX) {
+    const oldest = biliDigestTasks.keys().next().value;
+    if (!oldest) break;
+    biliDigestTasks.delete(oldest);
+  }
+}
+
+function sanitizeParsedBiliTarget(parsed) {
+  if (!parsed) return null;
+  if (parsed.bvid || parsed.aid) return parsed;
+  try {
+    const u = new URL(parsed.canonicalUrl);
+    if (u.username || u.password) return null;
+    u.search = '';
+    u.hash = '';
+    if (parsed.page > 1) u.searchParams.set('p', String(parsed.page));
+    return { ...parsed, canonicalUrl: u.toString().slice(0, 360) };
+  } catch {
+    return null;
+  }
+}
+
+function finalizeDigestSessionAck(ctx, { key, canonicalKey, body, confirmedBy, summaryLine, now = Date.now() }) {
+  if (summaryLine) ctx.recordSentMessagesV2?.(canonicalKey, [summaryLine]);
+  const st = ctx.getSocialV2State?.(canonicalKey);
+  if (st) {
+    st.lastAiReplyAt = now;
+    st.lastActionAt = now;
+    if (st.wakeConfig) st.wakeConfig.noActionCount = 0;
+  }
+  const sid = ctx.state?.sessions?.[canonicalKey] || ctx.state?.sessions?.[key];
+  if (sid) ctx.sendToolSucceededSessions?.add(sid);
+
+  let autoMarkedRead = false;
+  let markedCount = 0;
+  if (st && body?.throughSeq !== undefined && body?.throughSeq !== null && String(body.throughSeq).trim() !== '') {
+    try {
+      const reqSeq = ctx.requestedReadThroughSeqV2(st, body, true);
+      markedCount = ctx.acknowledgeMessagesV2(st, reqSeq);
+      const canAutoFinish = !(ctx.isSleepingConfigV2?.(st.wakeConfig) && ctx.preSleepWaitBlockedV2?.(st, canonicalKey));
+      if (canAutoFinish) {
+        if (st.wakeConfig && !st.wakeConfig.infinite && !st.wakeConfig.sleepUntil) st.wakeConfig.infinite = true;
+        ctx.ensureWakeableV2?.(st, { key: canonicalKey });
+        if (st.wakeConfig) {
+          st.wakeConfig.confirmedAt = now;
+          st.wakeConfig.confirmedBy = confirmedBy;
+        }
+        ctx.cancelReplyCheckV2?.(canonicalKey);
+        ctx.markReadCalledKeys?.add(canonicalKey);
+        autoMarkedRead = true;
+      }
+    } catch {}
+  }
+  ctx.saveSocialV2State?.({ key: canonicalKey });
+  return { st, autoMarkedRead, markedCount };
+}
+
+export async function handleSendBiliDigestForwardRoute(
+  ctx,
+  req,
+  url,
+  { readBody, sendJson, reserveGroupImageQuotaSync: routeReserveQuota = reserveGroupImageQuotaSync },
+) {
+  if (req.method !== 'POST' || url.pathname !== '/api/socialV2/send-bili-digest-forward') return false;
+  const body = await readBody();
+  const key = String(body?.key ?? '').trim();
+  const queryTaskId = String(body?.taskId ?? '').trim();
+  const videoOnly = body?.videoOnly === true;
+  const rawTarget = String(body?.target ?? body?.url ?? body?.bvid ?? '').trim();
+  const summary = stripHiddenProactiveTags(String(body?.summary ?? body?.digest ?? body?.text ?? '')).trim().slice(0, 2400);
+
+  if (!key) {
+    sendJson({ ok: false, error: 'key 不能为空' }, 400);
+    return true;
+  }
+  if (ctx.currentMode !== 'reserved2') {
+    sendJson({ ok: false, error: '该接口仅 reserved2 模式可用' }, 403);
+    return true;
+  }
+  const token = String(req.headers['x-agent-token'] ?? body?.token ?? '').trim();
+  if (!token || !ctx.agentTokenOk(key, token)) {
+    sendJson({ ok: false, error: 'agent token 无效或缺失' }, 403);
+    return true;
+  }
+  if (!ctx.v2SessionAllowed(key)) {
+    sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
+    return true;
+  }
+  const target = validateRouteSessionTarget(key, body?.platform ?? body?.channel, ctx);
+  if (!target.ok) {
+    sendJson({ ok: false, error: target.error }, target.status);
+    return true;
+  }
+  const { kind, id, platform } = target;
+  const canonicalKey = target.key || key;
+  if (!ctx.modeAllowed(canonicalKey, kind, id, ctx.cfg, ctx.currentMode, platform)) {
+    sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
+    return true;
+  }
+
+  pruneBiliDigestTasks();
+  if (queryTaskId) {
+    const existingTask = biliDigestTasks.get(queryTaskId);
+    if (!existingTask || existingTask.key !== canonicalKey) {
+      sendJson({ ok: false, error: '未找到当前会话对应的省流打包任务或任务已过期' }, 404);
+      return true;
+    }
+    const pollWaitMs = Number.isFinite(Number(body?.waitBudgetMs))
+      ? Math.max(0, Math.min(15_000, Math.round(Number(body.waitBudgetMs))))
+      : 0;
+    if (existingTask.status === 'in_progress' && existingTask.promise && pollWaitMs > 0) {
+      await Promise.race([
+        existingTask.promise.catch(() => {}),
+        new Promise((r) => setTimeout(r, pollWaitMs)),
+      ]);
+    }
+    if (existingTask.status === 'in_progress') {
+      sendJson({
+        ok: true,
+        key: canonicalKey,
+        taskId: existingTask.taskId,
+        status: 'in_progress',
+        pendingDelivery: true,
+        target: existingTask.target,
+        startedAt: existingTask.startedAt,
+      }, 202);
+      return true;
+    }
+    if (existingTask.status === 'failed') {
+      sendJson({
+        ok: false,
+        key: canonicalKey,
+        taskId: existingTask.taskId,
+        status: 'failed',
+        error: existingTask.error || '省流打包任务失败',
+      }, existingTask.httpStatus || 500);
+      return true;
+    }
+    sendJson({
+      ...existingTask.payload,
+      taskId: existingTask.taskId,
+      status: existingTask.payload?.deliveryStatus === 'queued' ? 'queued' : 'completed',
+      fromTaskQuery: true,
+    }, existingTask.httpStatus || 200);
+    return true;
+  }
+
+  if (!rawTarget || (!videoOnly && !summary)) {
+    sendJson({ ok: false, error: videoOnly ? 'key 和 target（B站 BV/链接）不能为空' : 'key、target（B站 BV/链接）和 summary（省流总结）不能为空' }, 400);
+    return true;
+  }
+  if (ctx.socialV2?.paused) {
+    sendJson({ ok: false, error: '二代 AI 已暂停，不能发送省流合并转发' }, 403);
+    return true;
+  }
+  const normBili = typeof ctx.normalizeBiliConfig === 'function' ? ctx.normalizeBiliConfig : normalizeBiliConfig;
+  const bCfg = normBili(ctx.cfg?.bilibili);
+  if (!bCfg.enabled) {
+    sendJson({ ok: false, error: 'B 站联动总开关未开启，请在控制台「B 站接入」页开启「启用 B 站联动总开关」' }, 403);
+    return true;
+  }
+  if (!bCfg.digestForwardEnabled) {
+    sendJson({ ok: false, error: 'B 站省流打包合并转发未开启，请在控制台「B 站接入」页开启「允许 B 站省流打包合并转发」' }, 403);
+    return true;
+  }
+  if (videoOnly && bCfg.digestForwardIncludeVideo === false) {
+    sendJson({ ok: false, error: '控制台已关闭省流附带原视频，无法执行仅视频补发' }, 403);
+    return true;
+  }
+  if (ctx.shouldBlockSilentReply?.(canonicalKey)) {
+    sendJson({ ok: false, error: '静默模式已开启，当前不允许向会话发送消息' }, 403);
+    return true;
+  }
+
+  const isOwnerCaller = Boolean(
+    (typeof ctx.isOwnerAgentToken === 'function' && ctx.isOwnerAgentToken(token))
+    || (typeof ctx.isOwnerChatSessionKey === 'function' && ctx.isOwnerChatSessionKey(canonicalKey))
+    || (typeof ctx.isOwnerSession === 'function' && ctx.isOwnerSession(canonicalKey)),
+  );
+  const stPre = ctx.getSocialV2State?.(canonicalKey) || null;
+  if (!isOwnerCaller) {
+    const leaseMap = ctx.activeTurnReadOnlyLeases instanceof Map ? ctx.activeTurnReadOnlyLeases : null;
+    const rawLease = leaseMap ? (leaseMap.get(canonicalKey) || leaseMap.get(key) || null) : null;
+    const activeLease = (rawLease && (!rawLease.expiresAt || rawLease.expiresAt > Date.now())) ? rawLease : null;
+    if (activeLease?.enforceActionGate) {
+      const allowedCats = Array.isArray(activeLease.allowedCategories) ? activeLease.allowedCategories : [];
+      if (!allowedCats.includes('biliDigest')) {
+        sendJson({ ok: false, error: '当前回合未检测到明确的 B 站省流/总结打包请求，已按最小权限原则拒绝发送合并转发' }, 403);
+        return true;
+      }
+    } else {
+      const isExternalTurn = String(req.headers?.['x-hakimi-external-turn'] || '') === '1';
+      const hasTurnMessages = Boolean(((stPre?.unread?.length || 0) + (stPre?.recentMessages?.length || 0)) > 0);
+      if (isExternalTurn || ctx.enforceDigestTurnIntent === true || (leaseMap && hasTurnMessages)) {
+        const selfNames = [
+          typeof ctx.getSelfDisplayName === 'function' ? ctx.getSelfDisplayName() : '',
+          ctx.cfg?.workspaceTitle || '',
+        ].filter(Boolean);
+        const hasDigestIntent = hasExplicitBiliDigestIntent({
+          unreadMessages: stPre?.unread || [],
+          recentMessages: stPre?.recentMessages || [],
+          isPrivate: kind === 'private',
+          isOwner: false,
+          directedWake: true,
+          allowRecentFallback: true,
+          selfNames,
+        });
+        if (!hasDigestIntent) {
+          sendJson({ ok: false, error: '当前会话未检测到明确的 B 站省流/总结请求，已拒绝自动打包合并转发' }, 403);
+          return true;
+        }
+      }
+    }
+  }
+
+  const parsedTarget = sanitizeParsedBiliTarget(parseBiliDigestTarget(rawTarget));
+  if (!parsedTarget) {
+    sendJson({ ok: false, error: '无法识别有效的 B 站视频 BV 号、av 号或链接' }, 400);
+    return true;
+  }
+
+  let verifiedAtUserId = '';
+  if (body?.atUserId !== undefined && body?.atUserId !== null && String(body.atUserId).trim() !== '') {
+    if (platform === 'wechat') {
+      sendJson({ ok: false, error: '微信省流通道不支持 QQ atUserId 参数' }, 400);
+      return true;
+    }
+    if (kind === 'private') {
+      sendJson({ ok: false, error: '私聊不支持 atUserId 点名' }, 400);
+      return true;
+    }
+    verifiedAtUserId = String(body.atUserId).trim();
+    if (!/^[1-9]\d{3,19}$/.test(verifiedAtUserId)) {
+      sendJson({ ok: false, error: 'atUserId 必须是有效的正整数 QQ 号，且不能为 all' }, 400);
+      return true;
+    }
+    if (ctx.botPermissions?.evaluate) {
+      const preAt = ctx.botPermissions.evaluate({
+        action: 'atMention',
+        actorRole: 'autonomous',
+        groupId: String(id),
+        sessionKey: canonicalKey,
+        atCount: 1,
+        commit: false,
+      });
+      if (!preAt.allowed) {
+        sendJson({ ok: false, error: preAt.reason || '当前群聊不允许 @ 提及群成员' }, 403);
+        return true;
+      }
+    }
+    if (typeof ctx.assertGroupMember === 'function') {
+      const memberErr = await ctx.assertGroupMember(id, verifiedAtUserId, platform);
+      if (memberErr) {
+        sendJson({ ok: false, error: typeof memberErr === 'string' ? memberErr : '目标成员不在当前群聊内' }, 400);
+        return true;
+      }
+    }
+  }
+
+  let verifiedReplyId = '';
+  if (body?.replyToMessageId !== undefined && body?.replyToMessageId !== null && String(body.replyToMessageId).trim() !== '') {
+    if (platform === 'wechat') {
+      sendJson({ ok: false, error: '微信省流通道不支持 QQ replyToMessageId 引用参数' }, 400);
+      return true;
+    }
+    verifiedReplyId = String(body.replyToMessageId).trim();
+    if (!/^-?[1-9]\d*$/.test(verifiedReplyId)) {
+      sendJson({ ok: false, error: 'replyToMessageId 必须是非零整数（消息 id 可能为负数）' }, 400);
+      return true;
+    }
+    if (typeof ctx.resolveReplyTargetV2 === 'function') {
+      let resolvedReply = null;
+      try {
+        resolvedReply = await ctx.resolveReplyTargetV2(stPre, kind, id, verifiedReplyId);
+      } catch (replyErr) {
+        sendJson({ ok: false, error: `无效的引用消息：${replyErr?.message ?? replyErr}` }, 400);
+        return true;
+      }
+      if (!resolvedReply || resolvedReply.error) {
+        sendJson({ ok: false, error: resolvedReply?.error || '找不到要引用的当前会话消息' }, 400);
+        return true;
+      }
+      if (resolvedReply.messageId != null) verifiedReplyId = String(resolvedReply.messageId).trim();
+    } else {
+      const pool = [...(stPre?.unread || []), ...(stPre?.recentMessages || [])].filter(Boolean);
+      if (pool.length > 0) {
+        const hit = pool.find((m) => String(m?.messageId ?? '') === verifiedReplyId || String(m?.seq ?? '') === verifiedReplyId);
+        if (!hit) {
+          sendJson({ ok: false, error: '找不到要引用的当前会话消息（replyToMessageId 不属于当前会话）' }, 400);
+          return true;
+        }
+        if (hit.messageId !== undefined && hit.messageId !== null && /^-?[1-9]\d*$/.test(String(hit.messageId).trim())) {
+          verifiedReplyId = String(hit.messageId).trim();
+        }
+      }
+    }
+  }
+
+  const shouldAudit = ctx.shouldAuditKey ? ctx.shouldAuditKey(canonicalKey) : true;
+  const redactTokens = typeof ctx.redactKnownTokensOnly === 'function'
+    ? (s) => String(ctx.redactKnownTokensOnly(s) ?? '')
+    : (s) => String(s ?? '');
+  const auditField = (val) => {
+    const s = String(val ?? '');
+    if (!s) return { allowed: true };
+    const g = evaluateReplyGuard(s, { shouldAudit, hasKnownTokenFragment: ctx.hasKnownTokenFragment });
+    if (!g.allowed) return { allowed: false, reason: g.reason || 'reply_guard' };
+    if (shouldAudit && SENSITIVE_RE.test(s)) return { allowed: false, reason: 'sensitive_pattern' };
+    return { allowed: true };
+  };
+
+  const callerTitle = stripHiddenProactiveTags(String(body?.title ?? '')).trim().slice(0, 120);
+  const callerAuthor = stripHiddenProactiveTags(String(body?.author ?? '')).trim().slice(0, 48);
+  const callerDurationText = stripHiddenProactiveTags(String(body?.durationText ?? '')).trim().slice(0, 24);
+  for (const [fieldVal, fieldLabel] of [
+    [summary, '省流总结'],
+    [callerTitle, '视频标题'],
+    [callerAuthor, '视频作者'],
+    [callerDurationText, '视频时长'],
+    [parsedTarget.canonicalUrl, '视频链接'],
+  ]) {
+    const check = auditField(fieldVal);
+    if (!check.allowed) {
+      sendJson({ ok: false, error: `安全审计拦截：${fieldLabel}包含疑似敏感内容（${check.reason}）` }, 403);
+      return true;
+    }
+  }
+
+  if (platform !== 'wechat' && kind === 'group' && ctx.botPermissions?.evaluate) {
+    if (!videoOnly) {
+      const pFwd = ctx.botPermissions.evaluate({
+        action: 'sendForward',
+        actorRole: 'autonomous',
+        groupId: String(id),
+        sessionKey: canonicalKey,
+        commit: true,
+      });
+      if (!pFwd.allowed) {
+        sendJson({ ok: false, error: pFwd.reason || '当前群聊不允许发送合并转发消息' }, 403);
+        return true;
+      }
+    }
+    if (verifiedAtUserId) {
+      const pAtCommit = ctx.botPermissions.evaluate({
+        action: 'atMention',
+        actorRole: 'autonomous',
+        groupId: String(id),
+        sessionKey: canonicalKey,
+        atCount: 1,
+        commit: true,
+      });
+      if (!pAtCommit.allowed) {
+        sendJson({ ok: false, error: pAtCommit.reason || '当前群聊不允许 @ 提及群成员' }, 403);
+        return true;
+      }
+    }
+  }
+
+  // 在进入耗时的 readVideo / extractVideoFromSocialUrl 之前捕获会话身份与发送守卫，投递前严格复核
+  const capturedSessionId = ctx.state?.sessions?.[canonicalKey] || ctx.state?.sessions?.[key] || '';
+  const preCapturedSendGuard = typeof ctx.captureSendGuard === 'function'
+    ? ctx.captureSendGuard(canonicalKey, { ai: true, explicitAllow: true })
+    : null;
+  const assertRouteSendStillValid = () => {
+    const fail = (msg) => {
+      const e = new Error(msg);
+      e._notSentOverWs = true;
+      throw e;
+    };
+    if (ctx.currentMode !== 'reserved2') fail('运行模式已切换，已取消滞后的省流发送');
+    if (ctx.socialV2?.paused) fail('二代 AI 已暂停，已取消滞后的省流发送');
+    if (ctx.shouldBlockSilentReply?.(canonicalKey)) fail('会话已进入静默模式，已取消滞后的省流发送');
+    if (!ctx.agentTokenOk(key, token)) fail('会话令牌已轮换或失效，已取消滞后的省流发送');
+    const liveSid = ctx.state?.sessions?.[canonicalKey] || ctx.state?.sessions?.[key] || '';
+    if (capturedSessionId && liveSid && liveSid !== capturedSessionId) {
+      fail('会话已重置换新，已取消旧回合滞后的省流发送');
+    }
+    if (typeof preCapturedSendGuard === 'function') preCapturedSendGuard();
+  };
+
+  const inFlightSig = `${canonicalKey}::${parsedTarget.canonicalUrl}#p=${parsedTarget.page}::${videoOnly ? 'videoOnly' : 'full'}`;
+  let taskRecord = biliDigestInFlight.get(inFlightSig) || null;
+  if (!taskRecord) {
+    const taskId = `bd_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+    taskRecord = {
+      taskId,
+      key: canonicalKey,
+      target: parsedTarget.canonicalUrl,
+      status: 'in_progress',
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+      httpStatus: 200,
+      payload: null,
+      error: '',
+      promise: null,
+    };
+    biliDigestTasks.set(taskId, taskRecord);
+    biliDigestInFlight.set(inFlightSig, taskRecord);
+
+    taskRecord.promise = (async () => {
+      const wantVideo = videoOnly || ((bCfg.digestForwardIncludeVideo !== false) && (body?.includeVideo !== false));
+      const maxVideoSec = Number.isFinite(Number(bCfg.digestForwardMaxVideoSec))
+        ? Math.max(0, Math.round(Number(bCfg.digestForwardMaxVideoSec)))
+        : 300;
+      let title = redactTokens(callerTitle);
+      let author = redactTokens(callerAuthor);
+      let durationSec = 0;
+      let bvid = parsedTarget.bvid;
+      let videoFilePath = '';
+      let videoReusedFromCache = false;
+      let videoSkippedReason = '';
+
+      const sanitizeFetchedField = (rawVal, maxLen) => {
+        const cleaned = redactTokens(stripHiddenProactiveTags(String(rawVal ?? '')).trim().slice(0, maxLen));
+        return auditField(cleaned).allowed ? cleaned : '';
+      };
+
+      const cacheObj = ctx.biliClient?.getVideoCache?.();
+      const cachedEntry = findCachedBiliVideoEntry(cacheObj, parsedTarget);
+      if (cachedEntry) {
+        if (!bvid && cachedEntry.bvid) bvid = String(cachedEntry.bvid);
+        if (!title && cachedEntry.title) title = sanitizeFetchedField(cachedEntry.title, 120);
+        if (!author && cachedEntry.ownerName) author = sanitizeFetchedField(cachedEntry.ownerName, 48);
+        if (Number(cachedEntry.durationSec) > 0) durationSec = Math.round(Number(cachedEntry.durationSec));
+      }
+
+      if ((durationSec <= 0 || !title || !author) && typeof ctx.biliClient?.readVideo === 'function') {
+        try {
+          const meta = await ctx.biliClient.readVideo(parsedTarget.canonicalUrl, {
+            page: parsedTarget.page,
+            visual: 'none',
+            includeSubtitles: false,
+            includeComments: false,
+          });
+          if (!bvid && meta?.bvid) bvid = String(meta.bvid);
+          if (!title && meta?.title) title = sanitizeFetchedField(meta.title, 120);
+          if (!author && meta?.owner?.name) author = sanitizeFetchedField(meta.owner.name, 48);
+          if (!durationSec && Number(meta?.durationSec) > 0) durationSec = Math.round(Number(meta.durationSec));
+        } catch {}
+      }
+
+      if (wantVideo && maxVideoSec > 0 && durationSec > maxVideoSec) {
+        videoSkippedReason = `视频时长 ${formatDurationClock(durationSec)} (${durationSec}s) 超过省流搬运上限 ${maxVideoSec}s，已仅打包链接与省流总结`;
+      } else if (wantVideo) {
+        const cachedFileExists = Boolean(cachedEntry?.filePath && fs.existsSync(cachedEntry.filePath));
+        const cachedDurationAllowed = !(maxVideoSec > 0 && (durationSec <= 0 || durationSec > maxVideoSec));
+        const cachedIsNative = cachedFileExists && cachedEntry.transcoded !== true && cachedDurationAllowed;
+        if (cachedIsNative) {
+          videoFilePath = String(cachedEntry.filePath);
+          videoReusedFromCache = true;
+        } else {
+          try {
+            const liveFfmpegPath = syncLiveFfmpegPathFromDisk(ctx.cfg, ctx.ROOT);
+            const extraRoot = String(ctx.cfg?.wechat?.whaleWebhook?.managedLauncher?.installDir || '').trim();
+            const resolvedFfmpeg = resolveFfmpeg({
+              ffmpegPath: process.env.FFMPEG_PATH || liveFfmpegPath || ctx.cfg?.socialV2?.voice?.ffmpegPath || null,
+              extraRoots: extraRoot ? [extraRoot] : [],
+            });
+            const extracted = await extractVideoFromSocialUrl(parsedTarget.canonicalUrl, {
+              stateDir: ctx.STATE_DIR,
+              ffmpegPath: resolvedFfmpeg || '',
+              page: parsedTarget.page,
+              maxDurationSec: maxVideoSec,
+              fetchFn: ctx.socialVideoFetchFn || null,
+              lookupFn: ctx.socialVideoLookupFn || undefined,
+            });
+            if (!title && extracted?.title) title = sanitizeFetchedField(extracted.title, 120);
+            if (!author && extracted?.author) author = sanitizeFetchedField(extracted.author, 48);
+            if (!durationSec && Number(extracted?.durationSec) > 0) durationSec = Math.round(Number(extracted.durationSec));
+            if (maxVideoSec > 0 && durationSec > maxVideoSec) {
+              videoFilePath = '';
+              videoSkippedReason = `视频时长 ${formatDurationClock(durationSec)} (${durationSec}s) 超过省流搬运上限 ${maxVideoSec}s，已仅打包链接与省流总结`;
+            } else if (maxVideoSec > 0 && durationSec <= 0) {
+              videoFilePath = '';
+              videoSkippedReason = `无法确认视频真实时长（需不超过 ${maxVideoSec}s 上限），已仅打包链接与省流总结`;
+            } else if (extracted?.filePath && fs.existsSync(extracted.filePath)) {
+              videoFilePath = String(extracted.filePath);
+            }
+          } catch (err) {
+            if (err?.code === 'VIDEO_TOO_LONG') {
+              if (!title && err.title) title = sanitizeFetchedField(err.title, 120);
+              if (!author && err.author) author = sanitizeFetchedField(err.author, 48);
+              if (!durationSec && Number(err.durationSec) > 0) durationSec = Math.round(Number(err.durationSec));
+              videoFilePath = '';
+              videoSkippedReason = `视频时长 ${formatDurationClock(durationSec)} (${durationSec}s) 超过省流搬运上限 ${maxVideoSec}s，已仅打包链接与省流总结`;
+            } else if (cachedFileExists && !(maxVideoSec > 0 && (durationSec <= 0 || durationSec > maxVideoSec))) {
+              videoFilePath = String(cachedEntry.filePath);
+              videoReusedFromCache = true;
+            } else {
+              videoSkippedReason = String(err?.message ?? err).slice(0, 160);
+            }
+          }
+        }
+      }
+
+      if (wantVideo && videoFilePath && maxVideoSec > 0) {
+        if (durationSec > maxVideoSec) {
+          videoFilePath = '';
+          videoReusedFromCache = false;
+          videoSkippedReason = `视频时长 ${formatDurationClock(durationSec)} (${durationSec}s) 超过省流搬运上限 ${maxVideoSec}s，已仅打包链接与省流总结`;
+        } else if (durationSec <= 0) {
+          videoFilePath = '';
+          videoReusedFromCache = false;
+          videoSkippedReason = `无法确认视频真实时长（需不超过 ${maxVideoSec}s 上限），已仅打包链接与省流总结`;
+        }
+      }
+
+      if (videoOnly && !videoFilePath) {
+        const err = new Error(videoSkippedReason || '未能准备可补发的受控缓存视频文件');
+        err.httpStatus = 422;
+        throw err;
+      }
+
+      const durationText = durationSec > 0 ? formatDurationClock(durationSec) : redactTokens(callerDurationText);
+      const safeSummary = redactTokens(summary);
+
+      let mediaQuota = { allowed: true, committed: false, reservation: null };
+      if (wantVideo && videoFilePath && kind === 'group' && typeof routeReserveQuota === 'function' && ctx.botPermissions?.evaluate) {
+        mediaQuota = routeReserveQuota(ctx, kind, id, canonicalKey, false);
+        if (!mediaQuota.allowed) {
+          if (videoOnly) {
+            const qErr = new Error(mediaQuota.reason || '当前群聊媒体发送策略或配额不允许发送视频');
+            qErr.httpStatus = 403;
+            throw qErr;
+          }
+          videoFilePath = '';
+          videoReusedFromCache = false;
+          videoSkippedReason = mediaQuota.reason || '当前群聊媒体发送配额已满，已仅打包链接与省流总结';
+        }
+      }
+      let quotaReleased = false;
+      const releaseMediaQuotaIfNeeded = () => {
+        if (quotaReleased || !mediaQuota.committed) return;
+        quotaReleased = true;
+        ctx.botPermissions?.releaseImageQuota?.({
+          groupId: String(id),
+          sessionKey: canonicalKey,
+          reservation: mediaQuota.reservation,
+        });
+      };
+
+      if (platform === 'wechat') {
+        if (!ctx.whaleWechatAdapter?.isTransportReady?.()) {
+          releaseMediaQuotaIfNeeded();
+          const offlineErr = new Error('微信 4.x 外部桥当前未在线，无法发送省流总结');
+          offlineErr.httpStatus = 503;
+          throw offlineErr;
+        }
+        const header = [
+          title ? `📺 ${title}${durationText ? `（${durationText}）` : ''}` : (durationText ? `📺 B 站视频（${durationText}）` : '📺 B 站视频'),
+          author ? `UP主：${author}` : '',
+          `链接：${parsedTarget.canonicalUrl}`,
+        ].filter(Boolean).join('\n');
+        const outgoingText = `${header}\n\n📝 省流总结\n${safeSummary}`;
+        if (!videoOnly) {
+          const fullWxCheck = auditField(outgoingText);
+          if (!fullWxCheck.allowed) {
+            releaseMediaQuotaIfNeeded();
+            const secErr = new Error(`安全审计拦截：微信省流完整消息包含疑似敏感内容（${fullWxCheck.reason}）`);
+            secErr.httpStatus = 403;
+            throw secErr;
+          }
+        }
+        try {
+          assertRouteSendStillValid();
+        } catch (guardErr) {
+          releaseMediaQuotaIfNeeded();
+          guardErr.httpStatus = 409;
+          throw guardErr;
+        }
+
+        const willQueueVideo = Boolean(videoFilePath && wantVideo);
+        const ackState = {
+          textDone: videoOnly,
+          textOk: videoOnly,
+          fileDone: !willQueueVideo,
+          fileOk: false,
+          finalized: false,
+        };
+        const reconcileWhaleReceipts = () => {
+          if (ackState.finalized || !ackState.textDone || !ackState.fileDone) return;
+          ackState.finalized = true;
+          taskRecord.updatedAt = Date.now();
+          if (ackState.textOk && (!willQueueVideo || ackState.fileOk)) {
+            const line = videoOnly
+              ? `[已投递微信 B 站省流补发视频${title ? '：' + title.slice(0, 48) : ''}]`
+              : `[已投递微信 B 站省流总结${title ? '：' + title.slice(0, 48) : (bvid ? ' ' + bvid : '')}${willQueueVideo && ackState.fileOk ? '（含视频）' : ''}]`;
+            const ackRes = finalizeDigestSessionAck(ctx, {
+              key,
+              canonicalKey,
+              body,
+              confirmedBy: 'send_bili_digest_forward_whale_ack',
+              summaryLine: line,
+            });
+            if (taskRecord.payload) {
+              taskRecord.payload = {
+                ...taskRecord.payload,
+                queued: false,
+                pendingDelivery: false,
+                deliveryStatus: 'delivered',
+                videoIncluded: Boolean(willQueueVideo && ackState.fileOk),
+                ...(ackRes.autoMarkedRead ? { markedRead: true, markedCount: ackRes.markedCount, unreadCount: ackRes.st?.unread?.length ?? 0, turnCompleted: true } : {}),
+              };
+            }
+          } else if (ackState.textOk && willQueueVideo && !ackState.fileOk) {
+            releaseMediaQuotaIfNeeded();
+            const line = `[已投递微信 B 站省流文字总结（视频附件投递未完成）${title ? '：' + title.slice(0, 48) : ''}]`;
+            ctx.recordSentMessagesV2?.(canonicalKey, [line]);
+            const st = ctx.getSocialV2State?.(canonicalKey);
+            if (st) {
+              ctx.ensureWakeableV2?.(st, { key: canonicalKey });
+              ctx.saveSocialV2State?.({ key: canonicalKey });
+            }
+            if (taskRecord.payload) {
+              taskRecord.payload = {
+                ...taskRecord.payload,
+                queued: false,
+                pendingDelivery: false,
+                partialSuccess: true,
+                canRetryVideoOnly: true,
+                deliveryStatus: 'partial_delivered',
+                videoIncluded: false,
+                videoError: ackState.fileError || '微信外部桥文件投递失败或超时过期',
+              };
+            }
+          } else {
+            releaseMediaQuotaIfNeeded();
+            const st = ctx.getSocialV2State?.(canonicalKey);
+            if (st) {
+              ctx.ensureWakeableV2?.(st, { key: canonicalKey });
+              ctx.saveSocialV2State?.({ key: canonicalKey });
+            }
+            taskRecord.status = 'failed';
+            taskRecord.httpStatus = 502;
+            taskRecord.error = ackState.textError || ackState.fileError || '微信外部桥投递失败或超时过期';
+          }
+        };
+
+        let textQueued = null;
+        if (!videoOnly) {
+          textQueued = ctx.whaleWechatAdapter.enqueueAsyncTextMessage(canonicalKey, outgoingText, {
+            onReceipt: (r) => {
+              ackState.textDone = true;
+              ackState.textOk = Boolean(r?.ok);
+              if (!r?.ok) ackState.textError = String(r?.error || r?.reason || 'text_delivery_failed');
+              reconcileWhaleReceipts();
+            },
+          });
+        }
+
+        let fileQueued = null;
+        let partialFileErr = '';
+        if (willQueueVideo) {
+          const cleanTitle = String(title || bvid || 'bilibili').replace(/[\\/:*?"<>|\r\n]+/g, '_').trim().slice(0, 48) || 'bilibili';
+          try {
+            assertRouteSendStillValid();
+            fileQueued = await ctx.whaleWechatAdapter.enqueueFileSend(canonicalKey, videoFilePath, {
+              fileName: `${cleanTitle}.mp4`,
+              onReceipt: (r) => {
+                ackState.fileDone = true;
+                ackState.fileOk = Boolean(r?.ok);
+                if (!r?.ok) ackState.fileError = String(r?.error || r?.reason || 'file_delivery_failed');
+                reconcileWhaleReceipts();
+              },
+            });
+          } catch (fileErr) {
+            releaseMediaQuotaIfNeeded();
+            if (videoOnly) throw fileErr;
+            partialFileErr = String(fileErr?.message ?? fileErr).slice(0, 180);
+            ackState.fileDone = true;
+            ackState.fileOk = false;
+            ackState.fileError = partialFileErr;
+          }
+        }
+
+        const sid = ctx.state?.sessions?.[canonicalKey] || ctx.state?.sessions?.[key];
+        if (sid) ctx.sendToolSucceededSessions?.add(sid);
+        ctx.log?.(`[bili-digest] 已入队微信 B 站省流 ${canonicalKey} (${bvid || parsedTarget.canonicalUrl}, videoQueued=${Boolean(fileQueued)})`);
+        ctx.appendActivity?.(`${canonicalKey} [bili_digest] 微信省流已入队待投递 ${bvid || parsedTarget.canonicalUrl}`);
+        return {
+          httpStatus: 200,
+          payload: {
+            ok: true,
+            key: canonicalKey,
+            taskId,
+            bvid,
+            url: parsedTarget.canonicalUrl,
+            mode: videoOnly ? 'wechat_video_only_queued' : (fileQueued ? 'wechat_text_plus_video_queued' : 'wechat_text_only_queued'),
+            queued: true,
+            pendingDelivery: true,
+            deliveryStatus: partialFileErr ? 'partial_queued' : 'queued',
+            ...(partialFileErr ? { partialSuccess: true, canRetryVideoOnly: true, videoError: partialFileErr } : {}),
+            videoQueued: Boolean(fileQueued),
+            videoIncluded: false,
+            videoEmbeddedInForward: false,
+            videoReusedFromCache: Boolean(fileQueued && videoReusedFromCache),
+            durationSec,
+            maxVideoSec,
+            ...(videoSkippedReason ? { videoSkippedReason } : {}),
+            messageId: textQueued?.id ?? null,
+            ...(fileQueued?.actionId ? { videoActionId: fileQueued.actionId } : {}),
+            markedRead: false,
+            turnCompleted: false,
+          },
+        };
+      }
+
+      let delivery;
+      try {
+        delivery = await ctx.sendBiliDigestForwardV2(canonicalKey, {
+          url: parsedTarget.canonicalUrl,
+          bvid,
+          title,
+          author,
+          durationText,
+          summary: safeSummary,
+          videoFilePath,
+          includeVideo: Boolean(videoFilePath && wantVideo),
+          videoOnly,
+          replyToMessageId: verifiedReplyId || undefined,
+          atUserId: verifiedAtUserId || undefined,
+          replyVerified: Boolean(verifiedReplyId),
+          atPermissionChecked: Boolean(verifiedAtUserId),
+          atMemberChecked: Boolean(verifiedAtUserId),
+          sendGuard: assertRouteSendStillValid,
+        });
+      } catch (qqErr) {
+        if (shouldRollbackImageQuota(qqErr, { qqSendStarted: true })) {
+          releaseMediaQuotaIfNeeded();
+        }
+        throw qqErr;
+      }
+
+      if (!delivery.videoIncluded && !delivery.videoDeliveryAmbiguous) {
+        releaseMediaQuotaIfNeeded();
+      }
+
+      const isPartial = delivery.partialSuccess === true;
+      const summaryLine = videoOnly
+        ? `[已补发 B 站省流原视频${title ? '：' + title.slice(0, 48) : (bvid ? ' ' + bvid : '')}]`
+        : `[已发送 B 站省流合并转发${title ? '：' + title.slice(0, 48) : (bvid ? ' ' + bvid : '')}${delivery.videoIncluded ? '（含视频）' : (isPartial ? '（仅文字已达，视频未完成）' : '')}]`;
+      const ackRes = finalizeDigestSessionAck(ctx, {
+        key,
+        canonicalKey,
+        body: isPartial ? { ...body, throughSeq: undefined } : body,
+        confirmedBy: 'send_bili_digest_forward_through_seq',
+        summaryLine,
+      });
+      ctx.log?.(`[bili-digest] 已发送 B 站省流合并转发 ${canonicalKey} (${bvid || parsedTarget.canonicalUrl}, mode=${delivery.mode}${isPartial ? ', partialSuccess' : ''}${videoReusedFromCache ? ', cacheHit' : ''}${videoSkippedReason ? `, videoSkipped=${videoSkippedReason}` : ''})`);
+      ctx.appendActivity?.(`${canonicalKey} [bili_digest] 省流合并转发 ${bvid || parsedTarget.canonicalUrl}${delivery.videoIncluded ? '（含视频）' : ''}`);
+      return {
+        httpStatus: 200,
+        payload: {
+          ok: true,
+          key: canonicalKey,
+          taskId,
+          bvid,
+          url: parsedTarget.canonicalUrl,
+          mode: delivery.mode,
+          queued: false,
+          deliveryStatus: isPartial ? 'partial_delivered' : 'delivered',
+          ...(isPartial ? {
+            partialSuccess: true,
+            canRetryVideoOnly: Boolean(delivery.canRetryVideoOnly),
+            videoDeliveryAmbiguous: Boolean(delivery.videoDeliveryAmbiguous),
+            ...(delivery.videoError ? { videoError: delivery.videoError } : {}),
+          } : {}),
+          videoIncluded: Boolean(delivery.videoIncluded),
+          videoEmbeddedInForward: Boolean(delivery.videoEmbeddedInForward),
+          videoReusedFromCache: Boolean(delivery.videoIncluded && videoReusedFromCache),
+          durationSec,
+          maxVideoSec,
+          ...(videoSkippedReason ? { videoSkippedReason } : {}),
+          messageId: delivery.messageId ?? null,
+          ...(delivery.videoMessageId != null ? { videoMessageId: delivery.videoMessageId } : {}),
+          ...(delivery.anchorMessageId != null ? { anchorMessageId: delivery.anchorMessageId } : {}),
+          ...(ackRes.autoMarkedRead ? { markedRead: true, markedCount: ackRes.markedCount, unreadCount: ackRes.st?.unread?.length ?? 0, turnCompleted: true } : {}),
+        },
+      };
+    })().then((res) => {
+      taskRecord.status = 'completed';
+      taskRecord.httpStatus = res.httpStatus || 200;
+      taskRecord.payload = res.payload;
+      taskRecord.updatedAt = Date.now();
+      return res;
+    }).catch((err) => {
+      taskRecord.status = 'failed';
+      taskRecord.httpStatus = err?.httpStatus || (err?._notSentOverWs ? 409 : 500);
+      taskRecord.error = `发送 B 站省流合并转发失败：${err?.message ?? err}`;
+      taskRecord.updatedAt = Date.now();
+      throw err;
+    }).finally(() => {
+      if (biliDigestInFlight.get(inFlightSig) === taskRecord) {
+        biliDigestInFlight.delete(inFlightSig);
+      }
+    });
+  }
+
+  const waitBudgetRaw = Number(body?.waitBudgetMs);
+  const hasWaitBudget = Number.isFinite(waitBudgetRaw) && waitBudgetRaw > 0;
+  const waitBudgetMs = hasWaitBudget ? Math.max(15, Math.min(235_000, Math.round(waitBudgetRaw))) : 0;
+
+  try {
+    if (hasWaitBudget) {
+      const TIMEOUT_SENTINEL = Symbol('wait_budget_elapsed');
+      const raced = await Promise.race([
+        taskRecord.promise,
+        new Promise((resolve) => setTimeout(() => resolve(TIMEOUT_SENTINEL), waitBudgetMs)),
+      ]);
+      if (raced === TIMEOUT_SENTINEL && taskRecord.status === 'in_progress') {
+        sendJson({
+          ok: true,
+          key: canonicalKey,
+          taskId: taskRecord.taskId,
+          status: 'in_progress',
+          pendingDelivery: true,
+          target: taskRecord.target,
+          startedAt: taskRecord.startedAt,
+        }, 202);
+        return true;
+      }
+    }
+    const completed = await taskRecord.promise;
+    sendJson(completed.payload, completed.httpStatus || 200);
+  } catch (err) {
+    const status = taskRecord.httpStatus || err?.httpStatus || (err?._notSentOverWs ? 409 : 500);
+    sendJson({ ok: false, taskId: taskRecord.taskId, error: `发送 B 站省流合并转发失败：${err?.message ?? err}` }, status);
   }
   return true;
 }

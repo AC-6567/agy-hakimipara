@@ -170,6 +170,7 @@ export function createWhaleOutboxAndTransport({
     }
     for (const [id, item] of textOutboxQueue.entries()) {
       if (nowMs - item.createdAt > OUTBOX_ITEM_TTL_MS) {
+        try { item.onReceipt?.({ ok: false, id, error: 'expired' }); } catch {}
         textOutboxQueue.delete(id);
       }
     }
@@ -288,6 +289,7 @@ export function createWhaleOutboxAndTransport({
       sessionKey: rec.sessionKey,
       createdAt: Date.now(),
       claimedAt: 0,
+      onReceipt: typeof opts.onReceipt === 'function' ? opts.onReceipt : null,
     };
     if (syntheticMsgId) rememberSentMessageBinding(rec.sessionKey, syntheticMsgId, '');
     textOutboxQueue.set(id, item);
@@ -531,7 +533,7 @@ export function createWhaleOutboxAndTransport({
       cleanupOnFinish: true,
       stagedFilePath: stagedPath,
       stagedSubDir: subDir,
-      waiters: [],
+      waiters: typeof opts.onReceipt === 'function' ? [opts.onReceipt] : [],
     };
     bridgeActionQueue.set(id, item);
     notifyOutboxPollWaiters(bridgeActionPollWaiters);
@@ -1208,15 +1210,19 @@ export function createWhaleOutboxAndTransport({
           if (item.reminderClaim && reminderStore?.ackDue) {
             try { reminderStore.ackDue(item.reminderClaim, Date.now()); } catch {}
           }
+          try { item.onReceipt?.({ ok: true, id, sentMsgId }); } catch {}
           textOutboxQueue.delete(id);
         } else if (item.reminderClaim && reminderStore?.releaseDue) {
           try { reminderStore.releaseDue(item.reminderClaim); } catch {}
+          try { item.onReceipt?.({ ok: false, id, error: String(body?.error || 'reminder_failed').slice(0, 120) }); } catch {}
           textOutboxQueue.delete(id);
         } else if ((item.retryCount || 0) < 1) {
           item.retryCount = (item.retryCount || 0) + 1;
           item.claimedAt = 0;
         } else {
-          log(`[whale-wechat] 异步文字出站发送失败 (${item.sessionKey}): ${String(body?.error || 'unknown').slice(0, 120)}`);
+          const errStr = String(body?.error || 'unknown').slice(0, 120);
+          log(`[whale-wechat] 异步文字出站发送失败 (${item.sessionKey}): ${errStr}`);
+          try { item.onReceipt?.({ ok: false, id, error: errStr }); } catch {}
           textOutboxQueue.delete(id);
         }
       }

@@ -1356,6 +1356,7 @@ export function createConsoleAdminRoutes(ctx) {
           const configFile = path.join(ROOT, 'config.json');
           const file = readConfigObject(configFile);
           let cfgDirty = false;
+          let biliToggleApplied = false;
           const applyBoolFlag = (key, applyFn) => {
             if (typeof ft[key] !== 'boolean') return;
             applyFn(ft[key]);
@@ -1364,6 +1365,7 @@ export function createConsoleAdminRoutes(ctx) {
           applyBoolFlag('bilibili', (en) => {
             cfg.bilibili = { ...(cfg.bilibili ?? {}), enabled: en };
             file.bilibili = { ...(file.bilibili ?? {}), enabled: en };
+            biliToggleApplied = true;
             try { ctx.scheduleBiliWatch?.(); } catch {}
           });
           applyBoolFlag('douyin', (en) => {
@@ -1389,6 +1391,15 @@ export function createConsoleAdminRoutes(ctx) {
             if (!en) { try { ctx.whaleWechatAdapter?.stopAll?.(); } catch {} }
           });
           if (cfgDirty) atomicWriteJson(configFile, file);
+          if (biliToggleApplied) {
+            const refreshFn = ctx.refreshClientLsOnebotMcp
+              || ((opts) => import('../client-ls-runner.js').then((m) => m.refreshClientLsOnebotMcp?.(opts)));
+            Promise.resolve(refreshFn({
+              fetchImpl: ctx.fetchImpl || fetch,
+              log,
+              ...(ctx.homeDir ? { homeDir: ctx.homeDir } : {}),
+            })).catch(() => {});
+          }
         }
         const updatedAt = Date.now();
         atomicWriteJson(uiPrefsPath, {

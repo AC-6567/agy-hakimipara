@@ -338,6 +338,7 @@ const EXT_STICKER_INTENT_RE = /表情|贴纸|斗图|梗图|偷图/i;
 const EXT_STICKER_NOTE_RE = /备注|标签|用法|用途|打标/i;
 const EXT_STICKER_COLLECT_RE = /偷图|(?:收藏|收下|存下|存进|收录|保存).{0,14}(?:图|表情|贴纸|这张|那张)|(?:图|表情|贴纸).{0,14}(?:收藏|收下|存下|存进|收录|保存)|(?:把|将).{0,16}(?:这张|这图|这只|那张).{0,14}(?:收藏|收下|存下|存进|收录|保存)/i;
 const EXT_BILI_INTENT_RE = /bilibili\.com|b23\.tv|bili2233\.cn|\bBV[0-9A-Za-z]{10}\b|\bav\d{4,}\b|B站|哔哩哔哩|UP主|弹幕/i;
+const EXT_BILI_DIGEST_INTENT_RE = /(?:省(?:个|一?下)?流|帮省流|总结|概括|课代表|剧透|速览|打包(?:成)?(?:聊天记录|合并转发|转发))/i;
 const EXT_VIDEO_EXTRACT_INTENT_RE = /https?:\/\/(?:[\w-]+\.)?(?:weibo\.com|weibo\.cn|t\.cn|sinaurl\.cn|xiaohongshu\.com|xhslink\.com|douyin\.com|iesdouyin\.com|x\.com|twitter\.com)\/|(?:提取|解析|扒|搬).{0,10}视频|打不开.{0,14}(?:视频|微博)/i;
 const EXT_COMPOSE_INTENT_RE = /(?:编曲|作曲|写(?:一)?首(?:曲|歌|BGM|旋律|钢琴|音乐)|编(?:一)?首|弹(?:一)?首|配乐|伴奏|八音盒|\bmidi\b|hakimi_score)/i;
 
@@ -378,6 +379,9 @@ export function sniffExternalToolIntents(promptText = '', { hasBridgeSessionAuth
   if (hasBridgeSessionAuth && EXT_BILI_INTENT_RE.test(activeText)) {
     matchedTools.add('bili_read_video');
     matchedTools.add('bili_search_videos');
+    if (EXT_BILI_DIGEST_INTENT_RE.test(activeText)) {
+      matchedTools.add('qq_send_bili_digest_forward');
+    }
   }
   if (hasBridgeSessionAuth && EXT_COMPOSE_INTENT_RE.test(activeText)) {
     matchedTools.add('qq_compose_music');
@@ -509,6 +513,23 @@ export function buildDefaultExternalChatToolset({
             caption: { type: 'string', description: '可选：随视频附带的简短配文' },
           },
           required: ['url'],
+        },
+      },
+      {
+        name: 'qq_send_bili_digest_forward',
+        description: '将 B 站视频链接、MP4 文件与省流总结打包成合并转发聊天记录发送到当前会话（需控制台开启省流打包转发开关；进行中任务可传 taskId 查询，部分成功可传 videoOnly=true 仅补发视频）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            target: { type: 'string', description: 'B 站 BV 号、av 号或完整视频链接' },
+            summary: { type: 'string', description: '结构化省流总结（1~2400 字）' },
+            title: { type: 'string', description: '可选：视频标题' },
+            author: { type: 'string', description: '可选：UP 主名称' },
+            durationText: { type: 'string', description: '可选：时长文本' },
+            includeVideo: { type: 'boolean', description: '可选：是否附带视频文件' },
+            videoOnly: { type: 'boolean', description: '可选：文字已发送后仅补发视频附件' },
+            taskId: { type: 'string', description: '可选：查询进行中省流投递任务状态' },
+          },
         },
       },
       ...(canReplyToIncomingBiliDm ? [{
@@ -748,6 +769,32 @@ export function buildDefaultExternalChatToolset({
           ...(args?.caption ? { caption: String(args.caption).slice(0, 300) } : {}),
         },
         timeoutMs: 120_000,
+      });
+    }
+
+    if (toolName === 'qq_send_bili_digest_forward') {
+      const taskId = String(args?.taskId || '').trim();
+      const target = String(args?.target || args?.url || args?.bvid || '').trim();
+      const summary = String(args?.summary || '').trim();
+      const videoOnly = args?.videoOnly === true;
+      if (!taskId && (!target || (!summary && !videoOnly))) {
+        return { ok: false, error: '缺少 target 或 summary（查询状态请传 taskId，仅补发视频请传 target + videoOnly=true）' };
+      }
+      return callBridgeApi('/api/socialV2/send-bili-digest-forward', {
+        method: 'POST',
+        body: {
+          key: cleanSessionKey,
+          waitBudgetMs: 225_000,
+          ...(taskId ? { taskId } : {}),
+          ...(target ? { target } : {}),
+          ...(summary ? { summary } : {}),
+          ...(videoOnly ? { videoOnly: true } : {}),
+          ...(args?.title ? { title: String(args.title).slice(0, 120) } : {}),
+          ...(args?.author ? { author: String(args.author).slice(0, 48) } : {}),
+          ...(args?.durationText ? { durationText: String(args.durationText).slice(0, 24) } : {}),
+          ...(args?.includeVideo !== undefined ? { includeVideo: Boolean(args.includeVideo) } : {}),
+        },
+        timeoutMs: 240_000,
       });
     }
 

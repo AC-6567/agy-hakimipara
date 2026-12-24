@@ -293,6 +293,11 @@ function renderBiliStatusCard(data) {
       ? `今日已逛 ${st.capabilities?.roamUsedToday || 0} 次 / 不设限`
       : `今日 ${st.capabilities?.roamUsedToday || 0}/${cfg.roamDailyMax} 次`;
     parts.push(`自主逛片：${cfg.roamEnabled ? `已开启 (${cfg.roamWindow}, ${roamQuotaLabel}${cfg.roamCommentEnabled ? ' · 含主动留评' : ''})` : '已关闭'}`);
+    const digestMaxSec = Number(cfg.digestForwardMaxVideoSec ?? 300);
+    const digestVidLabel = cfg.digestForwardIncludeVideo !== false
+      ? (digestMaxSec > 0 ? `（含MP4≤${digestMaxSec}s）` : '（含MP4不限时）')
+      : '（仅文字链接）';
+    parts.push(`省流打包转发：${cfg.digestForwardEnabled ? `已开启${digestVidLabel}` : '已关闭'}`);
     if (poller.lastPollAt) {
       parts.push(`最近巡检：${new Date(poller.lastPollAt).toLocaleTimeString('zh-CN', { hour12: false })}`);
     }
@@ -317,6 +322,12 @@ function fillBiliConfigForm(cfg = {}) {
   document.getElementById('biliListenMentions').checked = Boolean(cfg.listenMentions);
   document.getElementById('biliAllowSendDm').checked = cfg.allowSendDm !== false;
   document.getElementById('biliAllowPublicComment').checked = Boolean(cfg.allowPublicComment);
+  const digestFwdChk = document.getElementById('biliDigestForwardEnabled');
+  if (digestFwdChk) digestFwdChk.checked = Boolean(cfg.digestForwardEnabled);
+  const digestFwdVidChk = document.getElementById('biliDigestForwardIncludeVideo');
+  if (digestFwdVidChk) digestFwdVidChk.checked = cfg.digestForwardIncludeVideo !== false;
+  const digestFwdMaxEl = document.getElementById('biliDigestForwardMaxVideoSec');
+  if (digestFwdMaxEl) digestFwdMaxEl.value = String(cfg.digestForwardMaxVideoSec ?? 300);
   document.getElementById('biliPollSec').value = String(cfg.pollIntervalSec || 25);
   document.getElementById('biliDailyCommentLimit').value = String(cfg.dailyCommentLimit ?? 10);
   document.getElementById('biliRoamEnabled').checked = Boolean(cfg.roamEnabled);
@@ -516,6 +527,12 @@ async function saveBiliConfig(msgEl) {
       listenMentions: document.getElementById('biliListenMentions').checked,
       allowSendDm: document.getElementById('biliAllowSendDm').checked,
       allowPublicComment: document.getElementById('biliAllowPublicComment').checked,
+      digestForwardEnabled: Boolean(document.getElementById('biliDigestForwardEnabled')?.checked),
+      digestForwardIncludeVideo: Boolean(document.getElementById('biliDigestForwardIncludeVideo')?.checked ?? true),
+      digestForwardMaxVideoSec: (() => {
+        const raw = document.getElementById('biliDigestForwardMaxVideoSec')?.value?.trim() ?? '';
+        return raw === '' ? 300 : Number(raw);
+      })(),
       pollIntervalSec: Number(document.getElementById('biliPollSec').value) || 25,
       dailyCommentLimit: document.getElementById('biliDailyCommentLimit').value.trim() === ''
         ? 10

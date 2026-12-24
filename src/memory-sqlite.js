@@ -3,7 +3,7 @@ import { createRecallExplainerMethod } from './memory/recall-explainer.js';
 import { blocksHabitCandidate, createSleepConsolidationMethods, HABIT_CORRECTION_CUE, shortHabitEnding } from './memory/sleep-consolidation.js';
 import { createAffectionAndProfileMethods } from './memory/affection-and-profiles.js';
 import { createSelfPromisesAndHistoryMethods } from './memory/self-promises-and-history.js';
-import { initSqliteMemorySchema } from './memory/schema-and-migrations.js';
+import { createBackupAndRunStartupMigrations, initSqliteMemorySchema } from './memory/schema-and-migrations.js';
 import { createWikiDlqAndRelationMethods } from './memory/wiki-dlq-and-relations.js';
 import { createRoleBondDiaryMethods } from './memory/role-bond-diary.js';
 import { appendLinkedGroupInjections } from './memory/linked-groups.js';
@@ -286,111 +286,15 @@ export function createSqliteMemoryEngine({
     return getAffectionConfig();
   }
   initSqliteMemorySchema(db, log);
-  function getSchemaVersion() {
-    if (closed) return 0;
-    try {
-      return Number(db.prepareCached('PRAGMA user_version').get()?.user_version) || 0;
-    } catch {
-      return 0;
-    }
-  }
-  function createHotBackup({ reason = 'manual', maxBackups = 3 } = {}) {
-    if (closed) return { ok: false, error: 'closed' };
-    try {
-      const backupsDir = path.join(stateDir, 'backups');
-      fs.mkdirSync(backupsDir, { recursive: true });
-      const curVer = getSchemaVersion();
-      const safeReason = String(reason || 'manual').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 32) || 'manual';
-      const fileName = `memory-v2.v${curVer}-${Date.now()}-${safeReason}.bak.sqlite`;
-      const backupPath = path.join(backupsDir, fileName);
-      const escapedPath = backupPath.replace(/'/g, "''");
-      db.exec(`VACUUM INTO '${escapedPath}';`);
-      const cap = Math.max(1, Math.min(20, Math.round(Number(maxBackups) || 3)));
-      const files = fs.readdirSync(backupsDir)
-        .filter((f) => /^memory-v2\..*\.bak\.sqlite$/i.test(f))
-        .map((f) => {
-          const full = path.join(backupsDir, f);
-          let mtimeMs = 0;
-          try { mtimeMs = fs.statSync(full).mtimeMs || 0; } catch {}
-          return { name: f, full, mtimeMs };
-        })
-        .sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
-      for (const stale of files.slice(cap)) {
-        try { fs.rmSync(stale.full, { force: true }); } catch {}
-      }
-      return { ok: true, backupPath, schemaVersion: curVer };
-    } catch (err) {
-      log(`[memory-sqlite] 热备份失败: ${err?.message ?? err}`);
-      return { ok: false, error: err?.message ?? String(err) };
-    }
-  }
-  try {
-    const prevSchemaVer = getSchemaVersion();
-    if (prevSchemaVer < MEMORY_SCHEMA_VERSION) {
-      const existingDataCount = (
-        (Number(db.prepareCached('SELECT COUNT(*) AS c FROM raw_events').get()?.c) || 0)
-        + (Number(db.prepareCached('SELECT COUNT(*) AS c FROM memory_facts').get()?.c) || 0)
-        + (Number(db.prepareCached('SELECT COUNT(*) AS c FROM member_profiles').get()?.c) || 0)
-      );
-      if (existingDataCount > 0) {
-        createHotBackup({ reason: `migrate_v${prevSchemaVer}_to_v${MEMORY_SCHEMA_VERSION}` });
-      }
-      db.exec('BEGIN IMMEDIATE');
-      try {
-        db.exec('DELETE FROM raw_events_seg_fts; DELETE FROM memory_facts_seg_fts;');
-        const insRawSeg = db.prepareCached('INSERT INTO raw_events_seg_fts(rowid, terms) VALUES (?, ?)');
-        const allEvents = db.prepareCached('SELECT id, nickname, text FROM raw_events').all();
-        for (const ev of allEvents) {
-          const terms = buildCjkFtsTerms(`${ev.nickname || ''} ${ev.text || ''}`);
-          if (terms) insRawSeg.run(ev.id, terms);
-        }
-        const insFactSeg = db.prepareCached('INSERT INTO memory_facts_seg_fts(rowid, terms) VALUES (?, ?)');
-        const allFacts = db.prepareCached('SELECT id, fact_key, hooks, content FROM memory_facts').all();
-        for (const fc of allFacts) {
-          const terms = buildCjkFtsTerms(`${fc.fact_key || ''} ${fc.hooks || ''} ${fc.content || ''}`);
-          if (terms) insFactSeg.run(fc.id, terms);
-        }
-        db.exec(`PRAGMA user_version = ${MEMORY_SCHEMA_VERSION};`);
-        db.exec('COMMIT');
-      } catch (migErr) {
-        try { db.exec('ROLLBACK'); } catch {}
-        throw migErr;
-      }
-    }
-  } catch (err) {
-    log(`[memory-sqlite] Schema v${MEMORY_SCHEMA_VERSION} 迁移/CJK FTS 回填失败: ${err?.message ?? err}`);
-  }
-  // 清洗早期从协议端带入的 NTQQ 群名片 Protobuf 扩展字节与控制字符（如 □□□、$²、$®）
-  try {
-    const dirtyEvents = db.prepareCached(`SELECT id, group_id, user_id, nickname FROM raw_events WHERE nickname <> ''`).all();
-    const stmtFixEventNick = db.prepareCached(`UPDATE raw_events SET nickname = ? WHERE id = ?`);
-    const fixedByMember = new Map();
-    for (const r of dirtyEvents) {
-      if (/[\u0000-\u001F\u007F-\u009F\uFFFD]/.test(String(r.nickname || ''))) {
-        const cn = sanitizeDisplayName(r.nickname, 40);
-        if (cn !== r.nickname) {
-          stmtFixEventNick.run(cn, r.id);
-          if (cn && r.group_id && r.user_id) {
-            fixedByMember.set(`${r.group_id}:${r.user_id}`, { gid: r.group_id, uid: r.user_id, nick: cn });
-          }
-        }
-      }
-    }
-    const stmtSetCleanNick = db.prepareCached(`UPDATE member_profiles SET nickname = ? WHERE group_id = ? AND user_id = ?`);
-    for (const item of fixedByMember.values()) {
-      stmtSetCleanNick.run(item.nick, item.gid, item.uid);
-    }
-    const dirtyProfs = db.prepareCached(`SELECT group_id, user_id, nickname, dm_nickname FROM member_profiles`).all();
-    const stmtFixNick = db.prepareCached(`UPDATE member_profiles SET nickname = ?, dm_nickname = ? WHERE group_id = ? AND user_id = ?`);
-    for (const r of dirtyProfs) {
-      const stripLegacyTail = (s) => sanitizeDisplayName(String(s || '').replace(/\$[\u00A0-\u00FF]+$/g, ''), 40);
-      const cn = stripLegacyTail(r.nickname);
-      const cdn = stripLegacyTail(r.dm_nickname);
-      if (cn !== (r.nickname || '') || cdn !== (r.dm_nickname || '')) {
-        stmtFixNick.run(cn, cdn, r.group_id, r.user_id);
-      }
-    }
-  } catch {}
+  const { getSchemaVersion, createHotBackup } = createBackupAndRunStartupMigrations({
+    db,
+    stateDir,
+    isClosed: () => closed,
+    schemaVersion: MEMORY_SCHEMA_VERSION,
+    buildCjkFtsTerms,
+    sanitizeDisplayName,
+    log,
+  });
   function safeParseJsonArray(raw, maxLen = 12) {
     try {
       const parsed = JSON.parse(raw || '[]');
