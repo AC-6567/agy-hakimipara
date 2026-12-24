@@ -133,7 +133,7 @@ test('1. [隐患 1 + 提速 6] social-v2-persistence 冷启动 baseline 锚定 +
     assert.equal(partialWrites.length, 1, '冷启动 baseline 生效后应精确走增量写库');
     assert.deepEqual(Object.keys(partialWrites[0]), ['qq:group:1001'], '增量补丁只应写入变更会话 qq:group:1001');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -177,7 +177,7 @@ test('2. [隐患 2 + 提速 6] runtime-config-and-http mtimeMs:size:ino 零读�
     const httpSrc = fs.readFileSync(path.join(ROOT, 'src/onebot-mcp/runtime-config-and-http.js'), 'utf8');
     assert.ok(httpSrc.includes('keepAlive: true'), '本机 Bridge IPC 客户端应启用持久化 Keep-Alive Agent');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -489,7 +489,7 @@ test('8. [架构 3B/3C + 门禁护栏] 拆分后的猫的记忆子域（Wiki/DLQ
       engine.close();
     }
   } finally {
-    fs.rmSync(tmpMemDir, { recursive: true, force: true });
+    fs.rmSync(tmpMemDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 
   assert.equal(probeTranscriptLastPromptTokens('non-existent-cid', os.tmpdir()), 0);

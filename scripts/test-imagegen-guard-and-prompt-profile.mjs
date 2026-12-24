@@ -156,7 +156,7 @@ test('Workstream B: createRefImageStore 持久化 imagegenGuard 且调用人识�
       3,
     );
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -193,7 +193,7 @@ test('Workstream C: 强模型按需召回与薄壳模式 — 黑话表仅命中�
     const hitOut = sm.buildPromptInjection({ isOwnerSession: true, contextQuery: '帮我找找北海道滑雪那本相册', onlyRelevant: true });
     assert.match(hitOut, /北海道滑雪/);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 
   // 3. 鱼缸岛等外部扩展长说明书：纯闲聊 0 注入，聊到养鱼才放行
@@ -299,7 +299,7 @@ test('Workstream D: OneBot get_group_info 包解包、微信无前缀群号名�
     assert.equal(runner.resolveSessionPlatform('group:1311277').key, 'wechat:group:1311277');
     assert.equal(runner.resolveSessionDisplayMetaImpl('wechat:group:1311277').displayName, '摸鱼茶水间');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 
   const modelsJs = fs.readFileSync(path.join(ROOT, 'public', 'views', 'models.js'), 'utf8');

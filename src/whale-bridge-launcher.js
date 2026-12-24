@@ -910,7 +910,7 @@ def _bootstrap():
 
     bapp.main()
 
-def _http_json(url, token, payload=None):
+def _http_json(url, token, payload=None, timeout=22):
     headers = {
         "x-whale-bridge": "1",
         "accept": "application/json",
@@ -924,24 +924,29 @@ def _http_json(url, token, payload=None):
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers["content-type"] = "application/json; charset=utf-8"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = resp.read().decode("utf-8", errors="replace")
         return json.loads(raw) if raw.strip() else {}
 
 def _aux_action_poller(base_api, token, bengine):
-    due_url = base_api + "/api/wechat/whale/bridge-actions/due"
+    due_url = base_api + "/api/wechat/whale/bridge-actions/due?waitMs=10000"
     ack_url = base_api + "/api/wechat/whale/bridge-actions/ack"
     active_until = time.monotonic() + 30.0
     while True:
-        time.sleep(0.35 if time.monotonic() < active_until else 2.0)
         try:
             g = getattr(bengine, "G", None) or bengine
             rt = getattr(g, "RUNTIME", None) if g is not None else None
             if rt is None:
+                time.sleep(1.0)
                 continue
-            res = _http_json(due_url, token, None)
+            poll_t0 = time.monotonic()
+            res = _http_json(due_url, token, None, timeout=22)
             items = res.get("items") if isinstance(res, dict) else None
             if not items:
+                if time.monotonic() - poll_t0 < 0.25:
+                    time.sleep(0.35 if time.monotonic() < active_until else 2.0)
+                else:
+                    time.sleep(0.05)
                 continue
             active_until = time.monotonic() + 30.0
             ui_lock = getattr(g, "UI_LOCK", None)
@@ -989,7 +994,7 @@ def _aux_action_poller(base_api, token, bengine):
                 except Exception:
                     pass
         except Exception:
-            pass
+            time.sleep(1.0)
 
 if __name__ == "__main__":
     _bootstrap()

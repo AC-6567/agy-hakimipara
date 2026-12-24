@@ -17,6 +17,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_MOD_BRANCH,
   DEFAULT_MOD_REPO,
@@ -320,7 +321,7 @@ export async function importZipIntoRegistry(zipSource, registryDir, {
       audit.errors.push(...syntaxErrs);
     }
   } finally {
-    fs.rmSync(tmpCheckDir, { recursive: true, force: true });
+    fs.rmSync(tmpCheckDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 
   const indexPath = path.join(path.resolve(registryDir), 'index.json');
@@ -338,7 +339,7 @@ export async function importZipIntoRegistry(zipSource, registryDir, {
   let built = null;
   if (apply && audit.ok) {
     const targetExtDir = path.join(path.resolve(registryDir), 'extensions', normalized.id);
-    fs.rmSync(targetExtDir, { recursive: true, force: true });
+    fs.rmSync(targetExtDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     fs.mkdirSync(targetExtDir, { recursive: true });
     for (const [rel, buf] of sortedEntries) {
       const dst = path.join(targetExtDir, ...rel.split('/'));
@@ -456,7 +457,7 @@ async function main() {
   if (!result.ok) process.exit(1);
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+const isMain = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isMain) {
   main().catch((err) => {
     console.error(`[mods-registry-build] 执行失败: ${err?.message || err}`);

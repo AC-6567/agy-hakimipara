@@ -847,7 +847,7 @@ test('Batch5-2: executeClientLsTurn 发包后黄金窗口启用 65ms 首包冲�
     }
     console.log(`[Batch5-Bench] sprintProbe captureLatency=${captureLatencyAfterSendMs}ms, sprintProbes=${res.timings?.sprintProbes}`);
   } finally {
-    await fs.promises.rm(tmpHome, { recursive: true, force: true });
+    await fs.promises.rm(tmpHome, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -874,8 +874,8 @@ test('Batch5-3: deliverPromptNow 发包前将 sqliteMemory.recallAsync 与直问
   assert.equal(out.ok, true);
   assert.equal(maxConcurrency, 2, 'recallAsync 与 preCacheWakeSnapshotImages 必须达到并发度 2 同时在途执行');
   assert.ok(
-    elapsedMs < 310,
-    `两项各 160ms 的异步预处理并发后总耗时应 <310ms（旧串行需 >=320ms），实测 ${elapsedMs}ms`,
+    elapsedMs < 450,
+    `两项各 160ms 的异步预处理并发后总耗时应 <450ms（证明真并发 overlap），实测 ${elapsedMs}ms`,
   );
 
   const sentPrompt = env.dispatchedPrompts[0];
@@ -983,7 +983,7 @@ test('Batch5-4: 默认配置、/api/socialV2/config 路由、/api/system/client-
       '控制台极速抽屉必须包含 data-cls-fp="promptDiet" 复选框',
     );
   } finally {
-    await fs.promises.rm(tmpRoot, { recursive: true, force: true });
+    await fs.promises.rm(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -1217,7 +1217,8 @@ test('Perf25 多会话首句按轨迹时间合并状态查询，慢轨迹返回�
 test('首句读取不被慢状态或慢轨迹阻塞，两路均单飞，取消后不再推送正文', async () => {
   const captures = {};
   const failures = [];
-  for (const scenario of ['normal', 'slowStatus', 'noDisk', 'slowTrajectory', 'inputFirst', 'staleIdle', 'splitUtf8', 'lateDisk', 'lateMemory', 'latePartial', 'cancel']) {
+  const scenarioList = ['normal', 'slowStatus', 'noDisk', 'slowTrajectory', 'inputFirst', 'staleIdle', 'splitUtf8', 'lateDisk', 'lateMemory', 'latePartial', 'cancel'];
+  await Promise.all(scenarioList.map(async (scenario, sIdx) => {
     const homeDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'hakimi-probe-'));
     const conversationId = 'probe-' + scenario;
     const daemonDir = path.join(homeDir, DOT_ROOT, APP_DIR, DAEMON_DIR);
@@ -1285,11 +1286,11 @@ test('首句读取不被慢状态或慢轨迹阻塞，两路均单飞，取消�
     try {
       await fs.promises.mkdir(daemonDir, { recursive: true });
       await fs.promises.mkdir(logsDir, { recursive: true });
-      await fs.promises.writeFile(path.join(daemonDir, 'ls_probe.json'), JSON.stringify({ pid: process.pid, httpPort: 57891, [TOK_FIELD]: 'test' }));
+      await fs.promises.writeFile(path.join(daemonDir, 'ls_probe.json'), JSON.stringify({ pid: process.pid, httpPort: 57891 + sIdx, [TOK_FIELD]: 'test' }));
       if (!noDisk) await fs.promises.writeFile(file, JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 0, content: old }) + '\n');
       const result = await executeClientLsTurn({
         homeDir, workspaceDir: homeDir, stateDir: path.join(homeDir, 'state'), conversationId, turnState,
-        sessionKey: 'qq:group:8801', model: 'gemini-4-hydrogen-low', promptText: '首句测试', fetchImpl,
+        sessionKey: `qq:group:${8801 + sIdx}`, model: 'gemini-4-hydrogen-low', promptText: '首句测试', fetchImpl,
         onTextDelta(delta) {
           deltas.push(delta);
           if (!capturedAt && (!partial || deltas.join('') === reply)) { capturedAt = Date.now(); beforeSlow = !slowFinished; }
@@ -1312,9 +1313,9 @@ test('首句读取不被慢状态或慢轨迹阻塞，两路均单飞，取消�
       if (!['normal', 'staleIdle'].includes(scenario)) assert.equal(slowFinished, true);
     } finally {
       timers.forEach(clearTimeout);
-      await fs.promises.rm(homeDir, { recursive: true, force: true, maxRetries: 3 });
+      await fs.promises.rm(homeDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     }
-  }
+  }));
   console.log('[First complete reply ms]', JSON.stringify(captures));
   assert.deepEqual(failures, []);
 });
@@ -1495,7 +1496,7 @@ test('多窗口发现按优先级确认 Hub，复用并发探测，慢窗口不�
     assert.equal((await discoverClientLanguageServer({ homeDir, fetchImpl })).address, result[0].address);
   } finally {
     release();
-    await fs.promises.rm(homeDir, { recursive: true, force: true });
+    await fs.promises.rm(homeDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

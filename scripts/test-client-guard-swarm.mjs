@@ -11,7 +11,7 @@ const swarmTools = ['swarm', 'read_board', 'post_message', 'swarm_wait'];
 
 function fixture(t, policy) {
   const dir = mkdtempSync(path.join(tmpdir(), 'client-guard-swarm-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
   writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ security: { normalSessionPolicy: policy } }));
   mkdirSync(path.join(dir, 'state'));
   writeFileSync(path.join(dir, 'state', 'client-ls-registry.json'), JSON.stringify({ conversationIds: ['swarm-test-cat'] }));

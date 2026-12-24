@@ -317,7 +317,7 @@ test('MCP validates/forwards read watermarks and wait purposes against an isolat
       const resolved = path.resolve(fixture);
       assert.equal(path.dirname(resolved), ROOT);
       assert.ok(path.basename(resolved).startsWith('.tmp-model-view-test-'));
-      await fs.rm(resolved, { recursive: true, force: true });
+      await fs.rm(resolved, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     }
   }
 });

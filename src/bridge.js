@@ -945,7 +945,7 @@ async function main() {
   });
 
   const {
-    selfRefShownSessions, verifyVoiceMessageSent, sendVoiceForV2, speakVoiceV2,
+    selfRefShownSessions, verifyVoiceMessageSent, sendVoiceForV2, speakVoiceV2, prewarmAutoVoiceV2,
     rememberSelfSentMessageId, isSelfSentMessageId, sendStickerV2, sendFastPokeV2, resolveSelfAvatarPath,
     getSelfAvatarThumbForSession, sendSelfImageV2, sendGeneratedImageV2, sendWebImageV2, sendExtractedVideoV2,
     runSlangResearch,
@@ -1010,7 +1010,7 @@ async function main() {
     learnerSessions, learnerCollectors, learnerWaiters, getModelAppliedSessions: () => modelAppliedSessions, resolvePresetName,
     stopRetiredSessionWork, ensureChatModel: (...a) => ensureChatModel(...a), canonicalV2Key,
     getSocialV2State: (k) => getSocialV2State(k), maybeQueueSlangResearch, readJsonSafe, atomicWriteJson, log,
-  }); sqliteMemory.setQuerySlangFn?.((sc) => confirmedSlangListV2(sc, { query: '', limit: 60 }));
+  }); sqliteMemory.setQuerySlangFn?.((sc, query = '') => confirmedSlangListV2(sc, { query, limit: 1000 }));
 
   // ── 社交引擎（V1 & V2 状态机、主人主动关怀、持久化、唤醒提示词与调度器） ─
   const {
@@ -1508,7 +1508,7 @@ async function main() {
     sanitizeToolArgs, appendToolLog, v2SessionAllowed, v2ToolEnabled, shouldBlockSilentReply,
     shouldAuditKey, hasKnownTokenFragment, redactSensitiveText, isSleepingConfigV2, preSleepWaitBlockedV2,
     readThroughSeqV2, requestedReadThroughSeqV2, acknowledgeMessagesV2, ensureWakeableV2,
-    cancelReplyCheckV2, scheduleReplyCheckV2, resolveReplyTargetV2, sendStickerV2, sendFastPokeV2, speakVoiceV2,
+    cancelReplyCheckV2, scheduleReplyCheckV2, resolveReplyTargetV2, sendStickerV2, sendFastPokeV2, speakVoiceV2, prewarmAutoVoiceV2,
     computeGapsV2, sendMessagesV2, recordSentMessagesV2, armPendingWakeLease,
     disarmPendingWakeLease, clearAllPendingWakeLeases, deliverPrompt, buildWakeReminderPromptV2,
     defaultWakeConfigV2, replayPendingWakeReasonsV2, onOwnerProactiveTurnEndedV2,

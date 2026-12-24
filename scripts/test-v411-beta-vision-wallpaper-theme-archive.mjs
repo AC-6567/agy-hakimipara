@@ -225,7 +225,7 @@ test('Antigravity 2.41.1+ fresh conversation binds archive lane and archives cle
     const lastGetConvIdx = rpcLog.map((r) => r.method).lastIndexOf('GetConversation');
     assert.ok(firstUpdateIdx > lastGetConvIdx, '2.41.1 archive RPC must occur strictly after RUN_STATE_IDLE is observed');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -292,7 +292,7 @@ test('Offloaded MCP vision guidance (guidedWake, qq_get_message_images, fact-che
       { allow: true, reason: 'media_inline' },
     );
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 
   // guard-hook.mjs: allow generate_image ImagePaths on current-conv offloaded media_*, deny cross-conv & logs
@@ -424,6 +424,6 @@ test('Wallpaper Engine 3D perspective scene fallback, ent.length fix, LRU prunin
     assert.ok(bundled.includes('hakimi-wp-control'));
     assert.ok(bundled.includes('wallpaperPropertyListener.setPaused'));
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });

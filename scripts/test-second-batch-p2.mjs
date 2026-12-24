@@ -1520,7 +1520,7 @@ test('self-updater (Issue #10): GitHub contents API fallback & never spoof local
     assert.notEqual(r2.remote.version, r2.local.version);
     assert.equal(r2.hasUpdate, true);
   } finally {
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
   }
 });
 
@@ -2189,8 +2189,8 @@ test('fault-injection & security regressions: Bili role isolation, collected sti
       /回滚未完全成功.*恢复材料已保留在/,
     );
     assert.ok(retainedRollbackDir && fs.existsSync(retainedRollbackDir), '回滚失败时必须保留恢复材料目录以便人工恢复');
-    try { fs.rmSync(path.dirname(retainedRollbackDir), { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(path.dirname(retainedRollbackDir), { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
   } finally {
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
   }
 });

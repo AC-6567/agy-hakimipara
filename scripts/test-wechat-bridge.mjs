@@ -1166,7 +1166,7 @@ async function run() {
     try { child.kill(); } catch {}
     try { bot.close(); } catch {}
     await new Promise((resolve) => server.close(resolve));
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 }
 

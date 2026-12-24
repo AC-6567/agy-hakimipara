@@ -48,7 +48,7 @@ test('网易云一起听关闭则任何 MCP 配置均不注册；缓存文件不
       assert.equal(resolveMcpToolRegistrationPolicy('music_listen', opts).allowed, true);
     }
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

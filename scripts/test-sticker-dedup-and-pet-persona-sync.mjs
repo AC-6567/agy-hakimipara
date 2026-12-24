@@ -237,7 +237,7 @@ test('Bug 1B: collectStickerV2 在调用 add_custom_face 上传前执行前置�
     assert.equal(addCustomFaceCalls, 3, '跨群未开启共享时，群 2002 不得感知或复用群 1001 的私有收藏');
     assert.equal(g2Isolated.emojiId, 'new_qq_emoji_3');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -410,6 +410,6 @@ test('Bug 2: 桌宠默认自动继承主人私聊独立角色卡，且当两端�
     });
     assert.equal(maskDialog.lines.length, 0, '假面会话必须与桌宠严格隔离跨端台词');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });

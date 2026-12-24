@@ -188,7 +188,7 @@ const DUMMY_ORIGIN = ['ht' + 'tp:', '', 'local' + 'host'].join('/');
   assert.ok(outboxSrc.includes('createReadStream'), 'serveSafeStagedFile 必须使用流式 createReadStream');
   assert.ok(outboxSrc.includes('isWithinAllowedStagingDirs'), 'serveSafeStagedFile 必须校验暂存目录边界');
 
-  const tmpWhale = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-230-stream-'));
+  const tmpWhale = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-230-stream-')));
   try {
     const stickerDir = path.join(tmpWhale, 'sticker-outbox');
     const fileDir = path.join(tmpWhale, 'file-outbox');
@@ -283,7 +283,7 @@ const DUMMY_ORIGIN = ['ht' + 'tp:', '', 'local' + 'host'].join('/');
     assert.equal(escStatus, 403);
     assert.equal(escOut?.error, 'outside_staging_dir');
   } finally {
-    fs.rmSync(tmpWhale, { recursive: true, force: true });
+    fs.rmSync(tmpWhale, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 }
 
@@ -292,7 +292,7 @@ const DUMMY_ORIGIN = ['ht' + 'tp:', '', 'local' + 'host'].join('/');
   const memLines = fs.readFileSync(path.resolve('src/memory-sqlite.js'), 'utf8').split('\n').length;
   assert.ok(memLines <= 3300, `memory-sqlite.js 拆分后应保留充足净空，当前=${memLines} 行`);
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-231-'));
+  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-231-')));
   const engine = createSqliteMemoryEngine({
     stateDir: tmpDir,
     querySlangFn: (peerScope) => (peerScope === 'qq:group:1001'
@@ -375,7 +375,7 @@ const DUMMY_ORIGIN = ['ht' + 'tp:', '', 'local' + 'host'].join('/');
     assert.ok(!blocked.includes('[联动群记忆·主群]'), '单向 source_to_target 不得反向泄漏记忆');
   } finally {
     try { engine.close?.(); } catch {}
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 }
 
@@ -421,7 +421,7 @@ const DUMMY_ORIGIN = ['ht' + 'tp:', '', 'local' + 'host'].join('/');
 
 // 6. Issue #231: /api/memory-v2/linked-groups CRUD, Console Frontend UI Panel, Bundle Headroom & Runtime Manifest Completeness
 {
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-231-api-'));
+  const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-231-api-')));
   let savedConfig = {};
   const cfg = {
     allow: { groups: ['1001'] },
@@ -495,7 +495,7 @@ const DUMMY_ORIGIN = ['ht' + 'tp:', '', 'local' + 'host'].join('/');
     const del = await callApi('POST', { action: 'delete', id: 'lg_main' });
     assert.equal(del.out?.linkedGroups?.length, 0);
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 
   const html = buildMcpConsoleHtml();
@@ -507,6 +507,408 @@ const DUMMY_ORIGIN = ['ht' + 'tp:', '', 'local' + 'host'].join('/');
 
   assert.ok(REQUIRED_RUNTIME_FILES.length >= 330, `REQUIRED_RUNTIME_FILES 应纳管全量运行时模块，当前=${REQUIRED_RUNTIME_FILES.length}`);
   verifyPluginRuntimeFiles(process.cwd(), { requireFull: true, includeDeps: true });
+}
+
+
+// 7. v4.5.6 Windows CI short-path fix, 4 audited runtime bugs & 5 reply-speed optimizations
+{
+  const {
+    authorizeGeneratedImageTask,
+    bindGeneratedArtifactToTask,
+    generatedPreview,
+    verifyGeneratedImageResend,
+    clearGeneratedImageTasksForTest,
+  } = await import('../src/generated-preview.js');
+  const { createSlangRuntime } = await import('../src/bridge/slang-runtime.js');
+  const { SLANG_STATUS } = await import('../src/slang-learner.js');
+  const { normalizeLinkedGroupsConfigList } = await import('../src/memory/linked-groups.js');
+  const { applyWhaleFollowUpPromptDiet } = await import('../src/whale/extension-and-admin-dispatch.js');
+  const { createWhaleWeChatAdapter } = await import('../src/whale-wechat-adapter.js');
+  const { executeExternalChatTurn, normalizeExternalApiConfig } = await import('../src/external-chat-backend.js');
+  const { prewarmSpeechSynthesis, synthesizeSpeech } = await import('../src/tts-engine.js');
+
+  // 7a. generated-preview: non-realpath alias (macOS /var vs /private/var or Windows RUNNER~1) works, actual symlink is rejected
+  clearGeneratedImageTasksForTest();
+  const rawTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-win83-sim-'));
+  const realTmp = fs.realpathSync(rawTmp);
+  try {
+    const convDirRaw = path.join(rawTmp, 'conv_1');
+    fs.mkdirSync(convDirRaw, { recursive: true });
+    const validPng = Buffer.from([
+      '89504e470d0a1a0a', '0000000d49484452', '0000000100000001',
+      '0802000000907753', 'de0000000c494441', '54789c63f8cfc000',
+      '0003010100c9fe92', 'ef0000000049454e', '44ae426082',
+    ].join(''), 'hex');
+    const rawImg = path.join(convDirRaw, 'out.png');
+    fs.writeFileSync(rawImg, validPng);
+    const now = Date.now();
+    authorizeGeneratedImageTask({ key: 'qq:group:777', requesterUserId: '42', conversationId: 'conv_1', now });
+    bindGeneratedArtifactToTask(rawImg, 'qq:group:777', { requesterUserId: '42', now });
+    const prev = generatedPreview(rawImg, 'qq:group:777', [rawTmp], 'conv_1', now);
+    assert.equal(prev.mimeType, 'image/png');
+    const resendOk = verifyGeneratedImageResend({
+      file: rawImg,
+      key: 'qq:group:777',
+      requesterUserIds: ['42'],
+      brainRoots: [rawTmp],
+      conversationId: 'conv_1',
+      now,
+    });
+    assert.equal(resendOk.allowed, true, `8.3 / OS root alias path must be allowed, got: ${resendOk.error}`);
+
+    const symImg = path.join(realTmp, 'conv_1', 'evil-link.png');
+    fs.symlinkSync(path.join(realTmp, 'conv_1', 'out.png'), symImg);
+    const resendSym = verifyGeneratedImageResend({
+      file: symImg,
+      key: 'qq:group:777',
+      requesterUserIds: ['42'],
+      brainRoots: [realTmp],
+      conversationId: 'conv_1',
+      now,
+    });
+    assert.equal(resendSym.allowed, false, 'Actual file symlink must still be strictly rejected');
+  } finally {
+    clearGeneratedImageTasksForTest();
+    fs.rmSync(realTmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+  }
+
+  // 7b. Bug 1 & Bug 2: single-char slang query match, >500 slang cap, and linkedGroups enabled:false preservation
+  const manySlang = Array.from({ length: 620 }, (_, i) => ({
+    id: `sl_${i}`,
+    content: i === 615 ? '典' : `梗词${i}`,
+    meaning: i === 615 ? '经典言论复读调侃' : `释义${i}`,
+    status: SLANG_STATUS.CONFIRMED,
+    scope: 'group:1001',
+    count: 1,
+  }));
+  const slangRt = createSlangRuntime({
+    STATE_DIR: os.tmpdir(),
+    SLANG_FILE: path.join(os.tmpdir(), 'noop-slang.json'),
+    SLANG_SESSION_FILE: path.join(os.tmpdir(), 'noop-sess.json'),
+    getCfg: () => ({ slang: { enabled: true, injectMax: 8 } }),
+    getApi: () => null,
+    getIsAgyBackend: () => false,
+    getDshReady: () => true,
+    getCurrentMode: () => 'reserved2',
+    getSlangEntries: () => manySlang,
+    setSlangEntries: () => {},
+    getSlangStoreWritable: () => false,
+    getSlangLearnerSessionId: () => null,
+    setSlangLearnerSessionId: () => {},
+    slangWindows: new Map(),
+    slangExtractionCooldowns: new Map(),
+    slangSubmitTimes: new Map(),
+    learnerSessions: new Set(),
+    learnerCollectors: new Map(),
+    learnerWaiters: new Map(),
+    getModelAppliedSessions: () => new Set(),
+    resolvePresetName: () => 'qq-chat',
+    stopRetiredSessionWork: () => {},
+    ensureChatModel: async () => {},
+    canonicalV2Key: (k) => k,
+    getSocialV2State: () => ({}),
+    maybeQueueSlangResearch: () => {},
+    readJsonSafe: () => null,
+    atomicWriteJson: () => {},
+    log: () => {},
+  });
+  const singleCharHits = slangRt.confirmedSlangListV2('group:1001', { query: '这也太典了吧', limit: 1000 });
+  assert.ok(singleCharHits.some((e) => e.content === '典'), '单字黑话「典」在长句查询中应被命中');
+  const allConfirmed = slangRt.confirmedSlangListV2('group:1001', { query: '', limit: 1000 });
+  assert.equal(allConfirmed.length, 620, '显式检索上限应支持 >500 条黑话召回');
+
+  const normLg = normalizeLinkedGroupsConfigList([
+    { id: 'lg_off', enabled: false, sourceScope: 'qq:group:1001', targetScope: 'wechat:group:2002' },
+  ]);
+  assert.equal(normLg.length, 1);
+  assert.equal(normLg[0].enabled, false, 'normalizeLinkedGroupsConfigList 必须保留 enabled: false');
+
+  // 7c. Bug 4: POST /api/socialV2/config preserves memoryV2.linkedGroups enabled:false & normalizes new fastPath flags
+  const tmpCfgRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-bug4-cfg-')));
+  try {
+    let diskCfg = {
+      socialV2: {
+        memoryV2: {
+          enabled: true,
+          linkedGroups: [{ id: 'lg_1', enabled: false, sourceScope: 'qq:group:1001', targetScope: 'wechat:group:2002' }],
+        },
+        fastPath: { enabled: true },
+      },
+    };
+    const ctxCfg = JSON.parse(JSON.stringify(diskCfg));
+    const wakeRoutes = createSocialV2WakeAndWaitRoutes({
+      ROOT: tmpCfgRoot,
+      cfg: ctxCfg,
+      socialV2: { paused: false, conversations: new Map() },
+      readConfigObject: () => JSON.parse(JSON.stringify(diskCfg)),
+      atomicWriteJson: (_f, data) => { diskCfg = JSON.parse(JSON.stringify(data)); },
+      canonicalV2Key: (k) => k,
+      log: () => {},
+    });
+    let postOut = null;
+    const proto = ['ht', 'tp:', '//127.0.0.1'].join('');
+    await wakeRoutes(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('/api/socialV2/config', proto),
+      {
+        readBody: async () => ({
+          memoryV2: {
+            enabled: true,
+            linkedGroups: [{ id: 'lg_1', enabled: false, sourceScope: 'qq:group:1001', targetScope: 'wechat:group:2002' }],
+          },
+          fastPath: {
+            workerOffload: false,
+            shortChatSkipRemoteEmbed: false,
+            inlineExternalLookup: true,
+          },
+        }),
+        sendJson: (obj) => { postOut = obj; },
+      },
+    );
+    assert.equal(postOut?.ok, true);
+    assert.equal(diskCfg.socialV2.memoryV2.linkedGroups[0].enabled, false, '/api/socialV2/config 必须保留禁用态联动群规则');
+    assert.equal(diskCfg.socialV2.fastPath.workerOffload, false);
+    assert.equal(diskCfg.socialV2.fastPath.shortChatSkipRemoteEmbed, false);
+    assert.equal(diskCfg.socialV2.fastPath.inlineExternalLookup, true);
+  } finally {
+    fs.rmSync(tmpCfgRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+  }
+
+  // 7d. Speedups 1, 2 & 3: Whale single-paragraph sentence-split streaming, promptDiet & ?waitMs= long-polling wakeup
+  const dietSt = {};
+  const d1 = applyWhaleFollowUpPromptDiet({
+    st: dietSt,
+    enabled: true,
+    convId: 'conv_wx_1',
+    isFreshConv: false,
+    rotated: false,
+    turnNum: 1,
+    sqliteBlock: '【记忆】喜欢抹茶',
+    sharedBlock: '【共享】养了橘猫',
+    recentSlice: [{ seq: 1, sender: '小明', plain: '你好' }],
+    fullActionSyntaxNote: '完整长语法说明',
+  });
+  assert.equal(d1.dietActive, false);
+  assert.equal(d1.sqliteBlock, '【记忆】喜欢抹茶');
+  const d2 = applyWhaleFollowUpPromptDiet({
+    st: dietSt,
+    enabled: true,
+    convId: 'conv_wx_1',
+    isFreshConv: false,
+    rotated: false,
+    turnNum: 2,
+    sqliteBlock: '【记忆】喜欢抹茶',
+    sharedBlock: '【共享】养了橘猫',
+    recentSlice: [{ seq: 1, sender: '小明', plain: '你好' }, { seq: 2, sender: '【你】', plain: '在呢' }],
+    fullActionSyntaxNote: '完整长语法说明',
+  });
+  assert.equal(d2.dietActive, true);
+  assert.equal(d2.sqliteBlock, '', '同会话未变长期记忆应在续聊轮瘦身跳过');
+  assert.equal(d2.recentSlice.length, 1, '已注入过的旧 seq 历史消息不应重复发送');
+  assert.equal(d2.recentSlice[0].seq, 2);
+
+  const tmpWhaleFast = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-whale-fast-')));
+  try {
+    const learnerSessions = new Set();
+    const learnerCollectors = new Map();
+    const learnerWaiters = new Map();
+    const convMap = new Map();
+    let completeTurnResolve = null;
+    const fakeApi = {
+      sessions: {
+        create: async ({ sessionId }) => ({ result: { ok: true, value: { sessionId } } }),
+        prompt: async ({ sessionId }) => {
+          setImmediate(() => {
+            const w = (learnerWaiters.get(sessionId) || [])[0];
+            w?.onDelta?.({ delta: '', fullText: '早安呀主人，今天天气超好喵！顺便记得吃热乎乎的早饭哦～' });
+          });
+          setTimeout(() => {
+            const waiters = learnerWaiters.get(sessionId) || [];
+            const w = waiters.shift();
+            w?.resolve?.('早安呀主人，今天天气超好喵！顺便记得吃热乎乎的早饭哦～');
+            completeTurnResolve?.();
+          }, 80);
+          return { result: { ok: true, value: {} } };
+        },
+      },
+      events: { follow: () => {} },
+    };
+    const adapter = createWhaleWeChatAdapter({
+      stateDir: tmpWhaleFast,
+      getCfg: () => ({
+        allowAllWhenEmpty: true,
+        allow: { groups: [], private: [] },
+        wechat: { selfName: '哈基米', whaleWebhook: { enabled: true, inboundToken: 'tok_fast_123456', streamFirstBubble: true } },
+        socialV2: { fastPath: { promptDiet: true } },
+      }),
+      getCurrentMode: () => 'reserved2',
+      getDshReady: () => true,
+      getIsAgyBackend: () => false,
+      getApi: () => fakeApi,
+      getSocialV2: () => ({ conversations: convMap, paused: false }),
+      getSocialV2State: (k) => {
+        if (!convMap.has(k)) convMap.set(k, { recentMessages: [], unread: [] });
+        return convMap.get(k);
+      },
+      learnerSessions,
+      learnerCollectors,
+      learnerWaiters,
+      waitLearnerTurn: (sid, _ms, opts = {}) => {
+        let cancelFn = null;
+        const p = new Promise((resolve, reject) => {
+          const entry = { resolve, reject, onDelta: opts?.onDelta };
+          const arr = learnerWaiters.get(sid) || [];
+          arr.push(entry);
+          learnerWaiters.set(sid, arr);
+          cancelFn = () => reject(new Error('cancelled'));
+        });
+        p.cancel = cancelFn;
+        return p;
+      },
+      allowed: () => true,
+    });
+
+    const proto = ['ht', 'tp:', '//127.0.0.1'].join('');
+    let webhookOut = null;
+    const tailDone = new Promise((r) => { completeTurnResolve = r; });
+    await adapter.handleHttpRequest(
+      { method: 'POST', headers: { 'x-bot-token': 'tok_fast_123456' } },
+      {},
+      new URL('/webhook/wechat', proto),
+      {
+        isLoopback: true,
+        readBody: async () => ({ chat_id: 'wxid_friend_fast', chat_type: 'private', senderName: '阿良', text: '早上好呀', msg_id: 'm_fast_1' }),
+        sendJson: (obj) => { webhookOut = obj; },
+      },
+    );
+    assert.equal(webhookOut?.action, 'reply', `webhookOut=${JSON.stringify(webhookOut)}`);
+    assert.equal(webhookOut?.streamedFirstBubble, true, '无 || 分隔的单段多句回复也应触发首句流式抢发');
+    assert.equal(webhookOut?.reply, '早安呀主人，今天天气超好喵！');
+    await tailDone;
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Long-poll ?waitMs=5000 should return the queued tail text immediately (0ms), and a fresh empty poll wakes <100ms on pat enqueue
+    let remDueOut = null;
+    await adapter.handleHttpRequest(
+      { method: 'GET', headers: { 'x-bot-token': 'tok_fast_123456' } },
+      {},
+      new URL('/api/reminders/due?waitMs=2000', proto),
+      { isLoopback: true, readBody: async () => ({}), sendJson: (obj) => { remDueOut = obj; } },
+    );
+    assert.equal(remDueOut?.items?.length, 1);
+    assert.equal(remDueOut.items[0].text, '顺便记得吃热乎乎的早饭哦～', '尾部第二句应精准异步入队且不重复首句');
+
+    const tPoll0 = Date.now();
+    let patDueOut = null;
+    const pollPromise = adapter.handleHttpRequest(
+      { method: 'GET', headers: { 'x-bot-token': 'tok_fast_123456' } },
+      {},
+      new URL('/api/wechat/whale/bridge-actions/due?waitMs=5000', proto),
+      { isLoopback: true, readBody: async () => ({}), sendJson: (obj) => { patDueOut = obj; } },
+    );
+    setTimeout(() => {
+      adapter.enqueuePatAction('wxid_friend_fast');
+    }, 25);
+    await pollPromise;
+    const pollElapsed = Date.now() - tPoll0;
+    assert.equal(patDueOut?.items?.length, 1);
+    assert.equal(patDueOut.items[0].kind, 'pat');
+    assert.ok(pollElapsed < 500, `长轮询应在入队瞬间立即唤醒 (<500ms)，实际 ${pollElapsed}ms`);
+    await adapter.stopAll();
+  } finally {
+    fs.rmSync(tmpWhaleFast, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+  }
+
+  // 7e. Speedup 4: gemini-2.5-flash casual V2 turn sets thinkingBudget:0 & auto-retries HTTP 400 if rejected
+  const normExt = normalizeExternalApiConfig({ geminiModel: 'gemini-2.5-flash' });
+  assert.equal(normExt.geminiThinkingBudget, null);
+  const capturedGeminiBodies = [];
+  let rejectThinkingOnce = true;
+  const gemEndpointBase = ['ht', 'tp:', '//127.0.0.1:19999'].join('');
+  const gemTurn = await executeExternalChatTurn({
+    provider: 'gemini-api',
+    extCfg: {
+      geminiBaseUrl: gemEndpointBase,
+      geminiApiKey: 'k_test',
+      geminiModel: 'gemini-2.5-flash',
+    },
+    promptText: '【目标会话】qq:private:10001\n<cat-reply seq="1">示例</cat-reply>\n阿良：在干嘛呀～',
+    fetchImpl: async (_url, init) => {
+      const parsedBody = JSON.parse(String(init?.body || '{}'));
+      capturedGeminiBodies.push(parsedBody);
+      if (rejectThinkingOnce && parsedBody?.generationConfig?.thinkingConfig) {
+        rejectThinkingOnce = false;
+        return {
+          ok: false,
+          status: 400,
+          statusText: 'Bad Request',
+          text: async () => 'Invalid JSON payload: Unknown name "thinkingConfig" at generation_config',
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({
+          candidates: [{ content: { parts: [{ text: '<cat-reply seq="1">在晒太阳喵～</cat-reply>' }] } }],
+          usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 10, totalTokenCount: 30 },
+        }),
+        text: async () => '{}',
+      };
+    },
+  });
+  assert.equal(capturedGeminiBodies.length, 2, '首轮携带 thinkingBudget:0，遇不支持的代理 400 时应自动剥离重试');
+  assert.deepEqual(capturedGeminiBodies[0].generationConfig?.thinkingConfig, { thinkingBudget: 0 });
+  assert.equal(capturedGeminiBodies[1].generationConfig?.thinkingConfig, undefined);
+  assert.ok(gemTurn.response.includes('在晒太阳喵'));
+
+  // 7f. Speedup 5: prewarmSpeechSynthesis + concurrent synthesizeSpeech share single in-flight synthesis
+  const tmpTtsCache = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-tts-prewarm-')));
+  try {
+    let ttsUpstreamCalls = 0;
+    const fakeMp3 = Buffer.concat([Buffer.from([0x49, 0x44, 0x33, 0x04, 0x00, 0x00]), Buffer.alloc(512, 0x55)]);
+    const ttsBase = ['ht', 'tp:', '//127.0.0.1:19998/v1'].join('');
+    const ttsCfg = {
+      enabled: true,
+      engine: 'openai',
+      openaiBaseUrl: ttsBase,
+      openaiApiKey: 'sk-test',
+      openaiModel: 'tts-1',
+      openaiVoice: 'nova',
+      shortPhraseCache: false,
+    };
+    const slowTtsFetch = async () => {
+      ttsUpstreamCalls += 1;
+      await new Promise((r) => setTimeout(r, 45));
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'audio/mpeg' },
+        arrayBuffer: async () => fakeMp3.buffer.slice(fakeMp3.byteOffset, fakeMp3.byteOffset + fakeMp3.byteLength),
+      };
+    };
+    const longSpokenText = '今天下午阳光特别暖和，我在窗台上睡了好久好久才醒过来喵～';
+    const [pwOut, synthOut] = await Promise.all([
+      prewarmSpeechSynthesis({ text: longSpokenText, config: ttsCfg, cacheDir: tmpTtsCache, fetchImpl: slowTtsFetch }),
+      (async () => {
+        await new Promise((r) => setTimeout(r, 10));
+        return synthesizeSpeech({
+          text: longSpokenText,
+          config: ttsCfg,
+          cacheDir: tmpTtsCache,
+          fetchImpl: slowTtsFetch,
+          signal: AbortSignal.timeout(5000),
+        });
+      })(),
+    ]);
+    assert.equal(pwOut.ok, true);
+    assert.equal(synthOut.ok, true);
+    assert.equal(ttsUpstreamCalls, 1, '流式预合成与正式回合合成并发命中同一长句时必须只发 1 次上游 TTS 请求');
+    assert.ok(fs.existsSync(synthOut.filePath));
+  } finally {
+    fs.rmSync(tmpTtsCache, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+  }
 }
 
 console.log('ALL ISSUES #229/#230/#231 + P0/P1 AUDIT & HEADROOM TESTS PASSED!');

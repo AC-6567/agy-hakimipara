@@ -113,7 +113,7 @@ for (const sandbox of [true, false]) {
     assert.equal(idle.extraPrompts[0].extensionId, 'ext-c');
   } finally {
     await mgr.close?.();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 }
 

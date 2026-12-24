@@ -83,7 +83,7 @@ test('主体单独运行、同人隔离、原话校验、停用恢复、持久�
     assert.equal(m.growth.snapshot(scope), null);
   } finally {
     m.close();
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 for (const sandbox of [true, false])
@@ -118,7 +118,7 @@ for (const sandbox of [true, false])
       assert.ok((await run(false)).every((x) => x.text === 'none'));
     } finally {
       await mgr.close();
-      fs.rmSync(tmp, { recursive: true, force: true });
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     }
   });
 test('本群单独开启，按会话汇总，跨平台同号、私聊、引用和自己回复隔离', t => {

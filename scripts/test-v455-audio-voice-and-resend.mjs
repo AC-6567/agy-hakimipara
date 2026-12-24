@@ -179,7 +179,7 @@ test('Issue #192: fetchOneBotAvBuffer prefers OneBot get_record(out_format="mp3"
     assert.equal(silkPrep.ok, false);
     assert.match(silkPrep.error, /未解码 SILK 语音流/);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -248,7 +248,7 @@ test('Issue #195: sendVoiceV2 encodes record payload as base64:// instead of lea
     assert.equal(decoded.subarray(0, 4).toString('ascii'), 'RIFF');
     assert.equal(decoded.length, wavBuf.length);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -488,7 +488,7 @@ test('Issue #165: multi-turn intent isolation, MCP imageSend policy, and task-bo
     assert.equal(sentPayloads.length, 1);
   } finally {
     clearGeneratedImageTasksForTest();
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -684,7 +684,7 @@ test('Issue #197: loadConfig() loads persisted file.qzone so Qzone switches & pa
     assert.deepEqual(loaded.qzone.friendWhitelist, ['12345678', '87654321']);
     assert.equal(loaded.qzone.interactStrategy, 'like_only');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -852,6 +852,6 @@ test('Issue #198: Qzone list_friend_feeds (HTML/JSON + whitelist fallback), frie
     assert.equal(pubItems.length, 1);
     assert.match(pubItems[0].content, /阿杰去吃烤肉/);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });

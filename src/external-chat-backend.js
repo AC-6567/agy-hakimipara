@@ -38,6 +38,7 @@ export const DEFAULT_EXTERNAL_API_CONFIG = Object.freeze({
   geminiBaseUrl: 'https://generativelanguage.googleapis.com',
   geminiApiKey: '',
   geminiModel: 'gemini-2.5-flash',
+  geminiThinkingBudget: null,
   autoFallbackOnQuota: false,
   quotaThresholdPercent: 0,
   fallbackProvider: 'openai-compat',
@@ -323,6 +324,15 @@ export function normalizeExternalApiConfig(raw = {}, prev = {}) {
     maxTokens = Number.isFinite(maxTokens) && maxTokens > 0 ? Math.min(65536, Math.max(64, Math.round(maxTokens))) : 0;
   }
 
+  const parseThinkingBudget = (val) => {
+    if (val === null || val === undefined || val === '' || val === 'auto') return null;
+    const n = Number(val);
+    return Number.isFinite(n) ? Math.min(24576, Math.max(-1, Math.round(n))) : null;
+  };
+  const geminiThinkingBudget = src.geminiThinkingBudget !== undefined
+    ? parseThinkingBudget(src.geminiThinkingBudget)
+    : parseThinkingBudget(base.geminiThinkingBudget);
+
   return {
     openaiBaseUrl,
     openaiApiKey,
@@ -332,6 +342,7 @@ export function normalizeExternalApiConfig(raw = {}, prev = {}) {
     geminiBaseUrl,
     geminiApiKey,
     geminiModel,
+    geminiThinkingBudget,
     autoFallbackOnQuota,
     quotaThresholdPercent,
     fallbackProvider,
@@ -382,6 +393,7 @@ export function maskExternalApiConfig(extCfg) {
     hasGeminiApiKey: Boolean(c.geminiApiKey),
     geminiApiKeyPreview: maskApiKeyPreview(c.geminiApiKey),
     geminiModel: c.geminiModel,
+    geminiThinkingBudget: c.geminiThinkingBudget,
     geminiReady,
     autoFallbackOnQuota: c.autoFallbackOnQuota,
     quotaThresholdPercent: c.quotaThresholdPercent,
@@ -1318,6 +1330,19 @@ async function runGeminiNativeRequest({
   const geminiTools = typeof executeToolCall === 'function' ? toGeminiToolsPayload(tools) : undefined;
   const safeMaxRounds = Math.max(0, Math.min(8, Number.isFinite(Number(maxToolRounds)) ? Math.round(Number(maxToolRounds)) : DEFAULT_MAX_EXTERNAL_TOOL_ROUNDS));
   let withTools = Boolean(geminiTools && geminiTools.length > 0);
+  const GEMINI_COMPLEX_PROMPT_CUE_RE = /(?:代码|编程|函数|报错|异常|bug|sql|python|javascript|typescript|正则|数学|方程|推导|证明|计算|为什么|怎么回事|分析一下|详细解释|攻略|对比|评测|<lookup\b|```)/i;
+  const tailPromptSlice = String(promptText || '').slice(-600);
+  if (Number.isInteger(extCfg.geminiThinkingBudget)) {
+    generationConfig.thinkingConfig = { thinkingBudget: extCfg.geminiThinkingBudget };
+  } else if (
+    isV2EnvelopeTurn
+    && !withTools
+    && (!Array.isArray(images) || images.length === 0)
+    && /^gemini-2\.5-flash(?!-thinking)/i.test(String(model || '').trim())
+    && !GEMINI_COMPLEX_PROMPT_CUE_RE.test(tailPromptSlice)
+  ) {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
   let actualModel = model;
   let cumUsage = null;
   let lastRoundUsage = null;
@@ -1353,12 +1378,23 @@ async function runGeminiNativeRequest({
     if (signal?.aborted) break;
     const forceModeNone = withTools && round >= safeMaxRounds;
     let res = await doGeminiFetch(withTools, forceModeNone);
-    if (!res.ok && res.status === 400 && withTools && round === 0) {
-      const errTxt = await res.text().catch(() => '');
-      if (isUnsupportedToolsErrorText(errTxt)) {
+    if (!res.ok && res.status === 400 && round === 0 && (withTools || generationConfig.thinkingConfig)) {
+      let errTxt = await res.text().catch(() => '');
+      let retried400 = false;
+      if (generationConfig.thinkingConfig && /thinkingConfig|thinking_budget|thinkingBudget|Unknown name/i.test(errTxt)) {
+        delete generationConfig.thinkingConfig;
+        res = await doGeminiFetch(withTools, forceModeNone);
+        retried400 = true;
+        if (!res.ok && res.status === 400 && withTools) {
+          errTxt = await res.text().catch(() => '');
+        }
+      }
+      if (!res.ok && res.status === 400 && withTools && isUnsupportedToolsErrorText(errTxt)) {
         withTools = false;
         res = await doGeminiFetch(false, false);
-      } else {
+        retried400 = true;
+      }
+      if (!res.ok && !retried400) {
         throw new Error(`Google Gemini API HTTP 400: ${redactSecretsFromError(errTxt || res.statusText, [apiKey])}`);
       }
     }

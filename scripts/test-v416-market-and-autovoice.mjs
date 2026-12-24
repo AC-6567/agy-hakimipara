@@ -115,7 +115,7 @@ test('2. 自动转语音防双发：豆包流式分块 res.text() 毫秒级中�
       assert.ok((Date.now() - tVol) < 600, 'processAudioVolume 收到 abort 信号后须立即杀死 ffmpeg 子进程');
     }
   } finally {
-    fs.rmSync(tmpAudioDir, { recursive: true, force: true });
+    fs.rmSync(tmpAudioDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 
   // 2d. raceAutoVoiceWithTimeout 原子互斥锁 autoVoiceGuard：超时降级文字后严禁后台幽灵语音 commitVoiceSend
@@ -441,7 +441,7 @@ test('3. 插件商店升级：免安装选包直投 (rawInput)、零冲突纯源
     assert.ok(wfYml.includes('pr-audit:') && wfYml.includes('auto-build-registry:') && wfYml.includes('issue-zip-bot:'));
   } finally {
     await mgr.close?.();
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

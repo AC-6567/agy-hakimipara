@@ -111,7 +111,7 @@ test('Issue #218: /api/memory-v2/starmap 正确识别顶层 cfg.ownerQQ 与 allo
   assert.equal(wxPrivContacts.some((c) => c.uid === '3008604' && c.isOwner === false), true);
 
   // 验证 social-v2-media.js 在成图补发鉴权中优先读取顶层 cfg.ownerQQ 与 cfg.adminQQs
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-issue218-'));
+  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-issue218-')));
   try {
     const fakeImg = path.join(tmpDir, 'gen.png');
     fs.writeFileSync(fakeImg, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
@@ -162,7 +162,7 @@ test('Issue #218: /api/memory-v2/starmap 正确识别顶层 cfg.ownerQQ 与 allo
     assert.equal(sendOut?.ok, true);
     assert.equal(capturedResendAuth?.isOwner, true, '顶层 cfg.adminQQs 成员在补发鉴权中应被识别为管理员豁免');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -792,7 +792,7 @@ test('Issue #221: Qzone feeds3_html_more 非标准单引号 JS 对象与 \\x3C/\
   assert.equal(feeds[2].content, '', '纯图片说说无 f-info 时不得把按钮/评论 HTML 脏回退塞进 content');
   assert.equal(feeds[2].imageCount, 1, '应识别 data-src 真实相册图片并忽略占位图');
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-issue221-'));
+  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-issue221-')));
   try {
     const logs = [];
     let lastLikeBody = '';
@@ -844,12 +844,12 @@ test('Issue #221: Qzone feeds3_html_more 非标准单引号 JS 对象与 \\x3C/\
     assert.equal(expRes.ok, false);
     assert.equal(expRes.reason, 'cookie_expired');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
 test('Issue #222: extCtx 零开销透传 senderName / senderCard / senderNickname / mentions，且沙箱与进程内双模式均支持会话锁定只读群成员名片查询并拦截跨群伪造、路径穿越与私聊备注泄露', async () => {
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-issue222-'));
+  const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-issue222-')));
   const extDir = path.join(tmpRoot, 'extensions');
   const stateDirSandbox = path.join(tmpRoot, 'state-sandbox');
   const stateDirInProc = path.join(tmpRoot, 'state-inproc');
@@ -1198,7 +1198,7 @@ export default {
   }
 
   assert.equal(rpcCounts.memberList9301, 1);
-  fs.rmSync(tmpRoot, { recursive: true, force: true });
+  fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
 });
 
 test('Issue #223: qq_extract_and_send_video(sendToChat=false) 与 codex_generate_image(previewOnly=true) 不会误标 sendToolSucceeded', () => {
@@ -1209,7 +1209,7 @@ test('Issue #223: qq_extract_and_send_video(sendToChat=false) 与 codex_generate
   assert.equal(isSuppressedSendToolResult('{"ok":true,"sentToChat":false,"filePath":"/tmp/v.mp4"}'), true);
   assert.equal(isSuppressedSendToolResult('{"ok":true,"sentToChat":true}'), false);
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-issue223-'));
+  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-issue223-')));
   try {
     const mgr = createDeliveryCursorManager({
       stateDir: tmpDir,
@@ -1260,6 +1260,6 @@ test('Issue #223: qq_extract_and_send_video(sendToChat=false) 与 codex_generate
     assert.equal(turns[0].sendToolSucceeded, false, 'sendToChat=false 绝不得在回放恢复中误标 sendToolSucceeded');
     assert.equal(turns[0].text, '我看完这个视频啦，超好笑！');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });

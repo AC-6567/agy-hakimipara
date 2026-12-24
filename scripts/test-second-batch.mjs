@@ -100,7 +100,7 @@ test('bot-permissions: 三维优先级（单群覆写 > 身份 > 全局）与频
     assert.equal(mgr.evaluate({ action: 'emojiLike', actorRole: 'autonomous', groupId: '1001' }).allowed, false);
     assert.equal(mgr.evaluate({ action: 'deleteMsg', actorRole: 'autonomous', groupId: '1001' }).allowed, false);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -198,7 +198,7 @@ test('memory-sqlite: L0/L1/L2 分层存储、质量门控、去重合并、FTS5+
     assert.match(injected, /测试群友/);
   } finally {
     mem.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -286,7 +286,7 @@ test('memory-sqlite backfillFromSocialV2: 冷启动回填历史对话与昵称�
     assert.equal(mem.backfillFromSocialV2(withPrivate).skipped, true);
   } finally {
     mem.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -396,7 +396,7 @@ test('memory-sqlite 高级记忆：私聊严格隔离、归档恢复、冲突检
     assert.equal(profsCleaned.find((p) => p.userId === '77010')?.nickname, 'PSN:Magne0110（JJ）');
   } finally {
     mem.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -871,7 +871,7 @@ test('memory-sqlite L0 history search/context/pagination & strict scope isolatio
     assert.equal(mem.searchHistory({ scope: 'global', query: '电饭煲' }).ok, false);
   } finally {
     mem.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -1083,7 +1083,7 @@ test('sticker-ops: dHash 相似度聚类、批量去重入库与自动打标', a
     assert.ok(batchRes.imported[0].tags.includes('开心'));
     assert.ok(batchRes.imported[1].tags.includes('生气'));
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -1115,7 +1115,7 @@ test('agy-client: BOT_AGY_HOME 环境隔离与 resolvePinnedAgyBinary SHA-256 �
     fs.writeFileSync(fakeBin, 'tampered', 'utf8');
     assert.equal(resolvePinnedAgyBinary(dataDir), '');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -1315,7 +1315,7 @@ test('memory-sqlite 向量第三通道召回、私聊隔离与夜间 Sleep LLM �
     assert.ok(llmSleepRes.embeddingsSynced >= 1);
   } finally {
     mem.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -1360,7 +1360,7 @@ test('/api/semantic-aux 路由鉴权、脱敏与更新保留密钥', async () =>
     assert.equal(cfgObj.semanticAux.enabled, true);
     assert.equal(cfgObj.semanticAux.openaiApiKey, 'test-k2');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -1411,7 +1411,7 @@ test('native-media: MP4/MP3 魔数校验、受控缓存落盘复用、非法字�
     assert.equal(fs.existsSync(aud1.filePath), false);
     assert.equal(fs.existsSync(vid1.filePath), true);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -1450,7 +1450,7 @@ test('guard-hook.mjs: 精确放行 state/media-cache 受控音视频，严拒同
   } finally {
     if (prevDataDir === undefined) delete process.env.QQ_CAT_DATA_DIR;
     else process.env.QQ_CAT_DATA_DIR = prevDataDir;
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -1675,7 +1675,7 @@ test('self-updater & usage-and-system: staged onProgress emits monotonic percent
     assert.equal(typeof progRes.progress.speedBps, 'number');
     assert.equal(typeof progRes.progress.downloadedBytes, 'number');
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -1722,7 +1722,7 @@ test('self-updater copyTreeSafeSync: skips unchanged files cleanly and updates c
     const leftoverTmp = fs.readdirSync(dstDir).filter((f) => f.endsWith('.tmp'));
     assert.equal(leftoverTmp.length, 0);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -1871,7 +1871,7 @@ test('modular routes & bridge helpers: no missing node builtin imports and POST 
       assert.ok(sym.length > 0);
     }
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

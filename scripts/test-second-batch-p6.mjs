@@ -194,7 +194,7 @@ test('console-admin 外观偏好与自定义背景持久化：/api/ui-prefs 范�
     assert.match(biliJs, /scheduleSyncUiPrefsToBackend\(250\)/);
     assert.match(biliJs, /hadInitialLocalAppearanceCache/);
   } finally {
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
   }
 });
 
@@ -320,7 +320,7 @@ test('无损升级自定义配置保护：AGENTS.md 用户备份保留、custom-
     assert.match(bridgeSrc, /preserveCustomWakeProb/);
     assert.match(bridgeSrc, /rawFileV2\?\.activePreset !== 'custom' && Number\(cfg\.role\.injectEveryNWakes\) === 4/);
   } finally {
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
   }
 });
 
@@ -415,7 +415,7 @@ test('custom-preset 颜文字 (kaomoji) 快照保存与恢复：开启切省流�
     const resaveLegacy = await postJson('/api/socialV2/custom-preset', { action: 'save' });
     assert.deepEqual(resaveLegacy?.customPreset?.socialV2?.kaomoji, { enabled: true, sendProbability: 0.75 });
   } finally {
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
   }
 });
 
@@ -543,7 +543,7 @@ test('runtime-paths Electron/Antigravity.exe MCP 防抢焦点：优先选择独�
     assert.equal(directNode.needsElectronRunAsNode, false);
     assert.deepEqual(directNode.env, {});
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -777,7 +777,7 @@ test('Issue #32: 实时围观「消息触发」卡片直接展示触发的具体
     assert.ok(startEv, '应发出 turn_start 实时事件');
     assert.equal(startEv.promptPreview, '[atMention] 路人甲：今天下班好饿\n群友A：@猫猫 晚上吃什么呀');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -979,7 +979,7 @@ test('Issue #33: botAgyHome 独立运行环境隔离、桌面端凭据白名单�
     assert.ok(html.includes('id="obSyncBotHomeCredsBtn"'));
     assert.ok(html.includes('id="obLaunchBotHomeLoginBtn"'));
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -1530,7 +1530,7 @@ test('v3.2 anti-hang suite: Node <22.5 sqlite 过滤、Client LS 负缓存分批
     assert.ok(String(hit?.address || '').endsWith(':52000'));
     assert.ok(probedUrls.length <= 4, '第一批命中最新 Hub 后应立即返回，不应继续串行探测旧守护文件');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 
   // 3. SenseVoice 离线熔断与不支持 voice_msg_to_text 动作的冷却跳过
@@ -1729,7 +1729,7 @@ test('#116: queued images share quota with web images, return 429 and release un
   const { canonicalPlatformSessionKey } = await import('../src/platform-key.js');
   const { createSocialV2MediaRoutes } = await import('../src/routes/social-v2-media.js');
   const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'image-limits-'));
-  t.after(() => fs.rmSync(ROOT, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(ROOT, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
   fs.mkdirSync(path.join(ROOT, 'cat-workspace'));
   const imagePath = path.join(ROOT, 'cat-workspace', 'a.png');
   fs.writeFileSync(imagePath, Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'));

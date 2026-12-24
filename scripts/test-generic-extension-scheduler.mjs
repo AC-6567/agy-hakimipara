@@ -52,7 +52,7 @@ test('both real extension-loader modes honor per-extension opt-in and drop wakes
       assert.equal(manager.list().find(item => item.id === 'deny-tick').hitCount || 0, 0);
     } finally {
       await manager.close();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     }
   }
 });
@@ -271,7 +271,7 @@ test('admin scheduler routes persist to config.json, preserve market config, blo
     assert.equal((await callRoute('POST', '/api/extensions/scheduler', {})).status, 400);
   } finally {
     await manager.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

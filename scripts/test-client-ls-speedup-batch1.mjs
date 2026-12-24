@@ -66,7 +66,7 @@ test('Batch1-1: createTranscriptFileWatcher 事件驱动极速唤醒 + registerC
       fs.readFileSync = origReadFileSync;
     }
   } finally {
-    await fs.promises.rm(tmpHome, { recursive: true, force: true });
+    await fs.promises.rm(tmpHome, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -250,7 +250,7 @@ test('Batch1-2: executeClientLsTurn 免 CLI 端到端 fs.watch 秒级收尾（�
     assert.equal(steps.length, 1);
     assert.ok(costMs < 580, `消除 80ms IDLE 睡眠与 450ms 盲轮询后应在 <400ms 内收尾，实测 ${costMs}ms`);
   } finally {
-    await fs.promises.rm(tmpHome, { recursive: true, force: true });
+    await fs.promises.rm(tmpHome, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -432,7 +432,7 @@ test('Batch1-5: agyDailySchedule 基于 mtimeMs 的内存热缓存消除每轮�
     const updated = sched.buildPromptInjection('qq:group:12345', fixedTs);
     assert.ok(updated.includes('窝在书桌边打绝区零'));
   } finally {
-    await fs.promises.rm(tmpRoot, { recursive: true, force: true });
+    await fs.promises.rm(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

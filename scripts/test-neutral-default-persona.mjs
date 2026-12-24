@@ -24,7 +24,7 @@ const legacyStock = stock
 
 function seed(t, legacy = null) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-neutral-default-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
   const workspaceDir = path.join(root, 'cat-workspace');
   const prompt = path.join(workspaceDir, 'AGENTS.md');
   fs.mkdirSync(workspaceDir);

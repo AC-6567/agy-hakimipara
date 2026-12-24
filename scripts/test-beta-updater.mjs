@@ -153,7 +153,7 @@ test('BetaUpdater-2: 远端尚未创建 beta 分支时优雅返回 branchExists=
       /暂未发布分支「beta」/,
     );
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -261,7 +261,7 @@ test('BetaUpdater-3: 正式版 -> Beta 尝鲜版 -> 切回正式版 / 升级同�
     assert.equal(chkGraduateStable.versionBump, true);
     assert.equal(chkGraduateStable.remote.version, '3.3.0');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -364,7 +364,7 @@ test('BetaUpdater-4: HTTP 路由鉴权、通道与自定义 Beta 分支持久化
     assert.match(bundled, /id="updBetaBranchInput"/);
     assert.match(bundled, /\/api\/system\/update-channel/);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -567,7 +567,7 @@ test('BetaUpdater-5: Commit 增量极速热更新（跳过未变动大文件、B
     assert.equal(tarballRequested, 1);
     assert.match(fs.readFileSync(path.join(installedDir, 'src', 'bridge.js'), 'utf8'), /from fallback tarball/);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

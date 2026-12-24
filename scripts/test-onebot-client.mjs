@@ -450,7 +450,7 @@ await test('segment builders, OpenQQ & SnowLuma presets, and local config file i
       { type: 'text', data: { text: '尾巴' } },
     ]);
   } finally {
-    fs.rmSync(tmpCfgRoot, { recursive: true, force: true });
+    fs.rmSync(tmpCfgRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -932,7 +932,7 @@ await test('Bridge E2E boot: isolated QQ_CAT_DATA_DIR + Reverse WS + Console Onb
       child.once('exit', resolve);
       setTimeout(resolve, 2000);
     });
-    fs.rmSync(tmpDataDir, { recursive: true, force: true });
+    fs.rmSync(tmpDataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -1079,7 +1079,7 @@ await test('Self-updater offline checkPluginUpdate & performOnlineUpdate staging
     assert.equal(upd.current.version, '1.1.0');
     assert.equal(getLocalVersionInfo(installedDir).shortSha, 'fffffff');
   } finally {
-    fs.rmSync(tmpUpd, { recursive: true, force: true });
+    fs.rmSync(tmpUpd, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

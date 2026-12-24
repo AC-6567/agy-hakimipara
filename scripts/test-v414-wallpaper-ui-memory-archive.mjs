@@ -137,7 +137,7 @@ test('Bug #1 & MCP Hardening: oversized proxy fuse, chunked Web wallpaper bundle
     assert.ok(wpJs.includes("baseApi + '&chunked=1'"));
     assert.ok(wpJs.includes('applyDegradedPreviewFallback'));
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -339,7 +339,7 @@ test('Bug #6: One-line public summary auto-refreshes with latest facts/tags/joke
     assert.ok(semSrc.includes('jokes: currentProfile?.jokes || []'));
   } finally {
     try { mem.close(); } catch {}
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

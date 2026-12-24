@@ -64,7 +64,7 @@ async function fixture(t) {
     await client.close();
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   });
   await client.connect(new StdioClientTransport({
     command: process.execPath,

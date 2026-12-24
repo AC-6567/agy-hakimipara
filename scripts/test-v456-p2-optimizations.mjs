@@ -181,6 +181,6 @@ test('P2-4: SQLite memory_embeddings 支持 Float32Array vector_blob 双写双�
   } finally {
     rawDb.close();
     mem.close();
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });

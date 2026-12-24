@@ -105,14 +105,31 @@ function isWithinDir(baseDir, targetPath) {
   return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
+function expandWithRealpaths(dirs) {
+  const out = [];
+  for (const d of dirs) {
+    out.push(d);
+    try {
+      if (fs.existsSync(d)) out.push(fs.realpathSync(d));
+    } catch {}
+  }
+  return [...new Set(out)];
+}
+
 function getBrainRoots() {
-  const home = os.homedir();
-  return PRODUCT_DIRS.map((d) => path.resolve(home, '.gemini', d, 'brain'));
+  const dirs = [];
+  for (const home of getCandidateHomes()) {
+    for (const d of PRODUCT_DIRS) dirs.push(path.resolve(home, '.gemini', d, 'brain'));
+  }
+  return expandWithRealpaths(dirs);
 }
 
 function getMcpRoots() {
-  const home = os.homedir();
-  return PRODUCT_DIRS.map((d) => path.resolve(home, '.gemini', d, 'mcp'));
+  const dirs = [];
+  for (const home of getCandidateHomes()) {
+    for (const d of PRODUCT_DIRS) dirs.push(path.resolve(home, '.gemini', d, 'mcp'));
+  }
+  return expandWithRealpaths(dirs);
 }
 
 function parseSafeConversationId(raw) {

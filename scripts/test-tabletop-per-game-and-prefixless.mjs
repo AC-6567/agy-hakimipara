@@ -190,5 +190,5 @@ try {
   console.log('TABLETOP_PER_GAME_AND_PREFIXLESS_TESTS_PASS');
 } finally {
   mgr.close({ clearDisk: true });
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
 }

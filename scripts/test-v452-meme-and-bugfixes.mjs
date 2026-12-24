@@ -273,7 +273,7 @@ test('Bug #3: 新建闹钟在设定时间刚过去 5 分钟容错窗口内不会
     }], Date.parse('2026-12-08T16:02:30Z'));
     assert.equal(crossCheck.dueItems.length, 0);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -328,7 +328,7 @@ test('Bug #4 & Bug #6: 侧栏抖音开关重开恢复 syncChatPoller，且微信
     assert.equal(sessionsViewSrc.includes('loadObContacts'), false);
     assert.match(sessionsViewSrc, /fetchContactsQuietly\(\{\s*manual:\s*false\s*\}\)/);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -431,7 +431,7 @@ test('Bug #5 & Bug #7: AI 编曲发歌登记 sendToolSucceededSessions，且微�
     );
     assert.equal(traversalCode, 403);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -571,7 +571,7 @@ test('Bug #8 & Bug #10: 重新进群后第一条消息不丢失（微信 WinUiaD
     assert.ok(bridge.idMap.listFriends().some((f) => f.nickname === '新朋友'));
     bridge.stop();
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -626,6 +626,6 @@ test('Bug #11: syncBotAgyHomeCredentials 持久化写入上次同步时间戳，
     assert.equal(inspected.hasCredentials, true);
     assert.ok(inspected.lastSyncedAt >= beforeSync, `期望 lastSyncedAt >= ${beforeSync}，实际为 ${inspected.lastSyncedAt}`);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });

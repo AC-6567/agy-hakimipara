@@ -34,6 +34,48 @@ export function createWhaleOutboxAndTransport({
   const textOutboxQueue = new Map();
   const careOutboxQueue = new Map();
   const bridgeActionQueue = new Map();
+  const bridgeActionPollWaiters = new Set();
+  const reminderPollWaiters = new Set();
+
+  function notifyOutboxPollWaiters(waiterSet) {
+    if (!waiterSet.size) return;
+    const list = [...waiterSet];
+    waiterSet.clear();
+    for (const wake of list) {
+      try { wake(); } catch {}
+    }
+  }
+
+  function closeOutboxWaiters() {
+    notifyOutboxPollWaiters(bridgeActionPollWaiters);
+    notifyOutboxPollWaiters(reminderPollWaiters);
+  }
+
+  function parseLongPollWaitMs(urlObj, maxWaitMs = 15_000) {
+    const raw = Number(urlObj?.searchParams?.get?.('waitMs') ?? 0);
+    return Number.isFinite(raw) && raw > 0 ? Math.min(maxWaitMs, Math.max(0, Math.round(raw))) : 0;
+  }
+
+  function waitOnOutboxSignal(waiterSet, waitMs, req, res) {
+    if (!(waitMs > 0)) return Promise.resolve();
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        waiterSet.delete(done);
+        req?.removeListener?.('close', done);
+        res?.removeListener?.('close', done);
+        resolve();
+      };
+      const timer = setTimeout(done, waitMs);
+      timer.unref?.();
+      waiterSet.add(done);
+      req?.once?.('close', done);
+      res?.once?.('close', done);
+    });
+  }
   const recentPatAcks = [];
   const groupMembersByGroupId = new Map(); // groupNumId -> Map<uidStr, { user_id, nickname, card }>
 
@@ -209,6 +251,7 @@ export function createWhaleOutboxAndTransport({
       claimedAt: 0,
     };
     textOutboxQueue.set(id, item);
+    notifyOutboxPollWaiters(reminderPollWaiters);
     return item;
   }
 
@@ -259,6 +302,7 @@ export function createWhaleOutboxAndTransport({
       waiters: [],
     };
     bridgeActionQueue.set(id, item);
+    notifyOutboxPollWaiters(bridgeActionPollWaiters);
     const baseRes = { ok: true, queued: true, id, actionId: id, patId };
     if (waitMs > 0) {
       return new Promise((resolve) => {
@@ -359,6 +403,7 @@ export function createWhaleOutboxAndTransport({
       waiters: [],
     };
     bridgeActionQueue.set(id, item);
+    notifyOutboxPollWaiters(bridgeActionPollWaiters);
 
     const baseFileRes = {
       ok: true,
@@ -933,7 +978,15 @@ export function createWhaleOutboxAndTransport({
     }
 
     if (req.method === 'GET' && pathname === '/api/reminders/due') {
-      const due = collectDueRemindersAndAsyncTexts();
+      let due = collectDueRemindersAndAsyncTexts();
+      const waitMs = parseLongPollWaitMs(urlObj);
+      if (due.items.length === 0 && waitMs > 0) {
+        const now = Date.now();
+        const effWait = due.nextDueAt > now ? Math.min(waitMs, Math.max(20, due.nextDueAt - now)) : waitMs;
+        await waitOnOutboxSignal(reminderPollWaiters, effWait, req, res);
+        if (res?.writableEnded || res?.destroyed) return true;
+        due = collectDueRemindersAndAsyncTexts();
+      }
       sendJson({ ok: true, items: due.items, nextDueAt: due.nextDueAt }, 200);
       return true;
     }
@@ -1043,22 +1096,32 @@ export function createWhaleOutboxAndTransport({
     }
 
     if (req.method === 'GET' && pathname === '/api/wechat/whale/bridge-actions/due') {
-      pruneExpiredOutboxItems();
-      const now = Date.now();
-      const items = [];
-      for (const act of bridgeActionQueue.values()) {
-        if (act.claimedAt > 0 && now - act.claimedAt < 45_000) continue;
-        act.claimedAt = now;
-        const meta = act.path ? inferWhaleMediaMeta(act.fileName || act.path, act.mime || '') : null;
-        items.push({
-          id: act.id,
-          kind: act.kind,
-          ...(act.path ? { path: act.path, fileName: act.fileName, mime: meta.mime, mediaKind: meta.mediaKind } : {}),
-          ...(act.patId ? { patId: act.patId } : {}),
-          chat: act.chat,
-          chatUsername: act.chatUsername,
-        });
-        if (items.length >= 4) break;
+      const claimDueActions = () => {
+        pruneExpiredOutboxItems();
+        const now = Date.now();
+        const list = [];
+        for (const act of bridgeActionQueue.values()) {
+          if (act.claimedAt > 0 && now - act.claimedAt < 45_000) continue;
+          act.claimedAt = now;
+          const meta = act.path ? inferWhaleMediaMeta(act.fileName || act.path, act.mime || '') : null;
+          list.push({
+            id: act.id,
+            kind: act.kind,
+            ...(act.path ? { path: act.path, fileName: act.fileName, mime: meta.mime, mediaKind: meta.mediaKind } : {}),
+            ...(act.patId ? { patId: act.patId } : {}),
+            chat: act.chat,
+            chatUsername: act.chatUsername,
+          });
+          if (list.length >= 4) break;
+        }
+        return list;
+      };
+      let items = claimDueActions();
+      const waitMs = parseLongPollWaitMs(urlObj);
+      if (items.length === 0 && waitMs > 0) {
+        await waitOnOutboxSignal(bridgeActionPollWaiters, waitMs, req, res);
+        if (res?.writableEnded || res?.destroyed) return true;
+        items = claimDueActions();
       }
       sendJson({ ok: true, items }, 200);
       return true;
@@ -1123,6 +1186,7 @@ export function createWhaleOutboxAndTransport({
     enqueueFileSend,
     findOutboxMatchedRecord,
     handleOutboxHttpRoutes,
+    closeOutboxWaiters,
     virtualOneBotTransport,
   };
 }

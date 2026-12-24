@@ -13,7 +13,7 @@ const lockError = (code = 'EBUSY') => Object.assign(new Error(code), { code });
 
 function fixture(t) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-init-'));
-  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
   ensureRuntimeInitialized(dataDir);
   return { dataDir, pluginDir: path.join(dataDir, pluginPath) };
 }
@@ -162,7 +162,7 @@ test('AGENTS.md legacy stock upgrade retries on transient EBUSY and leaves no te
 
 test('parallel cold-start initialization on empty dataDir converges cleanly without temp leaks', async (t) => {
   const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-cold-init-'));
-  t.after(() => fs.rmSync(emptyDir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(emptyDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
   const moduleUrl = new URL('../src/runtime-paths.js', import.meta.url).href;
   const code = `import { ensureRuntimeInitialized } from ${JSON.stringify(moduleUrl)}; ensureRuntimeInitialized(process.argv[1]);`;
   await Promise.all(

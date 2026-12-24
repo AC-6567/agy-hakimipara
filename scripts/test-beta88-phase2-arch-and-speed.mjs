@@ -195,7 +195,7 @@ test('2. [Bug 2] social-v2-persistence 无参调用 JSON 指纹差量过滤防�
     assert.equal(batchCalls.length, 2);
     assert.deepEqual(batchCalls[1].keys.sort(), ['qq:group:10002', 'qq:group:10003']);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -784,7 +784,7 @@ test('8. [二期架构模块化拆分 & 前端注册表/分片组装器 & 11 核
       /escaped root directory/,
     );
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 
   const regCode = fs.readFileSync(path.join(ROOT, 'public/views/view-registry.js'), 'utf8');
@@ -824,7 +824,7 @@ test('8. [二期架构模块化拆分 & 前端注册表/分片组装器 & 11 核
     assert.ok(hist.items.length >= 1);
     mem.close();
   } finally {
-    fs.rmSync(memDir, { recursive: true, force: true });
+    fs.rmSync(memDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 
   const budgets = [

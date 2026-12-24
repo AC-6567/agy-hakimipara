@@ -1194,7 +1194,7 @@ test('Liquid Glass Batch 4 后端 /api/ui-prefs 6 维光学参数归一化持久
       refract: 2.20, disp: 0, rim: 1.35, svgScale: 42, curvature: 1.65, vibrancy: 2.05, frost: 8, cardOpacity: 64,
     });
   } finally {
-    fs.rmSync(tmpStateDir, { recursive: true, force: true });
+    fs.rmSync(tmpStateDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 
   const mcpHtml = buildMcpConsoleHtml();
@@ -5330,7 +5330,7 @@ test('Test 57: 前端优化批次 A + B + C 全闭环（ext 路由 hashchange、
     assert.deepEqual(afterClear.payload.sidebar.hiddenViews, ['memory']);
     assert.deepEqual(afterClear.payload.sidebar.disabledFeatures, ['bili']);
   } finally {
-    fs.rmSync(tmpStateDir, { recursive: true, force: true });
+    fs.rmSync(tmpStateDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 
   // 3) Full Runtime Integration (Batches A.1, A.2, A.3, B.1, B.2, B.3, C.1, C.2)

@@ -237,7 +237,7 @@ test('Step 1A: MCP 协议层按 QQ_MCP_PROFILE 与群聊作用域动态裁剪 to
     const readonlyBytes = Buffer.byteLength(JSON.stringify(readonlyTools), 'utf8');
     assert.ok(readonlyBytes < fullBytes * 0.55, `期望群聊只读 Schema 体积缩减 >45%，实测 ${readonlyBytes} / ${fullBytes}`);
   } finally {
-    await fs.promises.rm(tmpRoot, { recursive: true, force: true });
+    await fs.promises.rm(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -305,7 +305,7 @@ test('Step 1B: 全渠道出站统一接入 evaluateReplyGuard 拦截内部协议
       assert.ok(code.includes('evaluateReplyGuard('), `${rel} 必须统一调用 evaluateReplyGuard`);
     }
   } finally {
-    await fs.promises.rm(tmpState, { recursive: true, force: true });
+    await fs.promises.rm(tmpState, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -473,7 +473,7 @@ test('Step 2B: 表情包 computeImageDHashAsync 与 importStickerBatchAsync 异�
     assert.equal(batch.skippedCount, 1);
     assert.equal(batch.skipped[0].reason, 'duplicate');
   } finally {
-    await fs.promises.rm(tmpDir, { recursive: true, force: true });
+    await fs.promises.rm(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

@@ -434,7 +434,7 @@ try {
   client.logout();
   assert.equal((await client.getStatus()).loggedIn, false);
 } finally {
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
 }
 
 // 5. PreToolUse 安全守卫对 bili_* 放行且继续拦截高危本机工具

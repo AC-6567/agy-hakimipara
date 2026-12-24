@@ -310,7 +310,7 @@ test('Bonus Bugs 7/8/9/11/12: 启动 ReferenceError 修复、省电模式自动�
     assert.equal(fs.existsSync(fLegacy), false);
     assert.equal(fs.existsSync(fKeep), true, '非媒体缓存文件不应被误删');
   } finally {
-    fs.rmSync(tmpCache, { recursive: true, force: true });
+    fs.rmSync(tmpCache, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 
   // Bug 12: 清理上游 qq-bridge 遗留默认昵称 selfNickname = 'deepseek'

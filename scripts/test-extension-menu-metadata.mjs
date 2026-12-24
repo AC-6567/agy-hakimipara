@@ -166,7 +166,7 @@ async function runSuite(sandbox) {
     assert.deepEqual(idsAfterEnable, ['mock-dice', 'mock-luck', 'mock-menu']);
   } finally {
     await mgr.close();
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 }
 

@@ -11,7 +11,7 @@ import { generatedPreview, recordGenerated } from '../src/generated-preview.js';
 
 function setup(t) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bili-preview-')));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
   return dir;
 }
 const image = fs.readFileSync('assets/author-avatar.jpg');

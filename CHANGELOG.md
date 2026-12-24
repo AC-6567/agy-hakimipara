@@ -7,6 +7,7 @@
 - **微信 4.x（Whale）跨机/容器流式文件拉取与扩展钩子同权（#230）**：新增受桥接鉴权与暂存目录真实路径边界（`stickerOutboxDir` / `fileOutboxDir`）保护的 `/api/stickers/file` 与 `/api/wechat/whale/bridge-actions/file` 流式下载端点（`fs.createReadStream` + `HEAD` 预检 + `mime`/`mediaKind` 元数据），打通 Docker 与跨机微信桥接发图、发表情与发文件；微信 4.x 适配器正式接入 `extensionManager` 斜杠命令（`runCommand`）与 `onMessage` 钩子（严格置于暂停、封闭模式与黑白名单守卫之后），完整支持 `blocked` 拦截回复、`extraPrompts` 上下文注入、`recordToHistory` SQLite 落库及非主人未知 `/` 指令静默过滤。
 - **单文件内嵌 MCP 控制台包体大幅瘦身（PR #227 + 词法紧缩优化）**：引入基于 `acorn` 与 `tiny-inflate` 的单文件控制台压缩构建管线及视图层安全运算符紧缩，在保持 4 个脚本块与完整样式还原顺序的前提下，将 `buildMcpConsoleHtml()` 单文件体积压降至 `3398.68 KB`（在 `3500 KB` 硬门禁下留出 `101.32 KB` 充裕净空）。
 - **扩展市场定时触发器可视化授权与宿主侧信道兼容（PR #224, PR #225）**：控制台兼容宿主侧信道页面的 `Host` / `Origin` / `CSP` 校验（PR #224）；插件市场已安装扩展面板新增 `onTick` 后台定时调度白名单开关、自定义轮询间隔与权限持久化保护（PR #225）。
+- **全链路回复提速五连发（微信分句流式、长轮询唤醒、Gemini 2.5 Flash 零思考快车道与流式 TTS 预合成）**：微信 4.x（Whale）支持无 `||` 分隔的单段多句回复按句界安全抢发首泡并异步入队尾句、入站联系人落盘改为 `250ms` 合并防抖及同会话续聊 `promptDiet` 瘦身；`/api/wechat/whale/bridge-actions/due` 与 `/api/reminders/due` 支持 `?waitMs=` 长轮询即时唤醒（将拍一拍、发文件与异步尾句拾取延迟从 `2000ms` 压至 `20ms` 以内）；外部 `gemini-api` 在 `gemini-2.5-flash` 纯文本日常闲聊回合自动启用 `thinkingBudget: 0` 零思考快车道（遇不支持字段的代理 `HTTP 400` 自动无感回退）；TTS 语音引擎新增 `30s` 在途/内存音频去重与流式 `<cat-reply>` 闭合瞬间异步预合成（`prewarmAutoVoiceV2`），将语音合成耗时与回合收尾完全重叠。
 - **多模态看图、超长图竖切分页与动态语音语气升级（#213, #214, #216, PR #210-#213）**：支持超长图智能竖切分页阅读、合并转发超过 5 张图翻页放大查看、B 站只读工具容错加固及 TTS 动态语音语气衔接（#213, #214）；分群唤醒频率与概率（`maxWakePerHour` / `probability`）支持在 `sessionWakeOverrides` 中独立持久化（PR #216）；拓宽口语化求语音意图识别正则 `VOICE_INTENT_RE`，避免被动提及或否定句误触（#207, PR #213）。
 
 ### Bug 修复与体验打磨
@@ -14,6 +15,7 @@
 - **生图纯预览回合发送状态修正与多用户产物隔离（#165, #223, PR #210）**：修复 `sendToChat=false` 或 `previewOnly=true` 时误标 `sendToolSucceeded` 导致后续正式回复被吞的问题（#223）；在 `turn/start` 快照绑定生图任务与请求者，防止同群多用户并发补发串图（#165）。
 - **非 QQ 渠道提示词纯净度与微信黑白名单/群名展示修复（#229）**：`buildFirstTurnSystemEnvelope` 仅对 QQ V2 会话注入 `qq_send_message` 极速省流协议，不再污染微信、桌宠与通用渠道；修复微信 `isCandidateAllowedByWhitelist` 在黑名单模式下未校验全部候选 ID 的漏判问题，并移除历史记录中硬编码覆盖主人昵称为「主人」的逻辑；修复 `/api/socialV2/states` 与 `bilibili.js` 未 `await` 异步联系人缓存以及唤醒监控卡片 `getName(c.key, c)` 漏传会话对象导致待机微信群不显示中文群名的问题。
 - **长期记忆星图、疑似梗过滤与 QQ 空间动态解析修复（#204, #205, #218, #219, #220, #221）**：修复星图 `ownerQQ` 识别、尾部人格锚点写回副作用及桌游/拍一拍系统通知误触疑似梗（#204, #218, #219, #220, PR #211）；扩展插件回复历史支持持久化写入 SQLite `raw_events` 并记录活动日志脱敏（#205, PR #212）；修复 QQ 空间 `feeds3_html_more` 非标准 JS 字面量转义解析，完善广告/头像图片过滤与已赞动态跳过（#221）。
+- **Windows CI 8.3 短路径兼容与联动群/黑话/路由配置修复**：修复 Windows `RUNNER~1` 8.3 短临时路径与 `fs.realpathSync` 不等导致 `generated-preview.js` 与 `guard-hook.mjs` 误拦合法生图产物及 `mods-registry-build.mjs` CLI 入口判空的问题（继续严格拦截真实符号链接）；修复单字黑话（如「典」「急」）在长句查询中漏匹配及联动群 `shareSlang` 忽略查询词并截断前 60 条的问题；为联动群 `peerInjectionCooldown` 增加 `2000` 条 FIFO 内存上限并在 `/api/socialV2/config` 完整保留 `enabled: false` 的联动群规则与全部 `fastPath` 布尔开关；抽离 `handleSocialV2CustomPresetRoute` 至 `social-v2-route-helpers.js`，为 `social-v2-wake-and-wait.js` 释放逾 `340` 行架构净空。
 - **Client-LS 零输出卡死自愈、抖音停止防拉起浏览器与测试时钟稳定性（#226, PR #228）**：新增 Client-LS SSE 零输出挂起自动重试恢复机制；修复停止抖音自主观看或退出桥接时意外拉起专用浏览器/新建标签及启动期取消竞态问题；本地视频缓存单测改为可控模拟时钟并使用 `fileURLToPath` 兼容非 ASCII 路径（#226, PR #228）。
 
 ### 安全加固与架构净空

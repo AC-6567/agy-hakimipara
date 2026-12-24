@@ -329,7 +329,7 @@ test('3. Client-LS 首字节假死边界条件：已输出思考、已发起工�
 
 test('4. Audit BUG-P1-1 / P1-2 / P1-3：跳板重定向 SSRF 即使开启 allowYtDlpFallback=true 也严禁穿透、passport.weibo ?url= 校验与非 MP4 容器扩展名诚实落盘', async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-video-audit-'));
-  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
 
   const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
 
@@ -426,7 +426,7 @@ test('5. Audit BUG-P2-1 & BUG-P2-2 & OPT-1：web-search-safe 容忍多余 key/to
 
 test('6. Audit OPT-3 & OPT-4：表情包收藏并发 Single-Flight 防重入 + 合并转发嵌套预览并行保序拉取', async (t) => {
   const userStickersDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-sticker-sf-'));
-  t.after(() => fs.rmSync(userStickersDir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(userStickersDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
 
   let entries = [];
   let addCustomFaceCalls = 0;

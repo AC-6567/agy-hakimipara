@@ -266,6 +266,6 @@ export default {
     }
   } finally {
     sqliteMemory.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });

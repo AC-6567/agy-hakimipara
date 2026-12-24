@@ -160,7 +160,7 @@ export default {
     assert.equal(mgr.list()[0].enabled, true);
   } finally {
     mgr.close?.();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -411,7 +411,7 @@ test('extension-market: 完整安装、权限确认、升级、撤回提示、�
     assert.equal(rScaf.payload.module, 'daily');
   } finally {
     mgr.close?.();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -690,7 +690,7 @@ export default { id: 'bad-proc', version: '1.0.0', actions: { x: () => execSync(
     assert.ok(badRes.errors.some((e) => e.includes('module')));
     assert.ok(badRes.errors.some((e) => e.includes('process')));
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -872,7 +872,7 @@ export default {
     assert.equal(r1.modules[0].sha256, r2.modules[0].sha256);
     assert.equal(r1.modules[0].sizeBytes, r2.modules[0].sizeBytes);
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -901,7 +901,7 @@ test('宿主超时后十次调用共享恢复，保留禁用项，诊断不含�
   const { createSandboxedPluginHost } = await import('../src/plugin-host.js');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'market-recover-'));
   const host = createSandboxedPluginHost({ extensionsDir: root });
-  t.after(async () => { await host.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.after(async () => { await host.close(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); });
   for (const id of ['active', 'disabled']) {
     fs.writeFileSync(path.join(root, id + '.mjs'), `export default {id:'${id}',name:'${id}',hooks:{
       async onMessage(ctx){ if(ctx.delay) await new Promise(r=>setTimeout(r,1000));

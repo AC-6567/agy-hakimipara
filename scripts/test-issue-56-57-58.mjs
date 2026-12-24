@@ -99,7 +99,7 @@ test('PR #56: POST /api/ref-images/extract-outfit passes [{ buffer, mimeType }] 
     assert.equal(r2.result?.ok, true);
     assert.deepEqual(receivedRefs[1], [{ buffer: validPng, mimeType: 'image/png' }]);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -305,6 +305,6 @@ test('Issue #57.5, #57.6 & #57.7: 猫的记忆 layout stability, partial profile
     assert.deepEqual(det.profile.archivedJokes, []);
   } finally {
     store.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });

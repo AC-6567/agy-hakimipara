@@ -73,7 +73,7 @@ async function invokeRoute(handler, { method = 'GET', urlPath = '/', headers = {
 
 test('Fix 1: sidecars/pet/lib/paths.mjs honors agy-hakimipara-datadir.json pointer (UTF-8 BOM & sidecar mode)', (t) => {
   const tmpRoot = makeTempDir('hakimi-pet-datadir-');
-  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
 
   const fakeHome = path.join(tmpRoot, 'home');
   const dotGemDir = path.join(fakeHome, ['.', 'gemini'].join(''));
@@ -113,7 +113,7 @@ test('Fix 1: sidecars/pet/lib/paths.mjs honors agy-hakimipara-datadir.json point
 
 test('Fix 2: /api/socialV2/slang/query searches across all confirmed manual entries beyond injectMax (8)', async (t) => {
   const tmpDir = makeTempDir('hakimi-slang-query-');
-  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
 
   const entries = [];
   for (let i = 1; i <= 15; i += 1) {
@@ -199,7 +199,7 @@ test('Fix 2: /api/socialV2/slang/query searches across all confirmed manual entr
 
 test('Fix 3 (Issue #47): bare group:<id> resolves qq:group:<id> read-only state safely & live/inject aligns CLI bound prompt', async (t) => {
   const tmpDir = makeTempDir('hakimi-issue47-');
-  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
 
   const socialV2 = {
     conversations: new Map([
@@ -320,7 +320,7 @@ test('Fix 3 (Issue #47): bare group:<id> resolves qq:group:<id> read-only state 
 
 test('Fix 4A (Issue #46): pet defaults contextLevel to minimal, migrates v2 settings, and ignores bridge client-ls trajectories', async (t) => {
   const tmpDir = makeTempDir('hakimi-issue46-privacy-');
-  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
 
   assert.equal(PET_DEFAULTS.ai.contextLevel, 'minimal');
 
@@ -450,7 +450,7 @@ test('Fix 4A (Issue #46): pet defaults contextLevel to minimal, migrates v2 sett
 
 test('Fix 4B & 4C (Issue #46): desktop pet inherits active Console role card & shares zero-keyword short-term context bidirectionally', async (t) => {
   const tmpDir = makeTempDir('hakimi-issue46-persona-');
-  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
 
   const stateDir = path.join(tmpDir, 'state');
   const rolesDir = path.join(tmpDir, 'roles');
@@ -780,7 +780,7 @@ test('Issue #48 (2): weapiPost 兼容空响应体 ACK、瞬时断连自动重试
   const { createNcmTogetherManager } = await import('../src/ncm-together.js');
   const { createNcmTogetherRoutes } = await import('../src/routes/ncm-together.js');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-ncm-48-'));
-  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
 
   const stateFile = path.join(tmpDir, 'ncm-together.json');
   fs.writeFileSync(stateFile, JSON.stringify({
@@ -863,7 +863,7 @@ test('Issue #48 (2): weapiPost 兼容空响应体 ACK、瞬时断连自动重试
 test('Issue #48 (3): 无参 next 自动切房间队列下一首、兼容 LIST_LOOP/SINGLE_LOOP 模式与多级跨语种搜歌回退', async (t) => {
   const { createNcmTogetherManager } = await import('../src/ncm-together.js');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-ncm-next-'));
-  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
 
   const stateFile = path.join(tmpDir, 'ncm-together.json');
   fs.writeFileSync(stateFile, JSON.stringify({
@@ -951,7 +951,7 @@ test('Issue #48 (3): 无参 next 自动切房间队列下一首、兼容 LIST_LO
 test('Issue #48 (4): 通用音乐搜索 createMusicClient 升级 weapi 并彻底过滤网易云反爬蜜罐歌单', async (t) => {
   const { createMusicClient } = await import('../src/music-client.js');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-music-48-'));
-  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
 
   const mockFetch = async (url) => {
     const u = String(url);
@@ -1306,7 +1306,7 @@ test('Issue #50: Windows 下 botAgyHome 引导终端 -EncodedCommand 免引号�
   assert.equal(decodedCmd, winLoginCmd, 'UTF-16LE Base64 解码结果必须与带空格路径的 PowerShell 登录命令逐字一致');
 
   const tmpDir = makeTempDir('hakimi-win32-creds-');
-  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
 
   const fakeDesktopHome = path.join(tmpDir, 'desktop-home');
   const fakeBotHome = path.join(tmpDir, 'data-root', 'bot-agy-home');
@@ -1354,7 +1354,7 @@ test('Issue #49: 桌宠双向写入跨端共享记忆（标签隐藏提取 + 显
 
   // 2) POST /api/pet/interop/record 同时支持显式 memories 数组与用户“记住…”口令兜底，写入 owner 私密层与 sqliteMemory
   const tmpDir = makeTempDir('hakimi-issue49-mem-');
-  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
 
   const sharedMemory = createSharedMemoryStore({
     filePath: path.join(tmpDir, 'shared-memory.json'),
@@ -1615,7 +1615,7 @@ test('Issue #52 (3): 跨群/私聊作用域 fail-closed 严格隔离在语境命
 
 test('Issue #52 (4): slang-runtime、/api/socialV2/prompt 与 /api/socialV2/slang/query 端到端语境联动', async (t) => {
   const tmpDir = makeTempDir('hakimi-slang-52-');
-  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
 
   const entries = [];
   for (let i = 1; i <= 12; i += 1) {

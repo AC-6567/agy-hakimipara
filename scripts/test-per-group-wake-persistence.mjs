@@ -361,7 +361,7 @@ test('auto-close confirmedBy overwrite and restart loadConfig still preserve per
       const bareCfg = bareGuard.loadConfig();
       assert.deepEqual(bareCfg.socialV2?.wake?.sessionWakeOverrides, {});
     } finally {
-      fs.rmSync(bareRoot, { recursive: true, force: true });
+      fs.rmSync(bareRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     }
   } finally {
     h.cleanup();

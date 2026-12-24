@@ -206,7 +206,7 @@ test('tts-engine: Gemini / OpenAI / GPT-SoVITS 合成与落盘缓存清理', asy
       /语音技术/,
     );
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -301,7 +301,7 @@ test('tts routes & mcp-onebot-safe: 权限隔离、配置持久化、/api/social
     assert.match(viewSrc, /voiceTts/);
     assert.ok(Array.isArray(saveRes.payload.googlecloudVoices) && saveRes.payload.googlecloudVoices.some((v) => v.id === 'yue-HK-Standard-A'));
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -387,7 +387,7 @@ test('tts-engine: Google Cloud TTS 配置归一化/脱敏、Wavenet 参数透传
     assert.equal(calls[1].url, 'https://tts-proxy.example.com/v1/text:synthesize');
     assert.equal('pitch' in calls[1].body.audioConfig, false, 'Chirp3-HD 音色不得透传 pitch');
   } finally {
-    fs.rmSync(outDir, { recursive: true, force: true });
+    fs.rmSync(outDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -621,7 +621,7 @@ test('tts-engine: BreezeBlue 云端语音原生 xi-api-key 接口配置归一化
       assert.ok(pulls <= 4, `${label} 错误流只应拉取前几 KB (pulls=${pulls})`);
     }
   } finally {
-    fs.rmSync(outDir, { recursive: true, force: true });
+    fs.rmSync(outDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -728,7 +728,7 @@ test('tts-engine: GPT-SoVITS cut0 短句直出切分、角色专属声线绑定�
     });
     assert.equal(capturedBody?.text_split_method, 'cut3');
   } finally {
-    fs.rmSync(outDir, { recursive: true, force: true });
+    fs.rmSync(outDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -864,7 +864,7 @@ test('tts-engine: Fish Audio Drama 3 官方契约、内联标签截断配平、�
     assert.equal(speechBody.text, '[超级自信地宣布] [笑] <whisper>爱音酱登场啦</whisper>');
     assert.equal(synthAnon.displayText, '爱音酱登场啦');
   } finally {
-    fs.rmSync(outDir, { recursive: true, force: true });
+    fs.rmSync(outDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-v2cfg-mask-test-'));
@@ -904,6 +904,6 @@ test('tts-engine: Fish Audio Drama 3 官方契约、内联标签截断配平、�
     assert.equal('fishApiKey' in (getResp?.config?.voice?.tts || {}), false);
     assert.equal(runtimeCfg.socialV2.voice.tts.fishApiKey, sampleKey);
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });

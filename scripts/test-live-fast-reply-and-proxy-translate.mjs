@@ -58,7 +58,7 @@ test('FastReplyLive-1: AgyApiClient.emitLive 自动继承精确 turnId 并同步
     assert.equal(received.length, 2);
     unsub();
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

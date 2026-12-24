@@ -17,7 +17,7 @@ import { safeFetchBuffer } from '../safe-fetch.js';
 import { DEFAULT_MAX_EXTRACT_VIDEO_BYTES, sniffVideoContainer } from '../social-video-extractor.js';
 import { getImageDimensions, mimeFromBuffer } from './media-pipeline.js';
 import { resolveAudioProcessing } from '../send-voice-lib.js';
-import { normalizeTtsConfig, stripTtsPerformanceMarkup, synthesizeSpeech } from '../tts-engine.js';
+import { normalizeTtsConfig, prewarmSpeechSynthesis, stripTtsPerformanceMarkup, synthesizeSpeech } from '../tts-engine.js';
 import { createAutoVoiceAbortError, hasRecentCrossChannelEcho } from './outbound-reply-pipeline.js';
 import {
   buildResearchPrompt,
@@ -378,6 +378,38 @@ export function createMediaAndVoiceActions(deps) {
         markedCount: readRes.markedCount,
       };
     }
+  }
+
+  async function prewarmAutoVoiceV2(key, text, { instructions = '', fetchImpl = undefined } = {}) {
+    const ttsCfg = normalizeTtsConfig(cfg.socialV2?.voice?.tts ?? {});
+    if (!ttsCfg.enabled) return { ok: false, reason: 'tts_disabled' };
+    const rawText = stripHiddenProactiveTags(String(text ?? '').trim());
+    if (!rawText) return { ok: false, reason: 'empty_text' };
+    const safeText = redactKnownTokensOnly(rawText);
+    const auditVoice = shouldAuditKey(key);
+    const runVoiceGuard = (val) => (typeof evaluateReplyGuard === 'function'
+      ? evaluateReplyGuard(val, { shouldAudit: auditVoice, hasKnownTokenFragment })
+      : { allowed: !auditVoice || !hasKnownTokenFragment(val), reason: 'token_fragment' });
+    const textGuard = runVoiceGuard(safeText);
+    if (!textGuard.allowed || (auditVoice && SENSITIVE_RE.test(safeText))) {
+      return { ok: false, reason: 'guard_blocked' };
+    }
+    const rawInst = typeof instructions === 'string' ? instructions.trim().slice(0, 300) : '';
+    const safeInst = rawInst ? redactKnownTokensOnly(rawInst) : '';
+    if (safeInst && (!runVoiceGuard(safeInst).allowed || (auditVoice && SENSITIVE_RE.test(safeInst)))) {
+      return { ok: false, reason: 'inst_guard_blocked' };
+    }
+    const activeRoleName = typeof resolveSessionRole === 'function' ? String(resolveSessionRole(key) || '').trim() : '';
+    const cacheDir = path.join(STATE_DIR, 'voice-cache');
+    return prewarmSpeechSynthesis({
+      text: safeText,
+      config: ttsCfg,
+      roleName: activeRoleName,
+      instructions: safeInst,
+      cacheDir,
+      ...(typeof fetchImpl === 'function' ? { fetchImpl } : {}),
+      log,
+    });
   }
 
   function cleanTextForTtsFallback(raw) {
@@ -1291,6 +1323,7 @@ export function createMediaAndVoiceActions(deps) {
     verifyVoiceMessageSent,
     sendVoiceForV2,
     speakVoiceV2,
+    prewarmAutoVoiceV2,
     cleanTextForTtsFallback,
     rememberSelfSentMessageId,
     isSelfSentMessageId,

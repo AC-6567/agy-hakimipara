@@ -134,7 +134,7 @@ test('Issue #69 Part 1: separate plugin install dir + external dataDir + botAgyH
       assert.equal(dGen.decision, 'deny', `generate_image must deny ${forbiddenTarget}`);
     }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -249,6 +249,6 @@ test('Issue #69 Part 2: guard-hook.mjs permits scoped subagent send_message IPC 
     else process.env.QQ_CAT_DATA_DIR = prevDataDir;
     if (prevSelfKey === undefined) delete process.env.QQ_BRIDGE_SELF_KEY;
     else process.env.QQ_BRIDGE_SELF_KEY = prevSelfKey;
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });

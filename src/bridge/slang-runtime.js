@@ -346,7 +346,7 @@ export function createSlangRuntime({
     if (content === q) return 5;
     if (content.startsWith(q)) return 4;
     if (content.includes(q)) return 3;
-    if (content.length >= 2 && q.includes(content)) return 2;
+    if (content.length >= 1 && q.includes(content)) return 2;
     if (meaning.includes(q) || usage.includes(q) || example.includes(q)) return 1;
     return 0;
   }
@@ -359,7 +359,7 @@ export function createSlangRuntime({
     );
     if (isExplicitSearch) {
       const q = String(opts.query ?? '').trim().toLowerCase();
-      const max = Math.max(1, Math.min(500, Number(opts.limit) || 200));
+      const max = Math.max(1, Math.min(2000, Number(opts.limit) || 200));
       return getSlangEntries()
         .map((e, idx) => ({ e, idx, score: scoreSlangQueryMatch(e, q) }))
         .filter(({ e, score }) => e && e.status === SLANG_STATUS.CONFIRMED && e.content && e.meaning && slangScopeVisible(e.scope, currentKey) && score > 0)

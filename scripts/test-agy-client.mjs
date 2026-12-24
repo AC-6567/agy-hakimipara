@@ -254,7 +254,7 @@ try {
       }
       assert.equal(parent[key], 'false'); // no effect on terminals or future manual updates
     } finally {
-      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     }
   });
 
@@ -2885,5 +2885,5 @@ process.stdin.on('end', () => {
 
   console.log(`\nAll ${passed} agy-client tests passed!`);
 } finally {
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
 }

@@ -198,7 +198,7 @@ for (const sandbox of [true, false])
       assert.equal((await status()).state, null);
     } finally {
       await mgr.close();
-      fs.rmSync(tmp, { recursive: true, force: true });
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     }
   });
 
@@ -260,6 +260,6 @@ test('商店正式安装检查最低版本，在线升级保留旧手记和心�
     assert.ok((await mgr.runAction(id, 'example', {})).result.state.dream);
   } finally {
     await mgr.close();
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });

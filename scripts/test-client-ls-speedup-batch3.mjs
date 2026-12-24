@@ -210,7 +210,7 @@ test('Batch3-1: client-ls 轮询热路径 GetConversation + GetCascadeTrajectory
     assert.equal(getConv501Calls, 1, `501 ConversationService 应仅探测 1 次即永久记忆短路，实测调用 ${getConv501Calls} 次`);
     assert.ok(getTrajCalls >= 2, `GetCascadeTrajectory 应继续正常轮询，实测 ${getTrajCalls} 次`);
   } finally {
-    await fs.promises.rm(tmpHome, { recursive: true, force: true });
+    await fs.promises.rm(tmpHome, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -809,7 +809,7 @@ test('Batch3-4: probeClientLsSpeedupHealth + /api/system/client-ls-speedup 路�
       assert.ok(html.includes(`data-cls-fp="${fpKey}"`), `console.html 必须包含开关 data-cls-fp="${fpKey}"`);
     }
   } finally {
-    await fs.promises.rm(tmpHome, { recursive: true, force: true });
+    await fs.promises.rm(tmpHome, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -1048,7 +1048,7 @@ test('Batch 3+ Multi-profile HOME: probeClientLsSpeedupHealth ascends to shared 
     assert.equal(probe.slimActive, true);
     assert.equal(probe.mcpToolCount, 44);
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

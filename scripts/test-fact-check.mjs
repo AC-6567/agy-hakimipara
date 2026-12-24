@@ -237,7 +237,7 @@ async function runStoreAndRoutesTests() {
 
     console.log('PASS: Fact-Check (Hakimi Qiuzhen) trigger, fingerprint cache, directive & admin routes tests');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 }
 

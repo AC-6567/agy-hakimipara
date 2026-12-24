@@ -54,7 +54,7 @@ if (args.includes('--status')) {
 
 if (args.includes('--unpin')) {
   if (fs.existsSync(manifestPath)) fs.unlinkSync(manifestPath);
-  if (fs.existsSync(pinnedDir)) fs.rmSync(pinnedDir, { recursive: true, force: true });
+  if (fs.existsSync(pinnedDir)) fs.rmSync(pinnedDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   console.log('[pin-agy] ✅ 已移除 agy CLI 锁版，将恢复自动跟随系统 PATH');
   process.exit(0);
 }

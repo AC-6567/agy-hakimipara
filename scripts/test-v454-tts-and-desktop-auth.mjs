@@ -97,7 +97,7 @@ test('Issue #189: OpenAI TTS openaiPreserveMarkup defaults to false and optional
     assert.equal(/\[sigh\]|<soft>|\[chuckle\]/.test(resPreserved.displayText), false, 'displayText 仍必须自动剥离表演标签');
     assert.match(resPreserved.displayText, /真是拿你没办法呀.*快去休息吧/);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -210,7 +210,7 @@ test('Issue #191: DashScope native TTS engine config masking, URL download witho
       /内网|回环|拒绝/,
     );
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

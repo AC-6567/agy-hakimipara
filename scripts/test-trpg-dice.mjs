@@ -294,7 +294,7 @@ async function runStoreAndRoutesTests() {
 
     console.log('PASS: TRPG dice engine, CoC7 judgement, persistent sheets/initiative & routes tests');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 }
 

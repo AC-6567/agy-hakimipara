@@ -247,7 +247,7 @@ test('StickerStore-2: PAX UTF-8 tar.gz 构建、下载安装、pack-meta 自动�
     assert.equal(forbidHakimi.status, 400);
   } finally {
     clearOfficialStickerCatalogCache();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -311,7 +311,7 @@ test('StickerStore-3: performOnlineUpdate 从旧版升级时自动清理插件�
     assert.equal(fs.existsSync(path.join(prodDir, 'assets', 'stickers', 'hakimi', '01.png')), true);
     assert.equal(fs.existsSync(path.join(userDataDir, 'user_kept.png')), true);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -359,6 +359,6 @@ test('发送表情共享冷启动和缓存，逐次校验可见性与权限，�
     await Promise.all([runtime.syncStickerLibrary(true), runtime.syncStickerLibrary(true, { afterMutation: true })]);
     assert.equal(calls, 5);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });

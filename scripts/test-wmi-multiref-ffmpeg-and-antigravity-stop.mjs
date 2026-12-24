@@ -118,7 +118,7 @@ test('Windows NCM process hook uses lightweight Get-Process polling without spaw
     assert.equal(pollSpawnCount, countAfterStop, 'stopProcessHook must stop further polling');
   } finally {
     mgr.stopProcessHook();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -204,7 +204,7 @@ test('Multi-ref image edit: sends single image field for 1 ref, image[] for 2+ r
     assert.deepEqual(attempts[1], { imageCount: 1, imageArrayCount: 0 });
     assert.equal(resFallback.usedReferenceCount, 1);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -280,7 +280,7 @@ test('Windows FFmpeg: double-slash normalization, whale-girl imageio_ffmpeg auto
     assert.equal(cfg.socialV2.voice.ffmpegPath, synced);
   } finally {
     resetFfmpegProbeCache();
-    fs.rmSync(tmpHome, { recursive: true, force: true });
+    fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

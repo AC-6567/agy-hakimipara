@@ -99,7 +99,7 @@ test('Social Energy Fix 1: 群聊高频刷屏潜水 (consumeEnergy:false) 零消
     });
     assert.equal(gateAfterRecovery.allowWake, true, '回血后主动找主人门卫必须放行');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -139,7 +139,7 @@ test('Social Energy Fix 2: 群聊就算真实高频插话 100 轮也保留 25% �
     const wakeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge', 'wake-prompt-and-scheduler.js'), 'utf8');
     assert.match(wakeSrc, /recordChatInteraction\?\.\(\{\s*scope:\s*key,\s*userText:\s*plainContent\s*\|\|\s*textContent,\s*consumeEnergy:\s*false/);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

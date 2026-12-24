@@ -174,7 +174,7 @@ test('Issue #214-3: parseV2FastEnvelope extracts tone attribute and Mux forwards
       '带着刚睡醒的软糯鼻音小声撒娇，尾音微微上扬',
     );
   } finally {
-    fs.rmSync(tmpCache, { recursive: true, force: true });
+    fs.rmSync(tmpCache, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 
   // End-to-end Mux turn: pre-rolled st._pendingAutoVoicePlan is consumed ONCE (no double-roll even if mux rng returns 0.99!)

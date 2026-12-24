@@ -260,7 +260,7 @@ export function createMuxPendingAndNoticeHelpers({
       if (c === kw) return 5;
       if (c.startsWith(kw)) return 4;
       if (c.includes(kw)) return 3;
-      if (c.length >= 2 && kw.includes(c)) return 2;
+      if (c.length >= 1 && kw.includes(c)) return 2;
       if (m.includes(kw) || u.includes(kw) || ex.includes(kw)) return 1;
       return 0;
     };

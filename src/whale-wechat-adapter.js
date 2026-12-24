@@ -28,7 +28,7 @@ import {
 import { buildSuspectedMemeTurnHint, detectSuspectedMeme } from './meme-suspect.js';
 import { SENSITIVE_RE } from './sensitive.js';
 import { handleTrpgCommand } from './trpg-dice.js';
-import { executeHostLookupAsync, parseV2FastEnvelope } from './v2-hybrid-speedup.js';
+import { executeHostLookupAsync, extractSafeSentencePrefix, parseV2FastEnvelope } from './v2-hybrid-speedup.js';
 import { isExternalChatBackendMode } from './external-chat-backend.js';
 import { lookupMemeOnline } from './web-search.js';
 import { createWhaleBridgeLauncher } from './whale-bridge-launcher.js';
@@ -52,9 +52,10 @@ import {
 } from './whale/id-store-and-config.js';
 import { createWhaleOutboxAndTransport } from './whale/outbox-and-transport.js';
 import {
+  applyWhaleFollowUpPromptDiet,
   dispatchWhaleExtensionInbound,
   extractInboundWebhookImages,
-  extractVisionImageCandidate,
+  handleWhaleVisionDescribeRequest,
   tryHandleWhaleOwnerAdminCommand,
 } from './whale/extension-and-admin-dispatch.js';
 
@@ -322,6 +323,7 @@ export function createWhaleWeChatAdapter({
     enqueueFileSend,
     findOutboxMatchedRecord,
     handleOutboxHttpRoutes,
+    closeOutboxWaiters,
     virtualOneBotTransport,
   } = createWhaleOutboxAndTransport({
     idStore,
@@ -422,9 +424,20 @@ export function createWhaleWeChatAdapter({
           onDelta: ({ fullText }) => {
             if (earlyResolved || !fullText) return;
             const delimIdx = fullText.indexOf('||');
-            if (delimIdx <= 0) return;
-            const rawPrefix = fullText.slice(0, delimIdx);
-            const firstRaw = rawPrefix.trim();
+            let rawPrefix = '';
+            let firstRaw = '';
+            if (delimIdx > 0) {
+              rawPrefix = fullText.slice(0, delimIdx);
+              firstRaw = rawPrefix.trim();
+            } else if (opts?.allowSentenceSplit !== false) {
+              const trimmedLead = fullText.trimStart();
+              if (!trimmedLead || trimmedLead.startsWith('<') || /^\[silent\]/i.test(trimmedLead)) return;
+              const sentPrefix = extractSafeSentencePrefix(trimmedLead, { minFirstChars: 8, minTrailingChars: 6 });
+              if (!sentPrefix || !trimmedLead.startsWith(sentPrefix)) return;
+              const leadWsLen = fullText.length - trimmedLead.length;
+              rawPrefix = fullText.slice(0, leadWsLen + sentPrefix.length);
+              firstRaw = sentPrefix;
+            }
             if (!firstRaw) return;
             const acceptedBubble = onFirstBubble(firstRaw);
             if (acceptedBubble) {
@@ -534,8 +547,7 @@ export function createWhaleWeChatAdapter({
       deferSave: true,
     });
     if (groupUpsert?.dirty || senderUpsert.dirty) {
-      idStore.flush();
-      mergeSyncedWechatContactsIntoHost();
+      scheduleContactsFlush();
     }
 
     const activeChatRecord = isGroup ? groupUpsert.record : senderUpsert.record;
@@ -1044,11 +1056,7 @@ export function createWhaleWeChatAdapter({
           : '';
 
         const st = getSocialV2State(sessionKey);
-        const recentSlice = Array.isArray(st?.recentMessages) ? st.recentMessages.slice(-10, -1) : [];
-        const historyLines = recentSlice.map((m) => {
-          const who = m.isSelf ? '【你】' : (m.isOwner ? '[主人]' : sanitizeUntrustedText(m.sender || '群友'));
-          return `- ${who}：${truncateText(sanitizeUntrustedText(String(m.plain || m.text || '')), 140)}`;
-        }).join('\n');
+        const rawRecentSlice = Array.isArray(st?.recentMessages) ? st.recentMessages.slice(-10, -1) : [];
 
         const quoteNote = body.reply_to_name
           ? `（引用了 ${sanitizeUntrustedText(String(body.reply_to_name))} 的消息）`
@@ -1071,9 +1079,27 @@ export function createWhaleWeChatAdapter({
             + '严禁许下“稍等我去查/马上帮你画”等无法当场完成的空头承诺；若判断无需接话请只输出 [SILENT]。',
         ].join('');
 
+        const dietOut = applyWhaleFollowUpPromptDiet({
+          st,
+          enabled: cfg.socialV2?.fastPath?.promptDiet !== false,
+          convId: String(ctxStats?.conversationId || '').trim(),
+          isFreshConv,
+          rotated: Boolean(rot?.rotated),
+          turnNum,
+          sqliteBlock,
+          sharedBlock,
+          recentSlice: rawRecentSlice,
+          fullActionSyntaxNote: actionSyntaxNote,
+          stickerHintLine,
+        });
+        const historyLines = dietOut.recentSlice.map((m) => {
+          const who = m.isSelf ? '【你】' : (m.isOwner ? '[主人]' : sanitizeUntrustedText(m.sender || '群友'));
+          return `- ${who}：${truncateText(sanitizeUntrustedText(String(m.plain || m.text || '')), 140)}`;
+        }).join('\n');
+
         const wxMemeDetection = detectSuspectedMeme({
           unreadMessages: [{ plain: promptUserText, isSelf: false }],
-          recentMessages: recentSlice.slice(-4),
+          recentMessages: rawRecentSlice.slice(-4),
           isPrivate: !isGroup,
           isOwner: Boolean(isOwnerPrivate),
           directedWake: !isGroup || Boolean(isAddressed),
@@ -1086,9 +1112,9 @@ export function createWhaleWeChatAdapter({
         // 每分钟跳变的陪伴时钟 [compLine, schedLine] 与当轮输入置于最尾部，最大化 KV Cache 命中率。
         const fullPrompt = [
           roleSection,
-          actionSyntaxNote,
-          sharedBlock ? sharedBlock.trim() : '',
-          sqliteBlock,
+          dietOut.actionSyntaxNote,
+          dietOut.sharedBlock,
+          dietOut.sqliteBlock,
           historyLines ? `【近期对话上下文】\n${historyLines}` : '',
           [compLine, schedLine].filter(Boolean).join('\n'),
           tabletopAiDirective,
@@ -1146,10 +1172,10 @@ export function createWhaleWeChatAdapter({
               let slicedByDelimiter = false;
               if (earlyRawPrefix && rawStr.startsWith(earlyRawPrefix)) {
                 const afterPrefix = rawStr.slice(earlyRawPrefix.length);
-                const delimMatch = /^\s*\|\|([\s\S]*)$/.exec(afterPrefix);
-                if (delimMatch) {
-                  slicedByDelimiter = true;
-                  const tailParsed = parseWhaleModelReply(delimMatch[1]);
+                const tailSource = afterPrefix.replace(/^\s*\|\|/, '').trim();
+                slicedByDelimiter = true;
+                if (tailSource) {
+                  const tailParsed = parseWhaleModelReply(tailSource);
                   tailBubbles = tailParsed.bubbles
                     .map((b) => redactKnownTokensOnly(b).trim())
                     .filter((b) => Boolean(b && !isTextSensitive(b)));
@@ -1443,53 +1469,8 @@ export function createWhaleWeChatAdapter({
     }
   }
 
-  async function handleVisionRequest(body, { isLoopback = false } = {}) {
-    const now = Date.now();
-    while (visionRateTimestamps.length > 0 && now - visionRateTimestamps[0] > 60_000) {
-      visionRateTimestamps.shift();
-    }
-    if (visionRateTimestamps.length >= 45) {
-      return { status: 429, payload: { ok: false, code: 'rate_limited', error: '识图请求过于频繁' } };
-    }
-    const parsedImg = extractVisionImageCandidate(body, { isLoopback });
-    if (!parsedImg.ok) {
-      return {
-        status: parsedImg.status || 400,
-        payload: { ok: false, code: parsedImg.code || 'invalid_image', error: parsedImg.error || '无效图片数据' },
-      };
-    }
-    const { buf, fmt } = parsedImg;
-    visionRateTimestamps.push(now);
-
-    if (typeof describeImageFn !== 'function') {
-      return { status: 200, payload: { ok: false, code: 'vision_unavailable', error: '当前未配置辅助视觉模型' } };
-    }
-    try {
-      const prompt = String(body?.prompt || '简短描述这张微信图片或表情包的主体、情绪和文字，看不清请直说。').slice(0, 400);
-      const desc = await describeImageFn({
-        base64: buf.toString('base64'),
-        mimeType: fmt.mime,
-        prompt,
-        sha256: createHash('sha256').update(buf).digest('hex'),
-      });
-      const text = String(desc || '').trim().slice(0, 1200);
-      if (!text) {
-        return { status: 200, payload: { ok: false, code: 'vision_empty_content', error: '视觉模型未返回描述' } };
-      }
-      return {
-        status: 200,
-        payload: {
-          ok: true,
-          text,
-          description: text,
-          caption: text,
-          result: text,
-        },
-      };
-    } catch (err) {
-      return { status: 200, payload: { ok: false, code: 'vision_error', error: String(err?.message ?? err).slice(0, 160) } };
-    }
-  }
+  const handleVisionRequest = (body, { isLoopback = false } = {}) =>
+    handleWhaleVisionDescribeRequest(body, { isLoopback, visionRateTimestamps, describeImageFn });
 
   async function handleHttpRequest(req, res, urlObj, { readBody, sendJson, isLoopback = false }) {
     const pathname = String(urlObj?.pathname || '').replace(/\/+$/, '') || '/';
@@ -1598,10 +1579,7 @@ export function createWhaleWeChatAdapter({
         if (isGroup) syncedGroups += 1;
         else syncedFriends += 1;
       }
-      if (anyDirty) {
-        idStore.flush();
-      }
-      mergeSyncedWechatContactsIntoHost();
+      flushPendingContactsSync(anyDirty);
       runtimeState.lastContactsSyncAt = Date.now();
       const counts = idStore.counts();
       log(`[whale-wechat] 已同步微信 4.x 联系人：本次 ${syncedGroups} 个群 / ${syncedFriends} 位好友（累计映射 ${counts.groups} 群 / ${counts.friends} 好友）`);
@@ -1813,6 +1791,30 @@ export function createWhaleWeChatAdapter({
     return handleOutboxHttpRoutes(req, urlObj, pathname, wCfg, { res, readBody, sendJson, isLoopback });
   }
 
+  let contactsFlushTimer = null;
+  function flushPendingContactsSync(forceFlush = false) {
+    const hadPending = Boolean(contactsFlushTimer);
+    if (contactsFlushTimer) {
+      clearTimeout(contactsFlushTimer);
+      contactsFlushTimer = null;
+    }
+    if (hadPending || forceFlush) {
+      idStore.flush();
+    }
+    mergeSyncedWechatContactsIntoHost();
+  }
+  function scheduleContactsFlush(delayMs = 250) {
+    if (contactsFlushTimer) return;
+    contactsFlushTimer = setTimeout(() => {
+      contactsFlushTimer = null;
+      try {
+        idStore.flush();
+        mergeSyncedWechatContactsIntoHost();
+      } catch {}
+    }, delayMs);
+    contactsFlushTimer.unref?.();
+  }
+
   function requestContactsRefresh() {
     const reqId = `refresh_${Date.now().toString(36)}`;
     runtimeState.pendingContactsRefresh = { id: reqId, requestedAt: Date.now() };
@@ -1898,6 +1900,8 @@ export function createWhaleWeChatAdapter({
   }
 
   async function stopAll() {
+    try { flushPendingContactsSync(); } catch {}
+    try { closeOutboxWaiters(); } catch {}
     await Promise.allSettled([
       launcher.stop(),
       stopDedicatedServer(),

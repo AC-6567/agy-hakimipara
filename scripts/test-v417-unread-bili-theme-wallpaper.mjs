@@ -410,7 +410,7 @@ test('Fix #5A: Web wallpaper capability static hosting, z-index:-1 CSS fix, secu
       sidecarServer.close();
     }
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

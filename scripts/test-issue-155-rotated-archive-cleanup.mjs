@@ -155,6 +155,6 @@ test('AgyApiClient: 换新后登记 rotatedArchiveIds 并按 FIFO 精准修剪�
     });
     assert.deepEqual(reloaded._sessions.get(sessionId).rotatedArchiveIds, ['conv-3']);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });

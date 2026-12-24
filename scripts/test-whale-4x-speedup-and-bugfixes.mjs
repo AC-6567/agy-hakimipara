@@ -561,6 +561,7 @@ test('Speedup 2 & Speedup 3: 微信 4.x 入站预热、前缀缓存友好提示�
 
 test('Speedup 5a & 架构瘦身水位: Python 托管桥采用 0.35s/2.0s 自适应轮询且四大核心模块保留充足行数余量', () => {
   const pyCode = buildHakimiBridgeBootstrapPy();
+  assert.ok(pyCode.includes('/api/wechat/whale/bridge-actions/due?waitMs=10000'));
   assert.ok(pyCode.includes('active_until = time.monotonic() + 30.0'));
   assert.ok(pyCode.includes('time.sleep(0.35 if time.monotonic() < active_until else 2.0)'));
 

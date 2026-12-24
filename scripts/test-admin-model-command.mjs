@@ -166,7 +166,7 @@ test('createAdminModelCommandHandler 完整覆盖查看、列表、编号切模�
     assert.equal(saved.agy.model, 'gemini-4-neon-medium');
     assert.equal(saved.agy.effort, 'high');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

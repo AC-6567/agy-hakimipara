@@ -198,7 +198,7 @@ test('custom idiom dictionary upload, merge/replace, persistence, reset & admin 
     assert.equal(rst.out.obj.dictMeta.customEnabled, false);
     clearCustomIdiomDict(dictFile);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

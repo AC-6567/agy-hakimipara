@@ -348,7 +348,7 @@ try {
     segment?.mock.restore();
   }
 } finally {
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
 }
 
 console.log('✅ test-shared-memory: 全部跨端共享记忆隔离与互通测试通过');

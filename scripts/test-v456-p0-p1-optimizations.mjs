@@ -82,7 +82,7 @@ test('P0-2: install-manifest 单一事实源保证本地安装与 v4.5+ OTA 更�
       'v4.5.0+ OTA 暂存包缺失模块化文件时不得放行',
     );
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -343,7 +343,7 @@ test('社区反馈闭环: 自主按气氛发语音开关 (spontaneousSpeak)、�
     assert.equal(getOut?.config?.spontaneousSpeak, true);
     assert.equal(getOut?.autoVoice?.privateAutoVoiceProb, 0.35);
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 
   // 4) 控制台三端 UI 入口（总览跳转、人格工坊声线面板、发言模式功能中心）完整性校验
@@ -517,7 +517,7 @@ test('Issues #204 & #202: 拍一拍/系统通知不误触疑似梗 + hasLocalHit
     assert.equal(mgr.getMenuCatalog().filter((x) => x.builtin).length, 0, '关闭内置玩法后应实时从 menuCatalog 移除');
     await mgr.close();
   } finally {
-    fs.rmSync(tmpExtDir, { recursive: true, force: true });
+    fs.rmSync(tmpExtDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -587,7 +587,7 @@ test('Issues #165, #205 & #206: 同群多用户生图产物独立绑定 + 扩展
     assert.equal(verifyGeneratedImageResend({ file: fileB, key: 'group:90001', requesterUserIds: ['99999'], isOwner: true, now: nowBase + 4000 }).allowed, true, '管理员可跨任务补发');
   } finally {
     clearGeneratedImageTasksForTest();
-    fs.rmSync(tmpImgRoot, { recursive: true, force: true });
+    fs.rmSync(tmpImgRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 
   // 2) Issue #205: recordExtensionHistoryV2 同时写入 recentMessages 与 sqliteMemory.recordEvent
@@ -687,7 +687,7 @@ test('Issues #165, #205 & #206: 同群多用户生图产物独立绑定 + 扩展
     assert.equal(guard.allowed('private', '88888', loaded, 'qq'), true);
     assert.equal(guard.allowed('private', '77777', loaded, 'qq'), false);
   } finally {
-    fs.rmSync(tmpWlRoot, { recursive: true, force: true });
+    fs.rmSync(tmpWlRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 
   const fullConsoleHtml = assembleConsoleTemplate(path.join(ROOT, 'public', 'console.html'));

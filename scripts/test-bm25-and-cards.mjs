@@ -212,7 +212,7 @@ try {
     /不安全路径段|越界/,
   );
 } finally {
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
 }
 
 // ── 4. 私聊跨群记忆摘要（主人全群视野 vs 普通群友共同群强隔离） ──────────────

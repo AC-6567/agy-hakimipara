@@ -106,7 +106,7 @@ test('Fix 3: 桌宠上游更新器支持 raw -> jsDelivr -> GitHub API Blob 多�
     assert.equal(res.reason, 'network', 'fetch failed / ETIMEDOUT 必须归类为 network 而非误报 install_failed');
     assert.ok(failLogs.some((l) => l.includes('ETIMEDOUT')), '失败日志应保留 error.cause 根因代码');
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

@@ -458,7 +458,7 @@ test('跨平台显式命名空间：QQ/微信同数字 ID 撞号不混淆、重�
     assert.equal(contactCompositeKey('wechat', '800000001'), 'wechat:800000001');
     assert.ok(SUPPORTED_PLATFORMS.includes('qq') && SUPPORTED_PLATFORMS.includes('wechat'));
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -544,7 +544,7 @@ test('updater 嵌套 Windows junction 防护：更新成功与 finalize 失败�
     assert.equal(fs.realpathSync.native(junctionPath).toLowerCase(), fs.realpathSync.native(externalDir).toLowerCase(), '回滚后 roles/profile junction 仍应完好');
     assert.ok(Array.isArray(rollbackErr.skippedProtected) && rollbackErr.skippedProtected.some((x) => x.rel === 'roles/profile'));
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -668,7 +668,7 @@ test('ref-image-lib & routes: 本地画图参考图库上传校验、标签自�
     assert.equal(delRes.jsonOut?.removedFile, true);
     assert.equal(fs.existsSync(path.join(store.refDir, scarf.file)), false);
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -864,7 +864,7 @@ test('batch-1 bugfixes: launcher persistence, send-burst kaomoji, desktop shared
     assert.match(bridgeSrc, /const privTarget = convKey\('private',\s*event\.user_id,\s*incomingChannel\)/, 'TRPG 暗骰应使用与消息通道一致的带平台前缀 key');
     assert.match(bridgeSrc, /else if \(onebotHealth\.hint\)\s*\{\s*hint = onebotHealth\.hint;\s*\}/, 'onebotHealthSnapshot 应透出 onebotHealth.hint');
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

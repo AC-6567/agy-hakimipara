@@ -181,6 +181,6 @@ test('role-snapshots: 保存去重、数量裁剪、倒序列表、防路径穿�
     assert.equal(readRoleSnapshot(tmpRoot, '小猫', '../../etc/passwd'), null);
     assert.equal(readRoleSnapshot(tmpRoot, '小猫', 'nonexistent_id_123'), null);
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });

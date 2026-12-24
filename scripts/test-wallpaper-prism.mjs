@@ -163,7 +163,7 @@ test('Valve VDF 解析与 Steam 431960 创意工坊目录自动探测', () => {
     assert.equal(found.projectDirs.length, 1);
     assert.equal(found.projectDirs[0].source, 'defaultprojects');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -248,7 +248,7 @@ test('PKGV 归档 + LZ4 解压 + TEXB (RGBA8888 / DXT1 / DXT5 / 半透明遮罩�
     assert.equal(cachedBytes.readUInt32BE(16), 32);
     assert.equal(cachedBytes.readUInt32BE(20), 32);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -289,7 +289,7 @@ test('Web 网页壁纸自包含沙盒打包与目录围栏防穿越校验', () =
     assert.ok(bundled.includes('hakimi-web-ok'), '应内联项目内合法 JS');
     assert.ok(!bundled.includes('__LEAKED__'), '绝不能越界内联项目目录之外的文件');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -516,7 +516,7 @@ test('双模联动路由：Steam 5 种格式 + agy-wallpaper-prism 实时跟随 
     assert.equal(cleared.json.wallpaper.mode, 'none');
     assert.equal(cleared.json.wallpaper.customFolders.length, 1);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -617,6 +617,6 @@ test('Issue #55: 内嵌透明前景 PNG 真实 opaqueRatio 采样 + 同分辨率
     const outC = resolveScenePrimaryMedia({ _fs: { projectDir: tmp, previewAbs, scenePkgAbs: pkgC } }, path.join(tmp, 'cacheC'));
     assert.equal(outC?.filePath, previewAbs, '纯色底多碎片 Scene 缺少完整底图时应回退至完整预览图');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });

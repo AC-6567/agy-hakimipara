@@ -2,6 +2,7 @@
  * 微信 4.x 网关：管理员指令、入站多模态图片提取与扩展管理器（斜杠命令 + onMessage 钩子）分发器
  * (src/whale/extension-and-admin-dispatch.js)
  */
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -356,4 +357,95 @@ export async function dispatchWhaleExtensionInbound({
   }
 
   return { handled: false, extraPromptText };
+}
+
+export function applyWhaleFollowUpPromptDiet({
+  st,
+  enabled = true,
+  convId = '',
+  isFreshConv = false,
+  rotated = false,
+  turnNum = 1,
+  sqliteBlock = '',
+  sharedBlock = '',
+  recentSlice = [],
+  fullActionSyntaxNote = '',
+  stickerHintLine = '',
+} = {}) {
+  const cleanSqlite = String(sqliteBlock || '');
+  const cleanShared = String(sharedBlock || '').trim();
+  const baseRecent = Array.isArray(recentSlice) ? recentSlice : [];
+  const maxSeq = baseRecent.reduce((mx, m) => (Number.isSafeInteger(m?.seq) && m.seq > mx ? m.seq : mx), 0);
+  const canFollowUp = Boolean(enabled && st && typeof st === 'object' && convId && !isFreshConv && !rotated && turnNum > 1);
+  if (!st || typeof st !== 'object') {
+    return { sqliteBlock: cleanSqlite, sharedBlock: cleanShared, recentSlice: baseRecent, actionSyntaxNote: fullActionSyntaxNote, dietActive: false };
+  }
+  const prev = st._whalePromptDietCursor;
+  if (!canFollowUp || !prev || prev.convId !== convId) {
+    Object.defineProperty(st, '_whalePromptDietCursor', {
+      value: { convId, sqliteSig: cleanSqlite, sharedSig: cleanShared, skipCount: 0, lastSeq: maxSeq },
+      writable: true,
+      configurable: true,
+      enumerable: false,
+    });
+    return { sqliteBlock: cleanSqlite, sharedBlock: cleanShared, recentSlice: baseRecent, actionSyntaxNote: fullActionSyntaxNote, dietActive: false };
+  }
+  const canSkipMem = prev.skipCount < 3 && prev.sqliteSig === cleanSqlite && prev.sharedSig === cleanShared;
+  const filteredRecent = prev.lastSeq > 0
+    ? baseRecent.filter((m) => !Number.isSafeInteger(m?.seq) || m.seq > prev.lastSeq)
+    : baseRecent;
+  const compactSyntax = '延续上轮微信人设与短句回复协议（1~3条纯文本短句，多条用 || 分隔，禁 Markdown/空头承诺，无需接话只回 [SILENT]；末尾可选 [拍一拍]'
+    + (stickerHintLine ? ` 或 [表情:ID]，可用：${stickerHintLine}` : '')
+    + '）。';
+  st._whalePromptDietCursor = {
+    convId,
+    sqliteSig: cleanSqlite,
+    sharedSig: cleanShared,
+    skipCount: canSkipMem ? prev.skipCount + 1 : 0,
+    lastSeq: Math.max(prev.lastSeq || 0, maxSeq),
+  };
+  return {
+    sqliteBlock: canSkipMem ? '' : cleanSqlite,
+    sharedBlock: canSkipMem ? '' : cleanShared,
+    recentSlice: filteredRecent,
+    actionSyntaxNote: compactSyntax,
+    dietActive: true,
+  };
+}
+
+export async function handleWhaleVisionDescribeRequest(body, {
+  isLoopback = false,
+  visionRateTimestamps = [],
+  describeImageFn = null,
+} = {}) {
+  const now = Date.now();
+  while (visionRateTimestamps.length > 0 && now - visionRateTimestamps[0] > 60_000) visionRateTimestamps.shift();
+  if (visionRateTimestamps.length >= 45) {
+    return { status: 429, payload: { ok: false, code: 'rate_limited', error: '识图请求过于频繁' } };
+  }
+  const parsedImg = extractVisionImageCandidate(body, { isLoopback });
+  if (!parsedImg.ok) {
+    return {
+      status: parsedImg.status || 400,
+      payload: { ok: false, code: parsedImg.code || 'invalid_image', error: parsedImg.error || '无效图片数据' },
+    };
+  }
+  visionRateTimestamps.push(now);
+  if (typeof describeImageFn !== 'function') {
+    return { status: 200, payload: { ok: false, code: 'vision_unavailable', error: '当前未配置辅助视觉模型' } };
+  }
+  try {
+    const prompt = String(body?.prompt || '简短描述这张微信图片或表情包的主体、情绪和文字，看不清请直说。').slice(0, 400);
+    const desc = await describeImageFn({
+      base64: parsedImg.buf.toString('base64'),
+      mimeType: parsedImg.fmt.mime,
+      prompt,
+      sha256: createHash('sha256').update(parsedImg.buf).digest('hex'),
+    });
+    const text = String(desc || '').trim().slice(0, 1200);
+    if (!text) return { status: 200, payload: { ok: false, code: 'vision_empty_content', error: '视觉模型未返回描述' } };
+    return { status: 200, payload: { ok: true, text, description: text, caption: text, result: text } };
+  } catch (err) {
+    return { status: 200, payload: { ok: false, code: 'vision_error', error: String(err?.message ?? err).slice(0, 160) } };
+  }
 }

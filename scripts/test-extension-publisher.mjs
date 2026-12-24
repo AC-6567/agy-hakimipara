@@ -37,7 +37,7 @@ function createTempEnv(t) {
   });
   t.after(async () => {
     await mgr.close?.();
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   });
   return { root, extDir, stateDir, catalogDir, mgr };
 }

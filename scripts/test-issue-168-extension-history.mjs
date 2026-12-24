@@ -177,7 +177,7 @@ export default {
       assert.equal(c2.historySummary, undefined);
     } finally {
       await mgr.close();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     }
   }
 });

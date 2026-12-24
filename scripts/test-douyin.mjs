@@ -100,7 +100,7 @@ test('douyin-watch config & Beijing time window', () => {
 
 test('douyin-watch: 已关闭时点停止、空闲时退出桥接均不应暂停手动播放的视频', async (t) => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dy-idle-stop-'));
-  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
   const cfg = { douyin: { enabled: false } };
   let pauses = 0;
   const cdp = { pause: async () => { pauses += 1; } };
@@ -121,7 +121,7 @@ test('douyin-watch: 已关闭时点停止、空闲时退出桥接均不应暂停
 
 test('douyin-watch: 观看中丢失播放页，停止时不得为暂停重连或新开标签', async (t) => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dy-lost-page-'));
-  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
   const requests = [];
   const cdp = createDouyinCdpController({
     stateDir,
@@ -153,7 +153,7 @@ test('douyin-watch: 观看中丢失播放页，停止时不得为暂停重连或
 
 test('douyin-watch: 启动等待 ensureBrowserReady 或 play 期间收到停止请求时必须取消启动并暂停已开始的播放', async (t) => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dy-cancel-start-'));
-  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
   let playGate = Promise.withResolvers();
   let readyGate = Promise.withResolvers();
   let playCalls = 0;

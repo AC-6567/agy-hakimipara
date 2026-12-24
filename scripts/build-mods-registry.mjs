@@ -57,7 +57,7 @@ function collectDeterministicFiles(rootDir, currentDir = rootDir, out = []) {
 }
 
 function copyCleanExtensionTree(srcDir, dstDir) {
-  fs.rmSync(dstDir, { recursive: true, force: true });
+  fs.rmSync(dstDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   fs.mkdirSync(dstDir, { recursive: true });
   for (const [rel, buf] of collectDeterministicFiles(srcDir)) {
     const target = path.join(dstDir, ...rel.split('/'));
@@ -142,7 +142,7 @@ export function writeRegistryOutputDir(outDir, buildResult) {
   const resolvedOut = path.resolve(outDir);
   fs.mkdirSync(resolvedOut, { recursive: true });
   for (const sub of ['packages', 'extensions']) {
-    fs.rmSync(path.join(resolvedOut, sub), { recursive: true, force: true });
+    fs.rmSync(path.join(resolvedOut, sub), { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     fs.mkdirSync(path.join(resolvedOut, sub), { recursive: true });
   }
   fs.writeFileSync(path.join(resolvedOut, 'README.md'), buildRegistryReadme(buildResult.remoteIndex), 'utf8');
@@ -190,7 +190,7 @@ export async function buildModsRegistry({
   for (const ent of fs.readdirSync(srcRoot, { withFileTypes: true })) {
     if (!ent.isDirectory()) continue;
     if (isTestPlaceholderId(ent.name)) {
-      fs.rmSync(path.join(srcRoot, ent.name), { recursive: true, force: true });
+      fs.rmSync(path.join(srcRoot, ent.name), { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
       skippedPlaceholders.push({ id: ent.name, reason: 'pruned-from-src' });
     }
   }

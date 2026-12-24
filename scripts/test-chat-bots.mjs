@@ -71,7 +71,7 @@ test('independent sessions, scoped access, deduplication and cancellation', asyn
 
 test('admin API persists settings without returning tokens and rejects agent access', async t => {
   const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-bots-'));
-  t.after(() => fs.rmSync(ROOT, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(ROOT, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
   const scope = 'ext:bot~telegram:9:group:-1';
   let liveRates;
   const bots = { apply() {}, status: () => 'test', history: () => [{ sessionKey:scope, user:'3' }],
@@ -454,7 +454,7 @@ test('stickers stay within a session, support manual and keyword sending, reject
 
 test('Bot credentials migrate, survive restart, roll back and clear per platform', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bots-secret-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
   const deps = { readConfigObject, atomicWriteJson, botEntry: fakeVault() };
   for (const [key, initial] of [['telegram', tg], ['discord', dc]]) {
     const file = path.join(dir, key + '-bot.json');
@@ -474,7 +474,7 @@ test('Bot credentials migrate, survive restart, roll back and clear per platform
 
 test('unavailable credential store blocks saving without exposing secrets', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bots-offline-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
   const file = path.join(dir, 'telegram-bot.json');
   const store = botConfigStore({ readConfigObject, atomicWriteJson, botEntry() { throw Error(token); } });
   assert.throws(() => store.save(file, tg), e => !e.message.includes(token));

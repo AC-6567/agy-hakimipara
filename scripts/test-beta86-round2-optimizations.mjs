@@ -534,5 +534,5 @@ try {
 
   console.log(`\nAll ${passed} v3.5.0-beta.86 Round-2 optimization tests passed!`);
 } finally {
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
 }

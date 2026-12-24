@@ -268,7 +268,7 @@ test('会话增量保存合并脏键，退出刷盘，同数量替换和重启�
   t.after(() => {
     globalThis.__qqCatFlushSocialV2State = prev;
     db.close();
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   });
   const make = () => ({ recentMessages: [], unread: [], wakeTimes: [], sendTimes: [] });
   const a = 'qq:group:1', b = 'qq:group:2', c = 'qq:group:3';
@@ -672,7 +672,7 @@ test('Perf26 自动发现 Client-LS 后立即按原优先级放行一个前台�
   const path = await import('node:path');
   const os = await import('node:os');
   const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'perf26-auto-'));
-  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
   const dir = path.join(homeDir, ['.', 'ge', 'mini'].join(''), 'antigravity', 'daemon');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'ls_perf.json'), JSON.stringify({

@@ -1870,6 +1870,47 @@ function schedulePruneVoiceCacheAsync(cacheDir, maxAgeMs = 86_400_000, maxFiles 
   return true;
 }
 
+const TTS_SYNTH_DEDUP_TTL_MS = 30_000;
+const TTS_SYNTH_DEDUP_MAX_ENTRIES = 24;
+const TTS_SYNTH_DEDUP_MAX_BYTES = 1_572_864;
+const recentTtsSynthInFlight = new Map();
+const recentTtsSynthBuffers = new Map();
+
+function lookupRecentTtsSynthBuffer(dedupKey, now = Date.now()) {
+  if (!dedupKey) return null;
+  const hit = recentTtsSynthBuffers.get(dedupKey);
+  if (!hit) return null;
+  if (now - hit.at > TTS_SYNTH_DEDUP_TTL_MS || !Buffer.isBuffer(hit.buffer) || !hit.buffer.length) {
+    recentTtsSynthBuffers.delete(dedupKey);
+    return null;
+  }
+  return hit;
+}
+
+function rememberRecentTtsSynthBuffer(dedupKey, entry, now = Date.now()) {
+  if (!dedupKey || !Buffer.isBuffer(entry?.buffer) || !entry.buffer.length || entry.buffer.length > TTS_SYNTH_DEDUP_MAX_BYTES) return;
+  recentTtsSynthBuffers.delete(dedupKey);
+  recentTtsSynthBuffers.set(dedupKey, { ...entry, at: now });
+  while (recentTtsSynthBuffers.size > TTS_SYNTH_DEDUP_MAX_ENTRIES) {
+    const oldest = recentTtsSynthBuffers.keys().next().value;
+    if (oldest === undefined) break;
+    recentTtsSynthBuffers.delete(oldest);
+  }
+}
+
+/**
+ * 流式闭合早期预合成：在模型刚吐出完整单泡 `<cat-reply>...</cat-reply>` 时提前发起非阻塞合成，
+ * 与回合收尾共享同一在途 Promise / 30s 内存音频缓冲，零重复发起第二次网络 TTS 请求。
+ */
+export async function prewarmSpeechSynthesis(opts = {}) {
+  try {
+    const res = await synthesizeSpeech({ ...opts, signal: null });
+    return { ok: Boolean(res?.ok), prewarmed: true, filePath: res?.filePath || '', engineUsed: res?.engineUsed || '' };
+  } catch (err) {
+    return { ok: false, prewarmed: false, error: err?.message ?? String(err) };
+  }
+}
+
 /**
  * 统一语音合成入口：清洗口语文本 → 解析角色专属声线与严格防串音策略 → 调用指定 TTS 引擎 → 落盘缓存文件。
  */
@@ -1899,20 +1940,19 @@ export async function synthesizeSpeech({
   }
   const displayText = preserveMarkup ? (stripTtsPerformanceMarkup(cleanText) || cleanText) : cleanText;
 
+  const synthDedupKey = buildShortPhraseTtsCacheKey({
+    engine: cfg.engine,
+    voice: cfg.voice || cfg.doubaoVoice || cfg.doubaoVoiceType || cfg.openaiVoice || cfg.fishVoiceId || cfg.fishReferenceId || cfg.dashscopeVoice || cfg.googlecloudVoice || cfg.googlecloudVoiceName || cfg.breezeVoiceId || cfg.breezeVoice || '',
+    rate: cfg.engine === 'dashscope' ? String(cfg.dashscopeRate ?? 1) : cfg.rate,
+    pitch: cfg.engine === 'dashscope' ? String(cfg.dashscopePitch ?? 1) : cfg.pitch,
+    roleName: resolvedRole.roleName || '',
+    instructions: cleanInst || (cfg.engine === 'dashscope' ? cfg.dashscopeInstruction : ''),
+    model: cfg.geminiModel || cfg.openaiModel || cfg.dashscopeModel || '',
+    refAudio: cfg.gptsovitsRefAudio || '',
+    cleanText,
+  });
   const shortCacheEnabled = config?.shortPhraseCache !== false && isEligibleShortPhraseForTtsCache(cleanText);
-  const shortCacheKey = shortCacheEnabled
-    ? buildShortPhraseTtsCacheKey({
-        engine: cfg.engine,
-        voice: cfg.voice || cfg.doubaoVoice || cfg.doubaoVoiceType || cfg.openaiVoice || cfg.fishVoiceId || cfg.fishReferenceId || cfg.dashscopeVoice || cfg.googlecloudVoice || cfg.googlecloudVoiceName || cfg.breezeVoiceId || cfg.breezeVoice || '',
-        rate: cfg.engine === 'dashscope' ? String(cfg.dashscopeRate ?? 1) : cfg.rate,
-        pitch: cfg.engine === 'dashscope' ? String(cfg.dashscopePitch ?? 1) : cfg.pitch,
-        roleName: resolvedRole.roleName || '',
-        instructions: cleanInst || (cfg.engine === 'dashscope' ? cfg.dashscopeInstruction : ''),
-        model: cfg.geminiModel || cfg.openaiModel || cfg.dashscopeModel || '',
-        refAudio: cfg.gptsovitsRefAudio || '',
-        cleanText,
-      })
-    : '';
+  const shortCacheKey = shortCacheEnabled ? synthDedupKey : '';
   if (shortCacheKey) {
     const cachedHit = lookupShortPhraseTtsCache(shortCacheKey, { cacheDir });
     if (cachedHit) {
@@ -1939,35 +1979,72 @@ export async function synthesizeSpeech({
 
   let result = null;
   let engineUsed = cfg.engine;
-  if (cfg.engine === 'edge') {
-    try {
-      result = await synthesizeEdgeTts(cleanText, { voice: cfg.voice, rate: cfg.rate, pitch: cfg.pitch, signal });
-    } catch (edgeErr) {
-      if (isTtsAbortError(edgeErr, signal) || !cfg.fallbackToSystem) throw edgeErr;
-      log(`[tts] Edge-TTS 失败（${edgeErr?.message ?? edgeErr}），回退系统语音兜底…`);
-      result = await synthesizeSystemTts(cleanText, cacheDir, { signal });
-      engineUsed = 'system';
-    }
-  } else if (cfg.engine === 'doubao') {
-    result = await synthesizeDoubaoTts(cleanText, cfg, fetchImpl, { signal });
-  } else if (cfg.engine === 'system') {
-    result = await synthesizeSystemTts(cleanText, cacheDir, { signal });
-  } else if (cfg.engine === 'gemini') {
-    result = await synthesizeGeminiTts(cleanText, cfg, fetchImpl, { signal });
-  } else if (cfg.engine === 'googlecloud') {
-    result = await synthesizeGoogleCloudTts(cleanText, cfg, fetchImpl, { signal });
-  } else if (cfg.engine === 'breeze') {
-    result = await synthesizeBreezeTts(cleanText, cfg, fetchImpl, { signal });
-  } else if (cfg.engine === 'fish') {
-    result = await synthesizeFishDrama3(cleanText, cfg, fetchImpl, { signal });
-  } else if (cfg.engine === 'dashscope') {
-    result = await synthesizeDashscopeTts(cleanText, cfg, fetchImpl, { signal });
-  } else if (cfg.engine === 'openai') {
-    result = await synthesizeOpenAiTts(cleanText, cfg, fetchImpl, { signal });
-  } else if (cfg.engine === 'gptsovits') {
-    result = await synthesizeGptSovitsTts(cleanText, cfg, fetchImpl, { signal });
+  const recentBufHit = lookupRecentTtsSynthBuffer(synthDedupKey);
+  if (recentBufHit) {
+    result = { buffer: recentBufHit.buffer, ext: recentBufHit.ext, mimeType: recentBufHit.mimeType };
+    engineUsed = recentBufHit.engineUsed || cfg.engine;
+  } else if (synthDedupKey && recentTtsSynthInFlight.has(synthDedupKey)) {
+    const sharedOut = await raceWithAbortSignal(recentTtsSynthInFlight.get(synthDedupKey), signal);
+    result = sharedOut.result;
+    engineUsed = sharedOut.engineUsed;
   } else {
-    throw new Error(`不支持的 TTS 引擎: ${cfg.engine}`);
+    const runEngineOnce = async (effSig) => {
+      let r = null;
+      let used = cfg.engine;
+      if (cfg.engine === 'edge') {
+        try {
+          r = await synthesizeEdgeTts(cleanText, { voice: cfg.voice, rate: cfg.rate, pitch: cfg.pitch, signal: effSig });
+        } catch (edgeErr) {
+          if (isTtsAbortError(edgeErr, effSig) || !cfg.fallbackToSystem) throw edgeErr;
+          log(`[tts] Edge-TTS 失败（${edgeErr?.message ?? edgeErr}），回退系统语音兜底…`);
+          r = await synthesizeSystemTts(cleanText, cacheDir, { signal: effSig });
+          used = 'system';
+        }
+      } else if (cfg.engine === 'doubao') {
+        r = await synthesizeDoubaoTts(cleanText, cfg, fetchImpl, { signal: effSig });
+      } else if (cfg.engine === 'system') {
+        r = await synthesizeSystemTts(cleanText, cacheDir, { signal: effSig });
+      } else if (cfg.engine === 'gemini') {
+        r = await synthesizeGeminiTts(cleanText, cfg, fetchImpl, { signal: effSig });
+      } else if (cfg.engine === 'googlecloud') {
+        r = await synthesizeGoogleCloudTts(cleanText, cfg, fetchImpl, { signal: effSig });
+      } else if (cfg.engine === 'breeze') {
+        r = await synthesizeBreezeTts(cleanText, cfg, fetchImpl, { signal: effSig });
+      } else if (cfg.engine === 'fish') {
+        r = await synthesizeFishDrama3(cleanText, cfg, fetchImpl, { signal: effSig });
+      } else if (cfg.engine === 'dashscope') {
+        r = await synthesizeDashscopeTts(cleanText, cfg, fetchImpl, { signal: effSig });
+      } else if (cfg.engine === 'openai') {
+        r = await synthesizeOpenAiTts(cleanText, cfg, fetchImpl, { signal: effSig });
+      } else if (cfg.engine === 'gptsovits') {
+        r = await synthesizeGptSovitsTts(cleanText, cfg, fetchImpl, { signal: effSig });
+      } else {
+        throw new Error(`不支持的 TTS 引擎: ${cfg.engine}`);
+      }
+      if (r?.buffer) {
+        rememberRecentTtsSynthBuffer(synthDedupKey, {
+          buffer: r.buffer,
+          ext: r.ext || '.mp3',
+          mimeType: r.mimeType,
+          engineUsed: used,
+        });
+      }
+      return { result: r, engineUsed: used };
+    };
+    const canShareInFlight = Boolean(synthDedupKey && !signal);
+    if (canShareInFlight) {
+      const p = runEngineOnce(null).finally(() => {
+        if (recentTtsSynthInFlight.get(synthDedupKey) === p) recentTtsSynthInFlight.delete(synthDedupKey);
+      });
+      recentTtsSynthInFlight.set(synthDedupKey, p);
+      const out = await p;
+      result = out.result;
+      engineUsed = out.engineUsed;
+    } else {
+      const out = await runEngineOnce(signal);
+      result = out.result;
+      engineUsed = out.engineUsed;
+    }
   }
 
   if (signal?.aborted) throw createTtsAbortError(signal);

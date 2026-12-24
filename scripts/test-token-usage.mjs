@@ -358,7 +358,7 @@ assert(gSum.symbol === '$' && gSum.priceTable.currency === 'USD' && gSum.priceTa
 assert(near(gSum.totals.cost, 18.15, 1e-12), `Google 账本累计花费 = $18.15（实得 $${gSum.totals.cost}）`);
 
 // ── 收尾 ────────────────────────────────────────────────────────────────
-try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
 
 if (failed) {
   console.error('\n❌ token 账本测试失败');

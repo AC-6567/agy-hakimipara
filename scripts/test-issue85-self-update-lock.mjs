@@ -62,7 +62,7 @@ test('Issue #85: acquireSelfUpdateLock / releaseSelfUpdateLock & isLiveSelfUpdat
     assert.equal(fs.existsSync(lockPath), false);
     assert.equal(isLiveSelfUpdateLock(tmpDir), false);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -149,7 +149,7 @@ function seedMinimalUpdateDir(dir, version = '4.1.12') {
 
 test('Issue #85: performOnlineUpdate acquires and always releases .self-update.lock on success and rollback', async (t) => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-issue85-e2e-'));
-  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
 
   const dstDir = path.join(tmpRoot, 'installed');
   const stageSrc = path.join(tmpRoot, 'upstream');

@@ -43,7 +43,7 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
   }
 
   if (fs.existsSync(dstDir) && fs.lstatSync(dstDir).isSymbolicLink()) {
-    fs.rmSync(dstDir, { recursive: true, force: true });
+    fs.rmSync(dstDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
   fs.mkdirSync(dstDir, { recursive: true });
 
@@ -79,7 +79,7 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
       const stalePackDir = path.join(dstDir, 'assets', 'stickers', retiredBuiltinPack);
       try {
         if (fs.existsSync(stalePackDir) && !fs.lstatSync(stalePackDir).isSymbolicLink()) {
-          fs.rmSync(stalePackDir, { recursive: true, force: true });
+          fs.rmSync(stalePackDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
         }
       } catch {}
     }
@@ -96,7 +96,7 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
     } catch {}
     try {
       if (fs.existsSync(dstNodeModules)) {
-        fs.rmSync(dstNodeModules, { recursive: true, force: true });
+        fs.rmSync(dstNodeModules, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
       }
       // Windows 上超时结束 cmd.exe 不会结束 npm，遗留进程会和离线复制、清理争用目录。
       const npmCli = [process.env.npm_execpath, path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')]

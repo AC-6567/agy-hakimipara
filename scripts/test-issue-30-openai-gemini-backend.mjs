@@ -955,5 +955,5 @@ process.stdin.on('end', () => {
 
   console.log(`\nAll ${passed} Issue #30 external backend tests passed!`);
 } finally {
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
 }

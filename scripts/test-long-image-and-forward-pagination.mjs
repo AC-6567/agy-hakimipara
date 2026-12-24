@@ -222,7 +222,7 @@ test('2. 跨平台本机 FFmpeg 零配置自动发现覆盖 ShareX / Conda / Min
       assert.equal(macFound?.via, 'conda');
     }
   } finally {
-    fs.rmSync(tmpHome, { recursive: true, force: true });
+    fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -452,7 +452,7 @@ test('3. 合并转发聊天记录 >5 张图片分页读取 (imageOffset)、单�
     assert.equal(directSlice11.images[0].sliceIndex, 11);
     assert.equal(directSlice11.images[0].hasMoreSlices, false);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

@@ -1366,7 +1366,7 @@ test('agy-image-studio local comfyui: 127.0.0.x 白名单校验、工作流占�
     assert.match(jsSrc, /\/api\/ref-images\/comfyui-test/);
     assert.match(jsSrc, /studioComfyUiFields/);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

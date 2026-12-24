@@ -117,7 +117,7 @@ test('Social Video Extractor: URL parsing, container magic-byte sniffing, and SS
       /安全拦截/,
     );
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -386,7 +386,7 @@ test('Social Video Extractor: pure Node extraction for Weibo (t.cn + visitor red
       /非视频内容|未能从该链接提取/,
     );
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -654,7 +654,7 @@ test('Social Video Extractor: HTTP route /api/socialV2/extract-and-send-video (Q
     assert.equal(zeroTokenVideos.length, 1, 'quote-reply .提取视频 must extract and send video with 0 LLM wake');
     assert.match(zeroTokenVideos[0].opts.caption, /weibo视频/);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -829,6 +829,6 @@ export default {
     }
   } finally {
     sqliteMemory.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });

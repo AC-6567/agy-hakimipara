@@ -16,14 +16,43 @@ export function normalizeGeneratedTaskSessionKey(rawKey) {
   return s.replace(/^qq:(?=(?:group|private):)/i, '');
 }
 
-function regular(file, now, maxBytes = 4 * 1024 * 1024, ttlMs = lifetime) {
+function canonicalDirSafe(dirPath) {
+  const clean = path.resolve(String(dirPath || ''));
   try {
-    const s = fs.lstatSync(file);
-    return s.isFile() && s.nlink === 1 && s.size <= maxBytes &&
-      now + 1000 >= s.mtimeMs && now - s.mtimeMs <= ttlMs && fs.realpathSync(file) === file ? s : null;
+    return fs.existsSync(clean) ? fs.realpathSync(clean) : clean;
+  } catch {
+    return clean;
+  }
+}
+
+function hasNoUserSymlinkInChain(absFile) {
+  try {
+    const st = fs.lstatSync(absFile);
+    if (!st.isFile() || st.isSymbolicLink() || st.nlink !== 1) return null;
+    let cur = path.dirname(absFile);
+    for (let depth = 0; depth < 5 && cur; depth += 1) {
+      const parent = path.dirname(cur);
+      if (!parent || parent === cur) break;
+      if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) break;
+      const dst = fs.lstatSync(cur);
+      if (dst.isSymbolicLink()) return null;
+      cur = parent;
+    }
+    const realFile = fs.realpathSync(absFile);
+    const rst = fs.lstatSync(realFile);
+    if (!rst.isFile() || rst.isSymbolicLink() || rst.nlink !== 1) return null;
+    if (path.basename(realFile).toLowerCase() !== path.basename(absFile).toLowerCase()) return null;
+    return { stat: rst, realFile };
   } catch {
     return null;
   }
+}
+
+function regular(file, now, maxBytes = 4 * 1024 * 1024, ttlMs = lifetime) {
+  const resolved = hasNoUserSymlinkInChain(path.resolve(String(file || '')));
+  if (!resolved) return null;
+  const s = resolved.stat;
+  return s.size <= maxBytes && now + 1000 >= s.mtimeMs && now - s.mtimeMs <= ttlMs ? s : null;
 }
 
 function pruneAuthorizedTasks(now = Date.now()) {
@@ -210,7 +239,8 @@ export function recordGenerated(root, key, output, now = Date.now(), meta = {}) 
     try {
       const stat = regular(file, now, 16 * 1024 * 1024, lifetime);
       if (!stat) continue;
-      receipts.set(file, {
+      const realFile = fs.realpathSync(file);
+      receipts.set(realFile, {
         key: normKey,
         at: now,
         ino: stat.ino,
@@ -222,7 +252,7 @@ export function recordGenerated(root, key, output, now = Date.now(), meta = {}) 
       });
       if (receipts.size > 128) receipts.delete(receipts.keys().next().value);
       if (targetTask) {
-        targetTask.files.add(file);
+        targetTask.files.add(realFile);
       }
     } catch {}
   }
@@ -231,12 +261,13 @@ export function recordGenerated(root, key, output, now = Date.now(), meta = {}) 
 export function generatedPreview(file, key, roots, conversation, now = Date.now()) {
   const normKey = normalizeGeneratedTaskSessionKey(key);
   const s = regular(file, now);
-  const item = receipts.get(file);
-  const own = conversation && /^[\w-]+$/.test(conversation) &&
-    roots.some(root => path.dirname(file) === path.resolve(root, conversation));
+  const realFile = s ? fs.realpathSync(file) : '';
+  const item = (realFile && receipts.get(realFile)) || receipts.get(file);
+  const own = Boolean(realFile && conversation && /^[\w-]+$/.test(conversation) &&
+    roots.some((root) => path.dirname(realFile) === canonicalDirSafe(path.resolve(root, conversation))));
   if (!s || !(own || (item && item.key === normKey && now - item.at <= lifetime &&
     item.ino === s.ino && item.mtime === s.mtimeMs))) throw new Error('未找到当前会话近期的生图记录');
-  const buf = fs.readFileSync(file);
+  const buf = fs.readFileSync(realFile);
   const info = sniffImage(buf);
   if (!info || !(info.width > 0 && info.height > 0 && info.width * info.height <= 16000000) ||
       path.extname(file).slice(1).toLowerCase().replace(/^jpg$/, 'jpeg') !== info.format) throw new Error('无效图片');
@@ -299,17 +330,17 @@ export function verifyGeneratedImageResend({
     return { allowed: true, status: 200, code: 'ok', error: '' };
   }
 
-  let realFile = '';
-  let stat = null;
-  try {
-    realFile = fs.realpathSync(file);
-    stat = fs.lstatSync(realFile);
-  } catch {
-    return { allowed: false, status: 403, code: 'resend_unbound_artifact', error: '补发成图拦截：未找到待补发的有效成图文件。' };
+  const resolvedTarget = hasNoUserSymlinkInChain(path.resolve(String(file || '')));
+  if (!resolvedTarget) {
+    const existsOnDisk = (() => { try { return fs.existsSync(file); } catch { return false; } })();
+    return {
+      allowed: false,
+      status: 403,
+      code: 'resend_unbound_artifact',
+      error: existsOnDisk ? '补发成图拦截：目标文件不是有效的成图实体文件。' : '补发成图拦截：未找到待补发的有效成图文件。',
+    };
   }
-  if (!stat.isFile() || stat.nlink !== 1 || realFile !== file) {
-    return { allowed: false, status: 403, code: 'resend_unbound_artifact', error: '补发成图拦截：目标文件不是有效的成图实体文件。' };
-  }
+  const { realFile, stat } = resolvedTarget;
   const maxTtl = Math.max(...requesterMatched.map((t) => t.ttlMs || lifetime), lifetime);
   if (now - stat.mtimeMs > maxTtl || now + 2000 < stat.mtimeMs) {
     return {
@@ -320,7 +351,7 @@ export function verifyGeneratedImageResend({
     };
   }
 
-  const item = receipts.get(realFile);
+  const item = receipts.get(realFile) || receipts.get(file);
   const matchedTaskIds = new Set(requesterMatched.map((t) => t.id).filter(Boolean));
   const receiptStatMatches = Boolean(
     item
@@ -361,7 +392,7 @@ export function verifyGeneratedImageResend({
     const mtimeCandidates = activeTasks.filter((t) => {
       const conv = t.conversationId || conversationId;
       if (!conv || !/^[\w-]+$/.test(conv)) return false;
-      if (!roots.some((r) => path.dirname(realFile) === path.resolve(r, conv))) return false;
+      if (!roots.some((r) => path.dirname(realFile) === canonicalDirSafe(path.resolve(r, conv)))) return false;
       return stat.mtimeMs >= t.authorizedAt - 2000 && stat.mtimeMs <= t.expiresAt;
     });
     if (mtimeCandidates.length > 0) {

@@ -126,6 +126,7 @@ export function createMuxAndNoticeRuntime({
   sendStickerV2,
   sendFastPokeV2 = null,
   speakVoiceV2 = null,
+  prewarmAutoVoiceV2 = null,
   autoVoiceRng = Math.random,
   computeGapsV2,
   sendMessagesV2,
@@ -375,6 +376,20 @@ export function createMuxAndNoticeRuntime({
                   } else {
                     const liveClock = wakeTimings.get(frame.sessionId)?.clock;
                     if (liveClock) liveClock.sendFailed = true;
+                  }
+                }
+              }
+            }
+            if (frame.event.type === 'assistant/text_delta' && typeof prewarmAutoVoiceV2 === 'function' && currentMode === 'reserved2' && key && wakeTimings.has(frame.sessionId) && isTurnAutoVoiceReserved(frame.sessionId, key) && !socialV2.paused && v2SessionAllowed(key) && !shouldBlockSilentReply(key)) {
+              const liveVt = wakeTimings.get(frame.sessionId);
+              if (liveVt && !liveVt.autoVoicePrewarmed && (frame.event.data?.turn == null || liveVt.turn === frame.event.data.turn)) {
+                const fullVt = typeof frame.event.data?.fullText === 'string' ? frame.event.data.fullText : `${liveVt._voiceStreamAccum || ''}${String(frame.event.data?.delta ?? '')}`;
+                liveVt._voiceStreamAccum = fullVt;
+                if (fullVt.includes('</cat-reply>')) {
+                  const vEnv = parseV2FastEnvelope(fullVt);
+                  if (vEnv.matched && vEnv.kind === 'reply' && vEnv.messages.length === 1 && !vEnv.messages[0].includes('||')) {
+                    liveVt.autoVoicePrewarmed = true;
+                    void Promise.resolve(prewarmAutoVoiceV2(key, vEnv.messages[0], vEnv.voiceTone ? { instructions: vEnv.voiceTone } : {})).catch(() => {});
                   }
                 }
               }

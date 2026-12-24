@@ -86,7 +86,7 @@ test('B站白名单好友 ↔ 群友对应绑定：归一化、自动并入 allo
   assert.doesNotMatch(memBlock, /私聊秘密_绝不能注入/);
 
   // 路由测试：joined-groups & group-members 排除主人账号
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bili-bind-route-'));
+  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bili-bind-route-')));
   try {
     const liveCfg = { ownerQQ: '88888', bilibili: normalized };
     const handler = createBilibiliRoutes({
@@ -138,12 +138,12 @@ test('B站白名单好友 ↔ 群友对应绑定：归一化、自动并入 allo
     assert.equal(captured.members[0].userId, '30002');
     assert.equal(captured.members[0].affinity, 68);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
 test('qq-file-bridge：免落盘 content+file_name 直发垫片、自动注册与仅限主人私聊安全守卫', async () => {
-  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'qqfb-test-'));
+  const tmpHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'qqfb-test-')));
   const prevDataDir = process.env.QQ_CAT_DATA_DIR;
   const prevRealHome = process.env.QQ_CAT_REAL_HOME;
   try {
@@ -242,7 +242,7 @@ export async function handleToolCall(name, args) {
     else process.env.QQ_CAT_DATA_DIR = prevDataDir;
     if (prevRealHome === undefined) delete process.env.QQ_CAT_REAL_HOME;
     else process.env.QQ_CAT_REAL_HOME = prevRealHome;
-    fs.rmSync(tmpHome, { recursive: true, force: true });
+    fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -251,7 +251,7 @@ test('HachiMic / 本地 TTS 三项配置联动：同步开启总开关、联动 
   assert.equal(resolveAutoVoiceTimeoutMs({}, { engine: 'edge', autoVoiceTimeoutMs: 4800 }), 4800);
   assert.equal(resolveAutoVoiceTimeoutMs({}, { engine: 'gptsovits', autoVoiceTimeoutMs: 18000 }), 18000);
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tts-cfg-test-'));
+  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tts-cfg-test-')));
   try {
     let savedDisk = { socialV2: { voice: { enabled: false }, tools: { sendVoice: false } } };
     const ctx = {
@@ -281,7 +281,7 @@ test('HachiMic / 本地 TTS 三项配置联动：同步开启总开关、联动 
     assert.equal(ctx.cfg.socialV2.tools.sendVoice, true);
     assert.equal(ctx.cfg.socialV2.voice.tts.autoVoiceTimeoutMs, 16000);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

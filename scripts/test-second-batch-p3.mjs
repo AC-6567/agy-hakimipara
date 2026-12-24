@@ -253,7 +253,7 @@ test('A4: sticker ownership persists before delayed sync, isolates local duplica
     assert.equal(getStickerPrivacyScope(upgraded[0]), 'group:1001');
     assert.equal(filterStickerEntries(upgraded, { currentKey: 'group:2002' }).length, 0);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -390,7 +390,7 @@ test('B1: MCP process injects QQ_BRIDGE_AGENT_TOKEN automatically and suppresses
   } finally {
     try { server.closeAllConnections?.(); } catch {}
     await new Promise((r) => server.close(r));
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -556,7 +556,7 @@ test('B4: image routes atomically commit quota pre-send and only rollback on det
     const rAfterTimeout = await invoke('/api/socialV2/send-self-image');
     assert.equal(rAfterTimeout.status, 403, '超时回执未知不得回退配额防止加发');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -602,7 +602,7 @@ test('B6: queued reminder cancelled/paused before execution skips via beforeDisp
     assert.match(bridgeSrc, /beforeDispatch:\s*\(\)\s*=>/);
     assert.match(bridgeSrc, /if\s*\(typeof opts\.beforeDispatch === 'function' && opts\.beforeDispatch\(\) === false\)/);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -678,7 +678,7 @@ test('B7: performOnlineUpdate preserves existing .bak, .tmp, and symlink/junctio
     assert.equal(fs.readFileSync(tmpPath, 'utf8'), 'USER_TMP');
     assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -946,7 +946,7 @@ test('Astra #5: agy-cli & auto->agy-cli omit plaintext token from actual dispatc
         await new Promise((r) => srv.close(r));
       }
     } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     }
   };
 
@@ -1046,7 +1046,7 @@ test('Astra #7: queued reminder rechecks reminders switch & skipping reminder pr
       assert.equal(pendingWakeKeys.has('group:505'), true, '跳过提醒不得误清同会话普通唤醒 pendingWakeKeys');
       assert.equal(disarmedCount, 0, '跳过提醒不得误解除同会话普通唤醒租约');
     } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     }
   };
 
@@ -1127,7 +1127,7 @@ test('Astra #8: image quota handles generation timeout vs real QQ timeout vs cro
     const blockedAfterStaleRelease = perms.evaluate({ action: 'sendImage', actorRole: 'autonomous', groupId: '101', sessionKey: 'group:101', commit: false });
     assert.equal(blockedAfterStaleRelease.allowed, false, '跨回合陈旧释放不得误扣新回合计数');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -1304,7 +1304,7 @@ test('Astra #10: updater surfaces createdFile deletion errors on rollback & neve
       /回滚未完全成功.*恢复材料已保留在.*src\/brand-new-file\.js/,
     );
     assert.ok(keptRollbackDir && fs.existsSync(keptRollbackDir), '新增文件回滚失败时必须保留恢复材料目录');
-    try { fs.rmSync(path.dirname(keptRollbackDir), { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(path.dirname(keptRollbackDir), { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
     assert.equal(fs.readFileSync(path.join(externalRoles, '小鲸鱼.md'), 'utf8'), 'KEEP_EXTERNAL_ROLE', 'roles 为符号链接/目录联接时绝不可删除链接目标内的文件');
 
     // 2) 正常更新完成时也不得穿过 roles junction 删除外部文件
@@ -1316,7 +1316,7 @@ test('Astra #10: updater surfaces createdFile deletion errors on rollback & neve
     assert.equal(okUpd.ok, true);
     assert.equal(fs.readFileSync(path.join(externalRoles, '小鲸鱼.md'), 'utf8'), 'KEEP_EXTERNAL_ROLE');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -1420,7 +1420,7 @@ test('Astra P1-6: image quota canonicalizes alias keys like group:00101 vs group
     assert.equal(await postSelf('group:00101'), 200);
     assert.equal(await postSelf('group:101'), 403, '路由层前导零别名不得绕过本轮 1 张限额');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -1469,9 +1469,9 @@ test('Astra P2-3: missing backup file during rollback records error and preserve
       /回滚未完全成功.*缺少回滚备份文件 src\/bridge\.js/,
     );
     assert.ok(keptDir && fs.existsSync(keptDir), '备份文件缺失时必须保留恢复材料目录以便手工排查');
-    try { fs.rmSync(path.dirname(keptDir), { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(path.dirname(keptDir), { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -1862,7 +1862,7 @@ test('kaomoji-lib & persona stickers tab migration: kaomoji gate/strip/config pe
     assert.equal(sentPayloads[1][0], '好呀 今天继续(测试)');
     assert.equal(sendOff.data?.kaomoji, undefined);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 
   // 5) 验证颜文字开关与频率控制位于「人设与声线 -> 表情包管理」，且活跃以上预设默认开启

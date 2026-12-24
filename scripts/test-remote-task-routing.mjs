@@ -353,7 +353,7 @@ test('SmartRouting-4: 端到端续接复用原 conversationId（零新建/不耗
     assert.equal(turnCallsAfterRestart.length, 1);
     assert.equal(turnCallsAfterRestart[0].conversationId, 'stby-conv-1');
   } finally {
-    fs.rmSync(tmpState, { recursive: true, force: true });
+    fs.rmSync(tmpState, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -545,7 +545,7 @@ test('SmartRouting-6: 桌面端人工介入隐私检测（群聊硬拦截、私�
     }
     assert.equal(executedCount, 3, '私聊显式指定 T编号后应允许续接');
   } finally {
-    fs.rmSync(tmpHome, { recursive: true, force: true });
+    fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

@@ -226,6 +226,6 @@ test('Issue #165: same-group multi-user image tasks and artifacts stay strictly 
     assert.equal(evB.code, 'resend_unbound_artifact');
   } finally {
     clearGeneratedImageTasksForTest();
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });

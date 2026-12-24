@@ -354,5 +354,5 @@ try {
 
   console.log('ALL BILI NATIVE VIDEO (v4.4.8) TESTS PASSED!');
 } finally {
-  try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
+  try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
 }

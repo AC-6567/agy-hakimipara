@@ -302,7 +302,7 @@ test('Issue #168: 0-Token intercepted onMessage & slash command opt-in recordToH
       await mgr.close();
     }
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -428,7 +428,7 @@ test('Issue #155: cleanupArchivedCatConversations strictly cleans only registere
     assert.equal(regAfter.conversationIds.includes(staleMissingId), false);
     assert.equal(regAfter.conversationIds.includes(activeId), true);
   } finally {
-    fs.rmSync(tmpState, { recursive: true, force: true });
+    fs.rmSync(tmpState, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -544,7 +544,7 @@ test('Issue #175: host syncQuotaSenseSnapshots bridges RetrieveUserQuotaSummary 
       await mgr.close();
     }
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -689,7 +689,7 @@ test('Issue #186: disabling companion schedule injection blocks hardcoded SCHEDU
     const snap = mgr.getSnapshot(afternoonTs);
     assert.equal(snap.schedule.currentSlot.activity, '在律所整理庭审卷宗，刚核对完证据目录');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 
   // AGY 每日日程 dayTypes 自定义编辑与空数组重置默认

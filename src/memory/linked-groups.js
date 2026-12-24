@@ -3,6 +3,69 @@
  * (src/memory/linked-groups.js)
  */
 
+export function normalizeLinkedGroupScopeRef(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  let m = /^(qq|wechat):group:([^:\s]+)$/i.exec(s);
+  if (m) return `${m[1].toLowerCase()}:group:${m[2]}`;
+  m = /^group:([^:\s]+)$/i.exec(s);
+  if (m) return `qq:group:${m[1]}`;
+  if (/^\d{4,20}$/.test(s)) return `qq:group:${s}`;
+  return '';
+}
+
+export function normalizeLinkedGroupConfigItem(raw, idx = 0) {
+  if (!raw || typeof raw !== 'object') return null;
+  const sourceScope = normalizeLinkedGroupScopeRef(raw.sourceScope);
+  const targetScope = normalizeLinkedGroupScopeRef(raw.targetScope);
+  if (!sourceScope || !targetScope || sourceScope === targetScope) return null;
+  const rawDir = String(raw.direction || 'both').trim().toLowerCase();
+  const direction = (rawDir === 'source_to_target' || rawDir === 'target_to_source') ? rawDir : 'both';
+  const cleanId = String(raw.id || '').trim().replace(/[^\w:<>.=-]/g, '_').slice(0, 64)
+    || `lg_${sourceScope.replace(/[:]/g, '_')}_${targetScope.replace(/[:]/g, '_')}_${idx}`;
+  const aliases = Array.isArray(raw.memberAliases)
+    ? raw.memberAliases
+        .filter((a) => a && typeof a === 'object')
+        .map((a) => ({
+          qqUserId: String(a.qqUserId || '').trim().replace(/\D/g, '').slice(0, 20),
+          wxUserId: String(a.wxUserId || '').trim().slice(0, 64),
+          note: String(a.note || '').trim().slice(0, 40),
+        }))
+        .filter((a) => a.qqUserId || a.wxUserId)
+        .slice(0, 30)
+    : [];
+  return {
+    id: cleanId,
+    enabled: raw.enabled !== false,
+    label: String(raw.label || '').trim().slice(0, 32),
+    sourceScope,
+    targetScope,
+    direction,
+    maxPeerFacts: Math.max(1, Math.min(8, Math.round(Number(raw.maxPeerFacts) || 3))),
+    maxPeerChars: Math.max(80, Math.min(400, Math.round(Number(raw.maxPeerChars) || 240))),
+    peerRepeatCooldownMin: Math.max(0, Math.min(1440, Math.round(Number(raw.peerRepeatCooldownMin ?? 30) || 0))),
+    shareSlang: raw.shareSlang !== false,
+    includePeerRecent: Boolean(raw.includePeerRecent),
+    memberAliases: aliases,
+  };
+}
+
+export function normalizeLinkedGroupsConfigList(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seenPairs = new Set();
+  for (let i = 0; i < list.length; i += 1) {
+    const it = normalizeLinkedGroupConfigItem(list[i], i);
+    if (!it) continue;
+    const pairKey = `${it.sourceScope}>>${it.targetScope}`;
+    if (seenPairs.has(pairKey)) continue;
+    seenPairs.add(pairKey);
+    out.push(it);
+    if (out.length >= 50) break;
+  }
+  return out;
+}
+
 export function normalizeLinkedGroupsList(rawList) {
   if (!Array.isArray(rawList)) return [];
   const out = [];
@@ -57,6 +120,15 @@ export function resolveLinkedGroupPeers(scopeStr, linkedGroups, expandQqCompatib
     }
   }
   return peers;
+}
+
+function rememberPeerCooldown(peerInjectionCooldown, key, nowMs) {
+  peerInjectionCooldown.set(key, nowMs);
+  while (peerInjectionCooldown.size > 2000) {
+    const oldest = peerInjectionCooldown.keys().next().value;
+    if (oldest === undefined) break;
+    peerInjectionCooldown.delete(oldest);
+  }
 }
 
 export function appendLinkedGroupInjections({
@@ -117,11 +189,7 @@ export function appendLinkedGroupInjections({
       lines.push(renderedPeer);
       renderedFacts.push({ line: renderedPeer, id: pf.id, updated_at: pf.updated_at, quoted: !!pf.quote, peerScope });
       if (cooldownMs > 0) {
-        peerInjectionCooldown.set(peerCoolKey, nowMs);
-        if (peerInjectionCooldown.size > 2000) {
-          const oldest = peerInjectionCooldown.keys().next().value;
-          if (oldest !== undefined) peerInjectionCooldown.delete(oldest);
-        }
+        rememberPeerCooldown(peerInjectionCooldown, peerCoolKey, nowMs);
       }
       peerUsed += renderedPeer.length + 1;
       remainingGlobal -= renderedPeer.length + 1;
@@ -147,7 +215,7 @@ export function appendLinkedGroupInjections({
           const slLine = `- ${peerPrefix}黑话「${t}」：${meaning}`;
           if (peerUsed + slLine.length > peerBudget) break;
           lines.push(slLine);
-          if (cooldownMs > 0) peerInjectionCooldown.set(slCoolKey, nowMs);
+          if (cooldownMs > 0) rememberPeerCooldown(peerInjectionCooldown, slCoolKey, nowMs);
           peerUsed += slLine.length + 1;
           remainingGlobal -= slLine.length + 1;
           slangShown += 1;
@@ -177,7 +245,7 @@ export function appendLinkedGroupInjections({
           const recLine = `- ${peerPrefix}近期原话[${who}]：${txt}`;
           if (peerUsed + recLine.length > peerBudget) break;
           lines.push(recLine);
-          if (cooldownMs > 0) peerInjectionCooldown.set(recCoolKey, nowMs);
+          if (cooldownMs > 0) rememberPeerCooldown(peerInjectionCooldown, recCoolKey, nowMs);
           peerUsed += recLine.length + 1;
           remainingGlobal -= recLine.length + 1;
         }

@@ -755,7 +755,7 @@ async function run() {
     sqliteMemory.close();
     console.log('PASS: Dual-platform owner identity + cross-platform identity/memory/affection/starmap binding + preferred proactive platform + qq_send_poke 4-bug fix');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 }
 

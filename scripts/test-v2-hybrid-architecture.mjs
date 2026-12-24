@@ -297,7 +297,7 @@ test('Pillar 4: createAsyncAtomicJsonWriter coalesces burst writes asynchronousl
     assert.equal(afterSync.seq, 99);
     assert.equal(afterSync.reset, true);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -432,7 +432,7 @@ test('Upgrade #1: Anti-Feedback Firewall + 4-Phase Sleep Wiki Consolidation + Me
     assert.ok(recalled.some((f) => f.content.includes('周五晚八点')));
   } finally {
     engine.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -561,7 +561,7 @@ test('Upgrade #5: Unified runtime.db WAL + worker_threads slow pool + System Doc
     workerPool.close();
     runtimeDb.close();
     memEngine.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -992,7 +992,7 @@ test('Batch 1: Dynamic scopedReadOnlyMcp ("auto") locks write tools on casual gr
     assert.match(slangLookup.bodyText, /调侃对方破防/);
   } finally {
     mem.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -1140,7 +1140,7 @@ test('Batch 2: Async Vision Memory Backfill + 10-Minute Silent Auto-Heal Watchdo
     watchdog.stop();
   } finally {
     rtDb.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -1347,7 +1347,7 @@ test('Batch 3 & Phase 4 Final: Pure <2,000-line bridge.js assembly layer + all 2
     const bridgeLines = fs.readFileSync(path.join(__dirname, '..', 'src', 'bridge.js'), 'utf8').split('\n').length;
     assert.ok(bridgeLines < 2000, `src/bridge.js must be slimmed to a pure assembly layer under 2,000 lines, got ${bridgeLines}`);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -1442,7 +1442,7 @@ test('Bugfix Regression: onebotSend mobile auto-paragraphing, headless transcrip
     const h = await computeImageDHashAsync(fakeGif, { ffmpegPath: mjsStub });
     assert.match(h, /^[0-9a-f]{16}$/);
   } finally {
-    fs.rmSync(tmpFfDir, { recursive: true, force: true });
+    fs.rmSync(tmpFfDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

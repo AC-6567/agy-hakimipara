@@ -905,7 +905,7 @@ test('RemoteTask-8: 沙盒精准隔离端到端回归：真实 stateDir 下 /agy
     assert.deepEqual(finalIds, ['cat-group-session-01', 'cat-group-session-02']);
     assert.equal(unregisterCatClientConversation(tmpStateDir, 'not-exist'), false);
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 

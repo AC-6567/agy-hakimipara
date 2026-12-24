@@ -260,7 +260,7 @@ test('Request 3a: B 站自主漫游支持 roamDailyMax=0 不设限、高上限 (
     assert.equal(res.roamUsedToday, 19);
     assert.deepEqual(searchPagesCalled, [1, 2]);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
 
@@ -367,6 +367,6 @@ test('Request 3b: 音乐收听时长支持 0=整首不设限与最高 1800s，FF
   } finally {
     if (prevDataDir === undefined) delete process.env.QQ_CAT_DATA_DIR;
     else process.env.QQ_CAT_DATA_DIR = prevDataDir;
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
