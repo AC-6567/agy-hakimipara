@@ -9,6 +9,11 @@ import { truncateText, truncateTextTail } from '../md-to-plain.js';
 import { isPrivateSessionKey } from '../platform-key.js';
 import { handleTrpgCommand } from '../trpg-dice.js';
 import {
+  handleGlobalHelpCommand,
+  resolveScopedExtensionCommand,
+  rewriteUnifiedSlashForBuiltin,
+} from '../command-hub.js';
+import {
   buildFactCheckDirective,
   detectFactCheckTrigger,
   isDebunkVerdict,
@@ -1085,6 +1090,13 @@ export function createIncomingCommandAndChatHandler({
       return;
     }
 
+    const globalHelpRes = handleGlobalHelpCommand(plainContent, { cfg, extensionManager, kind, isOwner });
+    if (globalHelpRes?.handled) {
+      if (globalHelpRes.reply) await sendToQQ(key, globalHelpRes.reply);
+      appendActivity?.(`${key} [help] 0-Token 全局命令总览：${plainContent.slice(0, 40)}`);
+      return;
+    }
+
     if (/^\/成长(?:\s|$)/u.test(plainContent)) {
       if (!isOwner || ownerContext?.isTargetKey?.(key) || !['private', 'group'].includes(kind)) return;
       if (kind === 'group' && (!Array.isArray(event.message) || !event.message.length ||
@@ -1316,6 +1328,15 @@ export function createIncomingCommandAndChatHandler({
         saveSocialV2State?.({ key });
       };
       if (plainContent.startsWith('/')) {
+        const scopedExt = resolveScopedExtensionCommand(plainContent, extensionManager);
+        if (scopedExt && typeof extensionManager.testCommand === 'function') {
+          const scopedRes = await extensionManager.testCommand(scopedExt.extensionId, scopedExt.innerCommand, extCtx);
+          if (scopedRes?.ok && scopedRes.handled) {
+            if (scopedRes.reply) await sendToQQ(key, scopedRes.reply);
+            appendActivity?.(`${key} [ext:${scopedExt.extensionId}] 定向消歧指令：${formatExtActivity(plainContent, 60)}`);
+            return;
+          }
+        }
         const cmdRes = await extensionManager.runCommand(plainContent, extCtx, { replySource: ticket.replySource, admitEpoch: ticket.admitEpoch });
         if (cmdRes?.handled) {
           if (cmdRes.reply) await sendToQQ(key, cmdRes.reply);
@@ -1378,7 +1399,8 @@ export function createIncomingCommandAndChatHandler({
         return;
       }
     }
-    if (plainContent.startsWith('/') && !isOwner && !isBuiltinIdiomSlash) {
+    const rewrittenBuiltinSlash = rewriteUnifiedSlashForBuiltin(plainContent, cfg);
+    if (plainContent.startsWith('/') && !isOwner && !isBuiltinIdiomSlash && !rewrittenBuiltinSlash) {
       flushDeferredExtHistory();
       log(`忽略非管理员斜杠命令 ${key}`);
       return;
@@ -1397,17 +1419,18 @@ export function createIncomingCommandAndChatHandler({
       && event.message.some((seg) => seg?.type === 'at' && String(seg?.data?.qq ?? '') === effSelfIdForBot);
     const senderIsListedBot = Boolean(event?.user_id && trpgStore?.isBotListed?.(key, event.user_id));
 
+    const effectiveBuiltinText = rewrittenBuiltinSlash || plainContent;
     let trpgCritEvent = null;
     const canEnterTrpg = !senderIsListedBot
-      && plainContent
-      && (plainContent[0] === '.' || plainContent[0] === '。' || (explicitAtSelfForBot && /(?:^|\s)[.。]\S/.test(plainContent)));
+      && effectiveBuiltinText
+      && (effectiveBuiltinText[0] === '.' || effectiveBuiltinText[0] === '。' || (explicitAtSelfForBot && /(?:^|\s)[.。]\S/.test(effectiveBuiltinText)));
     if (canEnterTrpg) {
       const trpgSender = kind === 'group'
         ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
         : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || String(event.user_id));
       const trpgMentions = extractNonSelfMentions();
       const trpgRes = handleTrpgCommand({
-        text: plainContent,
+        text: effectiveBuiltinText,
         sessionKey: key,
         userId: event.user_id,
         senderName: trpgSender,
@@ -1475,7 +1498,7 @@ export function createIncomingCommandAndChatHandler({
       }
     }
 
-    if (!senderIsListedBot && !trpgCritEvent && plainContent && trpgStore?.tabletop?.handleIncomingMessage) {
+    if (!senderIsListedBot && !trpgCritEvent && effectiveBuiltinText && trpgStore?.tabletop?.handleIncomingMessage) {
       const ttSender = kind === 'group'
         ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
         : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || String(event.user_id));
@@ -1486,7 +1509,7 @@ export function createIncomingCommandAndChatHandler({
         && !(kind === 'group' && isGroupMutedNow(key))
       );
       const ttRes = trpgStore.tabletop.handleIncomingMessage({
-        text: plainContent,
+        text: effectiveBuiltinText,
         sessionKey: key,
         kind,
         userId: event.user_id,

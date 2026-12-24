@@ -145,7 +145,7 @@ export const REQUIRED_RUNTIME_FILES = Object.freeze([
   ['src', 'discussions-stats-sync.js'], ['src', 'doctor.js'],
   ['src', 'douyin-cdp.js'], ['src', 'douyin-watch.js'],
   ['src', 'events', 'onebot-dispatch.js'], ['src', 'extension-publisher.js'],
-  ['src', 'extension-scaffold-templates.js'], ['src', 'extensions', 'menu-metadata.js'],
+  ['src', 'extension-scaffold-templates.js'], ['src', 'command-hub.js'], ['src', 'extensions', 'menu-metadata.js'],
   ['src', 'extensions', 'reply-subscriptions.js'],
   ['src', 'extensions', 'scheduled-text-policy.js'], ['src', 'extensions', 'scheduler.js'],
   ['src', 'extensions-loader.js'], ['src', 'external-chat-backend.js'],

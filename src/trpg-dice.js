@@ -1055,6 +1055,7 @@ function buildTrpgHelpText() {
     '• .find <词条>（或 .help <词条>）：内置 55+ 条 CoC7 / D&D5e 规则法术状态词典检索（支持自定义词包）',
     '• .team join/add/list/draw/call/ra & .name [cn|en|jp] / .namednd [种族]：小队状态面板与随机 NPC 姓名',
     '• .draw <牌组> / .log new|on|off|end|stat / .botlist add @其他骰 / .setcopy standard|neko|keeper / .bot on|off',
+    '💡 提示：发送 /help 可查看机器人全局全部可用命令总览（跑团指令亦支持 /跑团 <子指令>）',
   ].join('\n');
 }
 
