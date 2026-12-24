@@ -205,7 +205,7 @@ export function createSendChainAndPromptQueue(deps) {
     return false;
   }
 
-  async function trySendGroupForward(groupId, rawText, sessionKey = '') {
+  async function trySendGroupForward(groupId, rawText, sessionKey = '', onSentMessageId = null) {
     const fwdKey = sessionKey || `group:${groupId}`;
     if (String(fwdKey).startsWith('wechat:') || (typeof isWechatKey === 'function' && isWechatKey(fwdKey))) return false;
     const pFwd = botPermissions.evaluate({ action: 'sendForward', actorRole: 'autonomous', groupId: String(groupId), sessionKey: fwdKey, commit: true });
@@ -222,11 +222,17 @@ export function createSendChainAndPromptQueue(deps) {
       });
       if (!nodes.length) return false;
       const targetBot = typeof getBotForKey === 'function' ? getBotForKey(fwdKey) : liveBot;
-      await withTimeout(
+      const fwdRes = await withTimeout(
         targetBot.call('send_group_forward_msg', { group_id: Number(groupId), messages: nodes }, { timeoutMs: SEND_TIMEOUT_MS }),
         SEND_TIMEOUT_MS,
         `QQ合并转发 ${fwdKey}`,
       );
+      if (fwdRes?.message_id != null) {
+        rememberSelfSentMessageId(fwdKey, fwdRes.message_id);
+        if (typeof onSentMessageId === 'function') {
+          try { onSentMessageId(fwdRes.message_id); } catch {}
+        }
+      }
       log(`[long_forward] 群 ${groupId} 超长回复（${String(rawText || '').length} 字）已打包为合并转发卡片发送`);
       return true;
     } catch (err) {
@@ -239,7 +245,7 @@ export function createSendChainAndPromptQueue(deps) {
     }
   }
 
-  function sendToQQ(key, msg, { ai = false, segments = null, checkCurrentTarget = null, forwardMode = 'auto' } = {}) {
+  function sendToQQ(key, msg, { ai = false, segments = null, checkCurrentTarget = null, forwardMode = 'auto', onSentMessageId = null } = {}) {
     const safeMsg = redactKnownTokensOnly(msg);
     const parsedTarget = typeof parsePlatformKey === 'function' ? parsePlatformKey(key) : null;
     const kind = parsedTarget ? parsedTarget.kind : key.split(':')[0];
@@ -311,6 +317,9 @@ export function createSendChainAndPromptQueue(deps) {
             ? await withTimeout(targetBot.sendPrivateMessage(Number(id), safeSegments), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`)
             : await withTimeout(targetBot.sendGroupMessage(Number(id), safeSegments), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
           rememberSelfSentMessageId(key, sent?.message_id);
+          if (typeof onSentMessageId === 'function' && sent?.message_id != null) {
+            try { onSentMessageId(sent.message_id); } catch {}
+          }
         })
         .catch((error) => {
           thisCallFailed = true;
@@ -338,12 +347,16 @@ export function createSendChainAndPromptQueue(deps) {
       sendChain = sendChain
         .then(async () => {
           assertSendAllowed();
-          const packed = await trySendGroupForward(id, plainFallback(safeMsg), key);
+          const packed = await trySendGroupForward(id, plainFallback(safeMsg), key, onSentMessageId);
           if (!packed) {
             for (const [index, part] of parts.entries()) {
               if (index > 0) await sleep(cfg.sendDelayMs);
               assertSendAllowed();
-              await withTimeout(targetBot.sendGroupMessage(Number(id), buildPartSegments(part)), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
+              const sent = await withTimeout(targetBot.sendGroupMessage(Number(id), buildPartSegments(part)), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
+              rememberSelfSentMessageId(key, sent?.message_id);
+              if (typeof onSentMessageId === 'function' && sent?.message_id != null) {
+                try { onSentMessageId(sent.message_id); } catch {}
+              }
             }
           }
         })
@@ -364,8 +377,13 @@ export function createSendChainAndPromptQueue(deps) {
         .then(async () => {
           assertSendAllowed();
           const outSegs = buildPartSegments(part);
-          if (kind === 'private') await withTimeout(targetBot.sendPrivateMessage(Number(id), outSegs), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
-          else await withTimeout(targetBot.sendGroupMessage(Number(id), outSegs), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
+          const sent = kind === 'private'
+            ? await withTimeout(targetBot.sendPrivateMessage(Number(id), outSegs), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`)
+            : await withTimeout(targetBot.sendGroupMessage(Number(id), outSegs), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
+          rememberSelfSentMessageId(key, sent?.message_id);
+          if (typeof onSentMessageId === 'function' && sent?.message_id != null) {
+            try { onSentMessageId(sent.message_id); } catch {}
+          }
         })
         .catch((error) => {
           thisCallFailed = true;

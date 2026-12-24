@@ -1063,6 +1063,7 @@ export function createIncomingCommandAndChatHandler({
         isOwner,
         forwardIds: allForwardIdsPre,
         quotedNonOwner,
+        quotedMessageId,
         hasMedia: Array.isArray(mediaList) && mediaList.length > 0,
         cfg,
       });

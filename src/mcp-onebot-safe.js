@@ -2144,10 +2144,16 @@ if (cfg.socialV2?.tools?.music !== false) {
 
 server.tool(
   'qq_remote_task',
-  '【仅限 /agy 与 #agy 远程任务对话调用】凭任务首包签发的单次专属 taskToken（rtk_*），向管理员手机发起秒级拍板确认（ask_owner）、列出可用群/好友（list_contacts）、读取或搜索聊天记录（read_recent / search_history），或向其他会话发通知（send_cross_chat，处于跨群污染态时服务端会自动挂起要求管理员手机端 #答 确认）。普通聊天会话无 taskToken 严禁调用。',
+  '【远程派活工具】1) /agy 远程任务会话凭 taskToken(rtk_*) 调用 ask_owner / list_contacts / read_recent / search_history / send_cross_chat / status；2) 仅主人私聊会话在对话中可凭会话 key+token 调用 dispatch（直接派发或续派后台任务）/ status（查任务进度）/ cancel（中止运行中任务）。群聊与非主人会话严禁调用。',
   {
-    taskToken: z.string().describe('任务首包提供的 rtk_* 单次任务专属令牌'),
-    action: z.enum(['ask_owner', 'list_contacts', 'read_recent', 'search_history', 'send_cross_chat', 'status']).describe('动作类型'),
+    taskToken: z.string().optional().describe('远程任务会话首包提供的 rtk_* 单次任务专属令牌（主人私聊对话派活时省略）'),
+    action: z.enum(['ask_owner', 'list_contacts', 'read_recent', 'search_history', 'send_cross_chat', 'status', 'dispatch', 'cancel']).describe('动作类型'),
+    key: z.string().optional().describe('主人私聊对话派活/查状态/取消时的当前会话 key'),
+    token: z.string().optional().describe('主人私聊会话令牌（CLI 绑定会话可省略）'),
+    task: z.string().optional().describe('dispatch 时必填：派发给 AGY 的完整任务目标与上下文摘要'),
+    model: z.string().optional().describe('dispatch 时可选：指定模型档位（pro/flash/flash_lite 或具体模型名）'),
+    fresh: z.boolean().optional().describe('dispatch 时可选：true 强制新开会话，默认 false 智能判断续接'),
+    taskId: z.string().optional().describe('dispatch 续派或 cancel/status 时可选：目标任务编号（如 T3）'),
     question: z.string().optional().describe('ask_owner 时必填：向管理员请示的问题'),
     options: z.array(z.string()).max(9).optional().describe('ask_owner 时可选：编号选项列表'),
     timeoutSeconds: z.number().optional().describe('ask_owner 等待秒数，默认 300'),
@@ -2161,12 +2167,6 @@ server.tool(
     message: z.string().optional().describe('send_cross_chat 待发送消息正文'),
   },
   async (args = {}) => {
-    if (RAW_SELF_KEY_ENV) {
-      return {
-        content: [{ type: 'text', text: '会话越权拒绝：普通 QQ/B站 聊天会话禁止调用远程派活专属工具 qq_remote_task' }],
-        isError: true,
-      };
-    }
     if (getConfig()?.remoteTask?.enabled !== true) {
       return {
         content: [{ type: 'text', text: '物理关闭拦截：远程派活总开关当前处于关闭状态，请在控制台「访问与安全」开启后再使用' }],
@@ -2174,6 +2174,34 @@ server.tool(
       };
     }
     const cleanToken = String(args.taskToken ?? '').trim();
+    const isOwnerChatAction = !cleanToken && ['dispatch', 'cancel', 'status'].includes(String(args.action || ''));
+    if (isOwnerChatAction) {
+      const targetKey = String(args.key || RAW_SELF_KEY_ENV || '').trim();
+      if (!targetKey || /(?:^|:)group:/i.test(targetKey)) {
+        return {
+          content: [{ type: 'text', text: '会话越权拒绝：对话中直接派活仅限主人私聊会话使用' }],
+          isError: true,
+        };
+      }
+      const agentTok = String(args.token || process.env.QQ_BRIDGE_AGENT_TOKEN || '').trim();
+      try {
+        const data = await agentApi('/api/remote-task/agent/owner-chat', {
+          method: 'POST',
+          headers: agentTok ? { 'x-agent-token': agentTok } : {},
+          body: JSON.stringify({ ...args, key: targetKey, token: agentTok }),
+          timeoutMs: 20_000,
+        });
+        return { content: [{ type: 'text', text: serializeModelData(data) }] };
+      } catch (error) {
+        return { content: [{ type: 'text', text: `对话派活失败：${error?.message ?? error}` }], isError: true };
+      }
+    }
+    if (RAW_SELF_KEY_ENV) {
+      return {
+        content: [{ type: 'text', text: '会话越权拒绝：普通 QQ/B站 聊天会话禁止调用远程派活专属工具 qq_remote_task' }],
+        isError: true,
+      };
+    }
     if (!cleanToken.startsWith('rtk_')) {
       return {
         content: [{ type: 'text', text: '未授权：缺少有效的 rtk_* 远程任务令牌 (taskToken)' }],

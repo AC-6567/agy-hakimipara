@@ -113,11 +113,13 @@ export function selectReusableCandidates(tasks = [], {
 
   if (normRef) {
     const exact = sameScope.find((t) => String(t.taskId || '').toUpperCase() === normRef)
-      || sameScope.find((t) => String(t.rootTaskId || '').toUpperCase() === normRef && String(t.conversationId || '').trim());
+      || sameScope.find((t) => String(t.rootTaskId || '').toUpperCase() === normRef && (String(t.conversationId || '').trim() || t.status === 'running'));
     if (!exact) return [];
     const convId = String(exact.conversationId || '').trim();
-    if (!convId) return [];
-    const threadHead = sameScope.find((t) => String(t.conversationId || '').trim() === convId) || exact;
+    if (!convId && exact.status !== 'running') return [];
+    const threadHead = convId
+      ? (sameScope.find((t) => String(t.conversationId || '').trim() === convId) || exact)
+      : exact;
     const subject = shortGoal(threadHead.subject || exact.subject || exact.taskText);
     const goal = shortGoal(threadHead.taskText || exact.taskText);
     return [{
@@ -125,12 +127,13 @@ export function selectReusableCandidates(tasks = [], {
       threadHeadTaskId: threadHead.taskId,
       rootTaskId: String(exact.rootTaskId || exact.taskId),
       conversationId: convId,
+      ...(convId ? {} : { pendingParentTaskId: exact.taskId }),
       model: String(threadHead.model || exact.model || ''),
       status: String(threadHead.status || exact.status || ''),
       subject,
       goal,
       time: Number(threadHead.finishedAt || threadHead.lastActivityAt || threadHead.createdAt || 0),
-      latest: Boolean(latestWithConv && String(latestWithConv.conversationId || '').trim() === convId),
+      latest: Boolean(latestWithConv && convId && String(latestWithConv.conversationId || '').trim() === convId),
       taintReasons: Array.isArray(threadHead.taintReasons)
         ? [...threadHead.taintReasons]
         : (threadHead.taintReasons instanceof Set ? [...threadHead.taintReasons] : []),

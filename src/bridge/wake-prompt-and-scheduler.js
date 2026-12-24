@@ -815,6 +815,12 @@ export function createWakePromptAndScheduler(deps) {
         ownerProactiveGuideLine = buildOwnerProactiveToolGuide(schedule, ensureOwnerProactiveState(st));
       }
     }
+    if (checkOwnerChat(key) && isPrivateSessionKey(key) && cfg.remoteTask?.enabled === true && cfg.remoteTask?.allowChatDispatch !== false) {
+      const ownerRemoteCue = /(?:派活|交给\s*agy|让\s*agy|叫\s*agy|远程任务|后台跑|后台改|去工作区|帮我改代码|帮我修|推到|推送到|任务进度|任务跑完|取消.*任务|停掉.*任务|\bT\d+\b)/i.test(contextQuery);
+      if (ownerRemoteCue) {
+        ownerProactiveGuideLine += `【AGY 远程派活（主人私聊专属）】若主人明确要求将讨论好的任务交给 AGY 后台执行、续派、查状态或中止，可调用 qq_remote_task(key="${key}"${biliTokArg}, action="dispatch"|"status"|"cancel", task="整理后的完整目标与上下文", taskId?, fresh?, model?)；普通闲聊勿主动派活。\n\n`;
+      }
+    }
     const isReadOnlyFastTurn = Boolean(fastTagEnabled && turnRoPolicy.enforceTextReadOnly && !preSleepEnabled);
     const recallActionUnlocked = Boolean(intentSniff.needsReactionOrRecall && (v2ToolEnabled('recallMessage') || v2ToolEnabled('reactEmoji')) && (!turnRoPolicy.enforceActionGate || turnRoPolicy.allowedCategories?.includes('reactionOrRecall')));
     const recallActionHint = recallActionUnlocked

@@ -1440,7 +1440,13 @@ async function main() {
   const remoteTaskRunner = createRemoteTaskRunner({
     ROOT, stateDir: STATE_DIR, workspaceDir: ROOT, fetchImpl: proxyAwareFetch,
     getCfg: () => cfg, sendToQQ: (...a) => sendToQQ(...a), getSocialV2: () => socialV2,
-    getBot: () => bot, sqliteMemory, semanticAux, redactSensitiveText: redactKnownTokensOnly, appendActivity, log,
+    getBot: () => bot, sqliteMemory, semanticAux, redactSensitiveText: redactKnownTokensOnly,
+    onTaskResultDelivered: (task, summary) => {
+      if (task?.originKey && summary && isOwnerPrivateSessionKey(task.originKey) && typeof recordSentMessagesV2 === 'function') {
+        recordSentMessagesV2(task.originKey, [summary]);
+      }
+    },
+    appendActivity, log,
   });
   joinRequestManager = createJoinRequestManager({
     runtimeDb, getCfg: () => cfg, getBot: () => bot, getSelfUserId: () => selfUserId,

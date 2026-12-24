@@ -54,6 +54,7 @@ export const DEFAULT_REMOTE_TASK_CONFIG = Object.freeze({
   enabled: false,
   model: 'pro',
   allowWechat: false,
+  allowChatDispatch: true,
   extraAllowedIds: '',
   streamFirstBubble: true,
   bootPrewarm: true,
@@ -89,6 +90,7 @@ export function normalizeRemoteTaskConfig(raw = {}) {
     enabled: src.enabled === true,
     model: normModel,
     allowWechat: src.allowWechat === true,
+    allowChatDispatch: src.allowChatDispatch !== false,
     extraAllowedIds,
     streamFirstBubble: src.streamFirstBubble !== false,
     bootPrewarm: src.bootPrewarm !== false,
@@ -405,9 +407,26 @@ export function createRemoteTaskRunner({
   executeAgyCliTurnFn = executeAgyCliPrintTurn,
   resolveAgyBinaryFn = resolveAgyBinary,
   redactSensitiveText = (s) => String(s ?? ''),
+  onTaskResultDelivered = null,
   appendActivity = () => {},
   log = () => {},
 } = {}) {
+  const sentMessageIdToTaskId = new Map();
+  const MAX_SENT_MSG_MAP = 200;
+  function rememberTaskMessageId(rawMsgId, taskId) {
+    const mid = String(rawMsgId ?? '').trim();
+    const tid = String(taskId ?? '').trim().toUpperCase();
+    if (!mid || !tid) return;
+    sentMessageIdToTaskId.set(mid, tid);
+    while (sentMessageIdToTaskId.size > MAX_SENT_MSG_MAP) {
+      sentMessageIdToTaskId.delete(sentMessageIdToTaskId.keys().next().value);
+    }
+  }
+  function resolveTaskIdByQuotedMessage(rawQuotedId) {
+    const mid = String(rawQuotedId ?? '').trim();
+    if (!mid) return '';
+    return sentMessageIdToTaskId.get(mid) || '';
+  }
   let taskSeq = 0;
   let decisionSeq = 0;
 
@@ -628,7 +647,17 @@ export function createRemoteTaskRunner({
     if (platform === 'wechat') {
       clean = sanitizeForWechatUia(clean);
     }
-    return Boolean(await sendToQQ(key, clean, { ai: false }));
+    const sent = await sendToQQ(key, clean, {
+      ai: false,
+      onSentMessageId: task?.taskId ? (mid) => rememberTaskMessageId(mid, task.taskId) : null,
+    });
+    if (task?.taskId) {
+      const mid = (sent && typeof sent === 'object')
+        ? (sent.message_id ?? sent.messageId ?? sent.data?.message_id ?? '')
+        : ((typeof sent === 'number' || typeof sent === 'string') ? sent : '');
+      if (mid !== '' && mid !== true && mid !== false) rememberTaskMessageId(mid, task.taskId);
+    }
+    return Boolean(sent);
   }
 
   function resolveRemoteBackendMode() {
@@ -1492,6 +1521,13 @@ export function createRemoteTaskRunner({
           return;
         }
         task.phase = 'starting';
+        if (!task.conversationId && task.parentTaskId) {
+          const parentRec = tasksById.get(task.parentTaskId);
+          if (parentRec?.conversationId) {
+            task.conversationId = parentRec.conversationId;
+            task.reusedConversation = true;
+          }
+        }
         task.lastActivityAt = Date.now();
         schedulePersist(true);
       }
@@ -1578,6 +1614,14 @@ export function createRemoteTaskRunner({
         const elapsedSec = ((task.finishedAt - task.createdAt) / 1000).toFixed(1);
         await sendDirectIm(originKey, `✅ 远程任务 [${task.taskId}] 已执行完成（耗时 ${elapsedSec}s）。`, task);
       }
+      if (typeof onTaskResultDelivered === 'function') {
+        try {
+          const summary = finalBody
+            ? `[远程任务 ${task.taskId} 已完成] ${finalBody.slice(0, 180)}`
+            : `[远程任务 ${task.taskId} 已完成] ${task.subject || task.taskText.slice(0, 80)}`;
+          onTaskResultDelivered(task, summary);
+        } catch {}
+      }
       appendActivity(`${originKey} 远程任务 ${task.taskId} 完成 (${Math.round((task.finishedAt - task.createdAt) / 100) / 10}s, source=${task.standbySource})`);
     } catch (err) {
       task.finishedAt = Date.now();
@@ -1618,7 +1662,8 @@ export function createRemoteTaskRunner({
     const taskId = `T${taskSeq}`;
     const taskToken = `rtk_${crypto.randomBytes(24).toString('hex')}`;
     const reuseConvId = String(reuseTarget?.conversationId || '').trim();
-    const reusedConversation = Boolean(reuseConvId);
+    const pendingParentId = String(reuseTarget?.pendingParentTaskId || '').trim().toUpperCase();
+    const reusedConversation = Boolean(reuseConvId || pendingParentId);
     const model = modelOverride
       ? resolveConfiguredModel(modelOverride)
       : (reusedConversation && normalizeModelFlag(reuseTarget?.model)
@@ -1649,7 +1694,10 @@ export function createRemoteTaskRunner({
 
     const priorConvPromises = reusedConversation
       ? [...tasksById.values()]
-        .filter((t) => t && t.status === 'running' && String(t.conversationId || '').trim() === reuseConvId && t.settledChain)
+        .filter((t) => t && t.status === 'running' && t.settledChain && (
+          (reuseConvId && String(t.conversationId || '').trim() === reuseConvId)
+          || (pendingParentId && (t.taskId === pendingParentId || t.rootTaskId === rootTaskId))
+        ))
         .map((t) => t.settledChain)
       : [];
     const priorConvQueue = priorConvPromises.length > 0 ? Promise.allSettled(priorConvPromises) : null;
@@ -1811,6 +1859,7 @@ export function createRemoteTaskRunner({
     isOwner = false,
     forwardIds = [],
     quotedNonOwner = false,
+    quotedMessageId = null,
     hasMedia = false,
     cfg = getCfg(),
   }) {
@@ -1819,13 +1868,32 @@ export function createRemoteTaskRunner({
     const raw = String(plainContent ?? '').trim();
     if (!sessionKey || !raw) return { handled: false };
 
-    const parsed = parseRemoteTaskCommand(raw);
+    let parsed = parseRemoteTaskCommand(raw);
     const adminOk = isAuthorizedAdmin({
       userId,
       isOwner,
       channel: incomingChannel,
       cfg,
     });
+
+    // 引用远程任务气泡免前缀直接续派 / 追补排队 / 取消（不抢占挂起拍板和斜杠命令）
+    if (!parsed && adminOk && !raw.startsWith('/') && !hasPendingDecision(sessionKey) && quotedMessageId) {
+      const quotedTid = resolveTaskIdByQuotedMessage(quotedMessageId);
+      if (quotedTid) {
+        if (/^(?:取消|停止|停掉|别跑了|中止|算了别跑了|cancel|stop)[吧了啊！!。.~～]*$/i.test(raw)) {
+          parsed = { kind: 'cancel', taskId: quotedTid, isSlash: false };
+        } else {
+          parsed = {
+            kind: 'dispatch',
+            taskText: raw,
+            modelOverride: '',
+            fresh: false,
+            refTaskId: quotedTid,
+            isSlash: false,
+          };
+        }
+      }
+    }
 
     if (parsed) {
       if (!adminOk) {
@@ -2076,6 +2144,115 @@ export function createRemoteTaskRunner({
     };
   }
 
+  async function handleOwnerChatAction({
+    sessionKey,
+    userId = '',
+    action = 'dispatch',
+    taskText = '',
+    modelOverride = '',
+    fresh = false,
+    taskId = '',
+    cfg = getCfg(),
+  } = {}) {
+    if (!isEnabled()) {
+      const err = new Error('物理关闭拦截：远程派活总开关已在控制台关闭');
+      err.statusCode = 403;
+      throw err;
+    }
+    const rtCfg = normalizeRemoteTaskConfig(cfg?.remoteTask);
+    if (!rtCfg.allowChatDispatch) {
+      const err = new Error('配置关闭拦截：已在控制台关闭「对话中自然语言派活」开关');
+      err.statusCode = 403;
+      throw err;
+    }
+    const cleanKey = String(sessionKey ?? '').trim();
+    if (!cleanKey || isGroupSessionKey(cleanKey)) {
+      const err = new Error('安全拦截：对话代理派活仅限主人私聊会话使用');
+      err.statusCode = 403;
+      throw err;
+    }
+    const act = String(action || '').trim().toLowerCase();
+    if (act === 'status') {
+      pruneOldTasks();
+      const normKey = normalizeSessionKeyForRouting(cleanKey);
+      const running = [...tasksById.values()]
+        .filter((t) => t.status === 'running')
+        .map((t) => ({ taskId: t.taskId, phase: t.phase, model: t.model, subject: t.subject }));
+      const recent = recentTaskIds
+        .map((id) => tasksById.get(id))
+        .filter((t) => t && normalizeSessionKeyForRouting(t.originKey) === normKey)
+        .reverse()
+        .slice(0, 6)
+        .map((t) => ({ taskId: t.taskId, status: t.status, phase: t.phase, model: t.model, subject: t.subject }));
+      return { ok: true, running, recent, pendingDecisions: pendingDecisionsById.size };
+    }
+    if (act === 'cancel') {
+      const cancelled = await cancelTask(normalizeTaskIdToken(taskId), cleanKey);
+      return cancelled
+        ? { ok: true, cancelled: true, taskId: cancelled.taskId, message: `已中止远程任务 ${cancelled.taskId}` }
+        : { ok: false, cancelled: false, error: '当前没有匹配的可取消运行中任务' };
+    }
+    if (act === 'dispatch') {
+      const cleanTask = String(taskText ?? '').trim();
+      if (!cleanTask) {
+        const err = new Error('缺少任务内容 task');
+        err.statusCode = 400;
+        throw err;
+      }
+      const refTid = normalizeTaskIdToken(taskId);
+      const allTaskRecords = recentTaskIds.map((id) => tasksById.get(id)).filter(Boolean);
+      const reuseCandidates = fresh
+        ? []
+        : selectReusableCandidates(allTaskRecords, {
+          originKey: cleanKey,
+          userId,
+          refTaskId: refTid,
+          maxAgeMs: rtCfg.sessionReuseMaxAgeMs,
+        });
+      let routeDecision = { action: 'new', chosen: null, reason: 'chat_dispatch_new' };
+      try {
+        routeDecision = await chooseRemoteTaskSession({
+          op: { kind: 'dispatch', taskText: cleanTask, fresh: Boolean(fresh), refTaskId: refTid },
+          candidates: reuseCandidates,
+          smartRouting: rtCfg.smartRouting,
+          semanticAux: cfg?.semanticAux?.enabled ? semanticAux : null,
+          routerFn: routeSessionFn,
+          routerTimeoutMs: rtCfg.routerTimeoutMs,
+          maxAgeMs: rtCfg.sessionReuseMaxAgeMs,
+          commandPrefix: '/agy',
+          log,
+        });
+      } catch (routeErr) {
+        if (routeErr instanceof DispatchNotice) {
+          return { ok: false, error: routeErr.message };
+        }
+      }
+      const chosenTarget = routeDecision.action === 'resume' ? routeDecision.chosen : null;
+      const dispatched = dispatchTask({
+        originKey: cleanKey,
+        platform: detectPlatformFromKey(cleanKey),
+        userId,
+        taskText: cleanTask,
+        modelOverride: normalizeModelFlag(modelOverride),
+        initialTaintReasons: [],
+        reuseTarget: chosenTarget,
+        routingReason: routeDecision.reason || 'chat_dispatch',
+      });
+      return {
+        ok: true,
+        taskId: dispatched.taskId,
+        model: dispatched.model,
+        phase: dispatched.phase,
+        queued: dispatched.phase === 'queued',
+        reusedFrom: dispatched.parentTaskId || '',
+        message: `已派发远程任务 ${dispatched.taskId}（${dispatched.model}），完成后将直接回传结果`,
+      };
+    }
+    const err = new Error(`不支持的对话派活动作: ${act}`);
+    err.statusCode = 400;
+    throw err;
+  }
+
   return {
     isEnabled,
     prewarmStandby,
@@ -2086,6 +2263,9 @@ export function createRemoteTaskRunner({
     tryResolvePendingDecision,
     hasPendingDecision,
     handleMcpAction,
+    handleOwnerChatAction,
+    rememberTaskMessageId,
+    resolveTaskIdByQuotedMessage,
     dispatchTask,
     cancelTask,
     tryHandleIncomingMessage,

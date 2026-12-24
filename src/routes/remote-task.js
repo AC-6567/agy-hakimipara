@@ -45,6 +45,49 @@ export function createRemoteTaskRoutes(ctx) {
       return true;
     }
 
+    if (req.method === 'POST' && url.pathname === '/api/remote-task/agent/owner-chat') {
+      if (!runner.isEnabled()) {
+        sendJson({ ok: false, error: '物理关闭拦截：远程派活总开关已在控制台关闭' }, 403, { safeError: true });
+        return true;
+      }
+      const body = await readBody();
+      const key = String(body?.key ?? '').trim();
+      const agentTok = String(req.headers['x-agent-token'] ?? body?.token ?? '').trim();
+      if (!key || !agentTok || typeof ctx.agentTokenOk !== 'function' || !ctx.agentTokenOk(key, agentTok)) {
+        sendJson({ ok: false, error: '未授权：会话令牌无效' }, 403, { safeError: true });
+        return true;
+      }
+      const isOwnerPriv = typeof ctx.isOwnerPrivateSessionKey === 'function'
+        ? Boolean(ctx.isOwnerPrivateSessionKey(key))
+        : (typeof ctx.isOwnerQqSessionKey === 'function' && Boolean(ctx.isOwnerQqSessionKey(key)) && /(?:^|:)private:/i.test(key));
+      if (!isOwnerPriv) {
+        sendJson({ ok: false, error: '安全拦截：对话中直接派活仅限主人私聊会话使用' }, 403, { safeError: true });
+        return true;
+      }
+      try {
+        const liveCfg = typeof ctx.getCfg === 'function' ? ctx.getCfg() : (ctx.cfg || {});
+        const result = await runner.handleOwnerChatAction({
+          sessionKey: key,
+          userId: String(liveCfg?.ownerQQ ?? ''),
+          action: String(body?.action || 'dispatch'),
+          taskText: String(body?.task ?? body?.taskText ?? ''),
+          modelOverride: String(body?.model ?? ''),
+          fresh: body?.fresh === true,
+          taskId: String(body?.taskId ?? ''),
+          cfg: liveCfg,
+        });
+        sendJson(result, 200);
+      } catch (err) {
+        const code = Number(err?.statusCode) || 500;
+        sendJson(
+          { ok: false, error: String(err?.message ?? err) },
+          code,
+          { safeError: code >= 400 && code < 500 },
+        );
+      }
+      return true;
+    }
+
     // 以下管理端接口严禁带 x-agent-call 的智能体调用
     if (url.pathname.startsWith('/api/remote-task/') && req.headers['x-agent-call'] !== undefined) {
       sendJson({ ok: false, error: '该接口仅限管理端访问' }, 403, { safeError: true });
