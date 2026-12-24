@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '指定要发布的 v* tag（留空则自动检查主分支最新稳定版 v* tag）'
+        description: '指定要发布的 v* tag（留空则自动检查当前检出分支的最新稳定版 v* tag）'
         required: false
         type: string
       dry_run:
@@ -24,7 +24,7 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: auto-github-release
+  group: auto-github-release-${{ github.event_name == 'push' && github.ref_name || inputs.tag || github.event_name }}
   cancel-in-progress: false
 
 env:
@@ -117,44 +117,46 @@ jobs:
             process.exit(0);
           }
 
+          const targetSha = execFileSync('git', ['rev-parse', `${targetTag}^{commit}`], { encoding: 'utf8' }).trim();
           const targetIsPre = isPrereleaseTag(targetTag);
 
           let prevTag = '';
           try {
-            const rawReleases = execFileSync('gh', ['api', `repos/${repo}/releases?per_page=50`], { encoding: 'utf8' });
-            const releases = JSON.parse(rawReleases);
+            const rawReleases = execFileSync('gh', ['api', '--paginate', '--slurp', `repos/${repo}/releases?per_page=100`], { encoding: 'utf8' });
+            const pages = JSON.parse(rawReleases);
+            const releases = Array.isArray(pages) ? pages.flat() : [];
             const candidates = releases
-              .filter((r) => !r.draft && r.tag_name && parseSemverTag(r.tag_name))
+              .filter((r) => r && !r.draft && r.tag_name && parseSemverTag(r.tag_name))
               .filter((r) => targetIsPre || !r.prerelease)
               .map((r) => r.tag_name)
               .filter((t) => compareSemverTags(t, targetTag) < 0)
               .sort((a, b) => compareSemverTags(b, a));
             prevTag = candidates[0] || '';
           } catch (err) {
-            console.warn(`查询历史 Releases 失败，回退至 git tag 推断上一版本: ${err?.message || err}`);
+            console.error(`查询历史 Releases 失败，已停止本次自动发布（不回退到 git tag）: ${err?.message || err}`);
+            setOutput('should_generate', 'false');
+            setOutput('should_publish', 'false');
+            process.exit(1);
           }
 
           const reachableTags = gitLines(['tag', '--merged', targetTag, 'v*'])
             .filter((t) => parseSemverTag(t))
             .filter((t) => targetIsPre || !isPrereleaseTag(t));
 
-          if (!prevTag) {
-            const older = reachableTags
-              .filter((t) => compareSemverTags(t, targetTag) < 0)
-              .sort((a, b) => compareSemverTags(b, a));
-            prevTag = older[0] || '';
-          }
-
-          const tagsInRange = reachableTags
-            .filter((t) => compareSemverTags(t, targetTag) <= 0 && (!prevTag || compareSemverTags(t, prevTag) > 0))
-            .sort((a, b) => compareSemverTags(b, a));
+          const tagsInRange = prevTag
+            ? reachableTags
+                .filter((t) => compareSemverTags(t, targetTag) <= 0 && compareSemverTags(t, prevTag) > 0)
+                .sort((a, b) => compareSemverTags(b, a))
+            : [targetTag];
 
           console.log(`TARGET_TAG=${targetTag}`);
+          console.log(`TARGET_SHA=${targetSha}`);
           console.log(`PREV_TAG=${prevTag || '(none)'}`);
           console.log(`TAGS_IN_RANGE=${tagsInRange.join(',')}`);
           console.log(`RELEASE_EXISTS=${releaseExists}`);
 
           setOutput('target_tag', targetTag);
+          setOutput('target_sha', targetSha);
           setOutput('prev_tag', prevTag);
           setOutput('tags_in_range', tagsInRange.join(','));
           setOutput('is_prerelease', targetIsPre ? 'true' : 'false');
@@ -171,9 +173,15 @@ jobs:
           TAGS_IN_RANGE: ${{ steps.resolve.outputs.tags_in_range }}
         run: |
           set -euo pipefail
+          rm -f target-changelog.md
+          if git cat-file -e "${TARGET_TAG}:CHANGELOG.md" 2>/dev/null; then
+            git show "${TARGET_TAG}:CHANGELOG.md" > target-changelog.md
+          else
+            echo "提示: ${TARGET_TAG} 中不存在 CHANGELOG.md，将直接基于提交与 PR 生成说明。"
+          fi
           ARGS=(
             --tag "$TARGET_TAG"
-            --changelog CHANGELOG.md
+            --changelog target-changelog.md
             --output release-notes.md
             --title-output release-title.txt
           )
@@ -203,13 +211,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_TAG: ${{ steps.resolve.outputs.target_tag }}
+          TARGET_SHA: ${{ steps.resolve.outputs.target_sha }}
           IS_PRERELEASE: ${{ steps.resolve.outputs.is_prerelease }}
         run: |
           set -euo pipefail
+          REMOTE_REFS=$(git ls-remote --tags origin "refs/tags/${TARGET_TAG}" "refs/tags/${TARGET_TAG}^{}")
+          REMOTE_SHA=$(printf '%s\n' "$REMOTE_REFS" | awk -v ref="refs/tags/${TARGET_TAG}" '$2 == ref "^{}" { peeled=$1 } $2 == ref { direct=$1 } END { print (peeled != "" ? peeled : direct) }')
+          if [ -z "$REMOTE_SHA" ]; then
+            echo "远端不存在 tag ${TARGET_TAG}，已停止发布。" >&2
+            exit 1
+          fi
+          if [ "$REMOTE_SHA" != "$TARGET_SHA" ]; then
+            echo "远端 tag ${TARGET_TAG} 指向 ${REMOTE_SHA}，与生成说明时校验的提交 ${TARGET_SHA} 不一致，已停止发布。" >&2
+            exit 1
+          fi
           TITLE=$(cat release-title.txt)
           ARGS=(
             release create "$TARGET_TAG"
             --repo "$GITHUB_REPOSITORY"
+            --verify-tag
             --title "$TITLE"
             --notes-file release-notes.md
           )

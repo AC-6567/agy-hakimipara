@@ -86,6 +86,7 @@ test('extractReferencedPrNumbers extracts PR references and ignores plain issues
   assert.equal(nums.includes(255), false);
   assert.equal(nums.includes(236), false);
   assert.equal(nums.includes(50), false);
+  assert.deepEqual(extractReferencedPrNumbers('PR #9007199254740992-#9007199254740992'), []);
 });
 
 test('extractCoAuthorLogins and isReleaseHousekeepingCommit', () => {
@@ -188,6 +189,36 @@ test('composeReleaseNotes handles changelog, shoutout, dedup, owner-only, and mi
   assert.doesNotMatch(noChangelog, /<details>/);
   assert.match(noChangelog, /## What's Changed/);
   assert.match(noChangelog, /\*\*Full Changelog\*\*: https:\/\/github\.com\/LeisureLake\/agy-hakimipara\/compare\/v4\.5\.8\.\.\.v4\.5\.9/);
+
+  const botFiltered = composeReleaseNotes({
+    repository: repo,
+    tag: 'v4.5.9',
+    previousTag: 'v4.5.8',
+    changelogSection: '- 测试过滤',
+    generatedNotes: "## What's Changed\n* chore: bot by @custom-app[bot] in https://github.com/LeisureLake/agy-hakimipara/pull/101\n* feat: human by @real-user in https://github.com/LeisureLake/agy-hakimipara/pull/102",
+    contributors: [],
+  });
+  assert.match(botFiltered, /> 🙌 感谢本版本参与共创的社区贡献者：@real-user/);
+  assert.doesNotMatch(botFiltered, /感谢本版本参与共创的社区贡献者：.*@custom-app/);
+
+  const prefixDedup = composeReleaseNotes({
+    repository: repo,
+    tag: 'v4.5.9',
+    previousTag: 'v4.5.8',
+    changelogSection: '- 测试去重',
+    generatedNotes: "## What's Changed\n* feat: longer by @alice in https://github.com/LeisureLake/agy-hakimipara/pull/245",
+    integratedPrs: [
+      {
+        number: 24,
+        title: 'fix: shorter pr',
+        authorLogin: 'bob',
+        htmlUrl: 'https://github.com/LeisureLake/agy-hakimipara/pull/24',
+      },
+    ],
+    contributors: ['alice', 'bob'],
+  });
+  assert.match(prefixDedup, /\/pull\/245\b/);
+  assert.match(prefixDedup, /\/pull\/24\b/);
 });
 
 test('fetchGeneratedNotes and fetchSupplementalContributions with mocked fetch', async () => {
@@ -271,6 +302,42 @@ test('fetchGeneratedNotes and fetchSupplementalContributions with mocked fetch',
   assert.equal(extra.directCommits[0].sha, shaDirect);
 
   assert.deepEqual(extra.contributors.sort(), ['JohnWongHZW', 'LeisureLake', 'helper', 'userchang'].sort());
+
+  const warnings = [];
+  let compareCalled = false;
+  const noPrev = await fetchSupplementalContributions({
+    repository: 'LeisureLake/agy-hakimipara',
+    tag: 'v1.0.0',
+    previousTag: '',
+    generatedNotes: '',
+    changelogSection: '',
+    token: 'mock-tok',
+    warn: (msg) => warnings.push(msg),
+    fetchImpl: async (url) => {
+      if (String(url).includes('/compare/')) compareCalled = true;
+      throw new Error(`unexpected URL: ${url}`);
+    },
+  });
+  assert.equal(compareCalled, false);
+  assert.equal(noPrev.directCommits.length, 0);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /previousTag is empty/);
+
+  await assert.rejects(
+    () => fetchSupplementalContributions({
+      repository: 'LeisureLake/agy-hakimipara',
+      tag: 'v4.5.7',
+      previousTag: 'v4.5.6',
+      token: 'mock-tok',
+      fetchImpl: async (url) => {
+        if (String(url).includes('/compare/')) {
+          return new Response(JSON.stringify({ total_commits: 5, commits: [] }), { status: 200 });
+        }
+        throw new Error(`unexpected URL: ${url}`);
+      },
+    }),
+    /truncated: fetched 0 of 5 commits/,
+  );
 });
 
 test('release.yml and workflows/release.yml are valid YAML with minimal permissions and safe env passing', () => {
@@ -284,6 +351,13 @@ test('release.yml and workflows/release.yml are valid YAML with minimal permissi
   assert.deepEqual(wf.on.push.tags, ['v*']);
   assert.ok(Array.isArray(wf.on.schedule));
   assert.ok(wf.on.workflow_dispatch);
+  assert.match(wf.concurrency.group, /github\.ref_name/);
+  assert.match(wfRaw, /--paginate/);
+  assert.match(wfRaw, /--slurp/);
+  assert.match(wfRaw, /--verify-tag/);
+  assert.match(wfRaw, /git ls-remote --tags origin/);
+  assert.match(wfRaw, /git show "\$\{TARGET_TAG\}:CHANGELOG\.md"/);
+  assert.doesNotMatch(wfRaw, /回退至 git tag/);
 
   for (const job of Object.values(wf.jobs || {})) {
     for (const step of job.steps || []) {

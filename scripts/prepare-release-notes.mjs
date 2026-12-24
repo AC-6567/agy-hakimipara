@@ -162,7 +162,7 @@ export function extractReferencedPrNumbers(text) {
     while ((rangeMatch = rangeRe.exec(block)) !== null) {
       const start = Number(rangeMatch[1]);
       const end = Number(rangeMatch[2]);
-      if (Number.isInteger(start) && Number.isInteger(end) && start > 0 && end >= start) {
+      if (Number.isSafeInteger(start) && Number.isSafeInteger(end) && start > 0 && end >= start) {
         if (end - start <= MAX_PR_RANGE_SPAN) {
           for (let n = start; n <= end; n += 1) numbers.add(n);
         }
@@ -173,7 +173,7 @@ export function extractReferencedPrNumbers(text) {
     let singleMatch;
     while ((singleMatch = singleRe.exec(block)) !== null) {
       const n = Number(singleMatch[1]);
-      if (Number.isInteger(n) && n > 0) numbers.add(n);
+      if (Number.isSafeInteger(n) && n > 0) numbers.add(n);
     }
   }
 
@@ -323,11 +323,11 @@ export async function fetchGeneratedNotes({
 
 function extractPrNumbersFromNotes(notes) {
   const set = new Set();
-  const re = /(?:\/pull\/|#)(\d+)\b/g;
+  const re = /(?:\/pull\/|#)(\d+)(?!\d)/g;
   let match;
   while ((match = re.exec(String(notes || ''))) !== null) {
     const n = Number(match[1]);
-    if (Number.isInteger(n) && n > 0) set.add(n);
+    if (Number.isSafeInteger(n) && n > 0) set.add(n);
   }
   return set;
 }
@@ -335,7 +335,7 @@ function extractPrNumbersFromNotes(notes) {
 function extractMentionedLoginsFromNotes(notes) {
   const list = [];
   const seen = new Set();
-  const re = /by\s+@([A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?)\b/gi;
+  const re = /by\s+@([A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?)(?=$|[\s.,;:)!?])/gi;
   let match;
   while ((match = re.exec(String(notes || ''))) !== null) {
     const login = match[1];
@@ -358,6 +358,7 @@ export async function fetchSupplementalContributions({
   apiUrl = process.env.GITHUB_API_URL || 'https://api.github.com',
   fetchImpl = fetch,
   signalFactory = requestSignal,
+  warn = console.warn,
 }) {
   if (!repository || !tag || !token) {
     throw new Error('repository, tag, and token are required');
@@ -368,6 +369,7 @@ export async function fetchSupplementalContributions({
   const compareCommits = [];
 
   if (previousTag) {
+    let lastTotalCommits = null;
     for (let page = 1; page <= MAX_COMPARE_PAGES; page += 1) {
       const comparison = await githubJson(
         `${baseUrl}/compare/${encodeURIComponent(previousTag)}...${encodeURIComponent(tag)}?per_page=100&page=${page}`,
@@ -379,9 +381,17 @@ export async function fetchSupplementalContributions({
       if (!Array.isArray(comparison?.commits)) {
         throw new Error('GitHub compare response did not contain commits');
       }
+      if (typeof comparison.total_commits === 'number') {
+        lastTotalCommits = comparison.total_commits;
+      }
       compareCommits.push(...comparison.commits);
       if (comparison.commits.length < 100) break;
     }
+    if (lastTotalCommits !== null && lastTotalCommits > compareCommits.length) {
+      throw new Error(`GitHub compare lookup truncated: fetched ${compareCommits.length} of ${lastTotalCommits} commits between ${previousTag} and ${tag}`);
+    }
+  } else {
+    warn(`[prepare-release-notes] previousTag is empty for ${tag}; skipping compare-based direct commits and co-author scan.`);
   }
 
   const candidatePrSet = new Set(extractReferencedPrNumbers(changelogSection));
@@ -487,7 +497,6 @@ function mergeIntoWhatsChanged(baseNotes, { repository, integratedPrs = [], dire
   const extraLines = [];
   for (const pr of integratedPrs) {
     if (existingPrNumbers.has(pr.number)) continue;
-    if (body.includes(`/pull/${pr.number}`) || new RegExp(`#${pr.number}\\b`).test(body)) continue;
     extraLines.push(`* ${pr.title} by @${pr.authorLogin} in ${pr.htmlUrl || `#${pr.number}`}`);
     existingPrNumbers.add(pr.number);
   }
