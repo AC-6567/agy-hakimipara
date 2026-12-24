@@ -1757,8 +1757,14 @@ window.setConsolePage = setConsolePage;
       lastNavH = curH;
     }
     thumb.style.transform = `translate3d(${curX.toFixed(2)}px, ${curTop.toFixed(2)}px, 0) scale(${bubbleScale.toFixed(4)})`;
+    const chromaRaw = Math.min(1, Math.max(
+      leadSpeed / 260,
+      stretchNorm * 1.15,
+      dist > 4 ? Math.min(0.95, dist / 28) : 0,
+      st.pressing || st.dragging ? 0.92 : 0,
+    ));
     setNavVar('--nav-flight', qNavVal(flight, 36));
-    setNavVar('--nav-chroma', qNavVal(Math.min(1, speedNorm * 0.85 + (st.dragging ? 0.35 : 0)), 32));
+    setNavVar('--nav-chroma', qNavVal(chromaRaw, 32));
     setNavVar('--nav-lift', qNavVal(liftClamped, 36));
     if (leadSpeed > 8) setNavVar('--nav-dir', (st.vy + st.vy2) >= 0 ? '1' : '-1');
 
