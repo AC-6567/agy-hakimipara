@@ -303,7 +303,7 @@ export async function handleWechatSendFileRoute(ctx, req, url, { readBody, sendJ
       return true;
 }
 
-export async function handleExtractAndSendVideoRoute(ctx, req, url, { readBody, sendJson, reserveGroupImageQuotaSync }) {
+export async function handleExtractAndSendVideoRoute(ctx, req, url, { readBody, sendJson, reserveGroupImageQuotaSync, res = null }) {
   if (req.method !== 'POST' || url.pathname !== '/api/socialV2/extract-and-send-video') return false;
   const body = await readBody();
   const key = String(body?.key ?? '').trim();
@@ -343,6 +343,30 @@ export async function handleExtractAndSendVideoRoute(ctx, req, url, { readBody, 
     }
   }
 
+  if (sendToChat && platform === 'wechat' && !ctx.whaleWechatAdapter?.isTransportReady?.()) {
+    sendJson({ ok: false, error: '微信 4.x 外部桥当前未在线，无法发送提取的视频文件' }, 503);
+    return true;
+  }
+
+  const abortCtrl = new AbortController();
+  const onReqClosed = () => {
+    if (req?.complete === true && !req?.aborted && !req?.socket?.destroyed) return;
+    if (!res?.writableEnded && !abortCtrl.signal.aborted) {
+      abortCtrl.abort(new Error('client_disconnected'));
+    }
+  };
+  const onResClosed = () => {
+    if (!res?.writableEnded && !abortCtrl.signal.aborted) {
+      abortCtrl.abort(new Error('client_disconnected'));
+    }
+  };
+  req?.on?.('close', onReqClosed);
+  res?.on?.('close', onResClosed);
+  const cleanupDisconnectListeners = () => {
+    req?.off?.('close', onReqClosed);
+    res?.off?.('close', onResClosed);
+  };
+
   let extracted;
   let resolvedFfmpeg = '';
   try {
@@ -359,64 +383,116 @@ export async function handleExtractAndSendVideoRoute(ctx, req, url, { readBody, 
       lookupFn: ctx.socialVideoLookupFn || undefined,
     });
   } catch (err) {
+    cleanupDisconnectListeners();
+    if (abortCtrl.signal.aborted) return true;
     const status = isSsrfBlockedError(err) ? 403 : (err?.code === 'VIDEO_TOO_LARGE' ? 413 : 502);
     sendJson({ ok: false, error: `外链视频提取失败：${err?.message ?? err}` }, status);
     return true;
   }
 
-  if (!sendToChat) {
-    const isOwner = (typeof ctx.isOwnerAgentToken === 'function' && Boolean(ctx.isOwnerAgentToken(token)))
-      || (typeof ctx.isOwnerSession === 'function' && Boolean(ctx.isOwnerSession(canonicalKey)));
-    let rawVideoBuf;
-    try {
-      rawVideoBuf = fs.readFileSync(extracted.filePath);
-    } catch (err) {
-      sendJson({ ok: false, error: `读取已提取外链视频失败：${err?.message ?? err}` }, 500);
-      return true;
-    }
-    const watchMsgId = `ext_${extracted.cacheKey || path.basename(extracted.filePath, path.extname(extracted.filePath))}`;
-    const prepared = await prepareLocalVideoWithCache({
-      buffer: rawVideoBuf,
-      stateDir: ctx.STATE_DIR,
-      sessionKey: canonicalKey,
-      messageId: watchMsgId,
-      isOwner,
-      forceRewatch: true,
-      durationSec: Number(extracted.durationSec) || 0,
-      ffmpegPath: resolvedFfmpeg,
-      targetMaxBytes: LOCAL_VIDEO_POLICY_DEFAULTS.targetMaxBytes,
-    });
-    if (!prepared?.ok || !prepared.filePath) {
-      sendJson({
-        ok: false,
-        error: `外链视频观看准备失败：${prepared?.error || '超出 14MB 原生观看上限'}`,
-      }, 413);
-      return true;
-    }
-    ctx.appendActivity?.(`${canonicalKey} [video_extract] 已解析 ${extracted.platform} 视频供查看`);
-    sendJson({
-      ok: true,
-      sent: false,
-      key: canonicalKey,
-      platform: extracted.platform,
-      title: extracted.title,
-      author: extracted.author,
-      durationSec: prepared.durationSec || extracted.durationSec,
-      sizeBytes: prepared.bytes,
-      rawSizeBytes: extracted.sizeBytes,
-      filePath: prepared.filePath,
-      cached: Boolean(extracted.cached && prepared.cached),
-      transcoded: Boolean(prepared.transcoded),
-      clipMode: prepared.clipMode || 'full',
-      videoKey: prepared.videoKey || '',
-    });
+  if (abortCtrl.signal.aborted) {
+    cleanupDisconnectListeners();
     return true;
+  }
+
+  if (!sendToChat) {
+    try {
+      const isOwner = (typeof ctx.isOwnerAgentToken === 'function' && Boolean(ctx.isOwnerAgentToken(token)))
+        || (typeof ctx.isOwnerSession === 'function' && Boolean(ctx.isOwnerSession(canonicalKey)));
+      const watchMsgId = `ext_${extracted.cacheKey || path.basename(extracted.filePath, path.extname(extracted.filePath))}`;
+      const prepared = await prepareLocalVideoWithCache({
+        sourceFilePath: extracted.filePath,
+        stateDir: ctx.STATE_DIR,
+        sessionKey: canonicalKey,
+        messageId: watchMsgId,
+        isOwner,
+        forceRewatch: true,
+        durationSec: Number(extracted.durationSec) || 0,
+        ffmpegPath: resolvedFfmpeg,
+        targetMaxBytes: LOCAL_VIDEO_POLICY_DEFAULTS.targetMaxBytes,
+        signal: abortCtrl.signal,
+      });
+      if (abortCtrl.signal.aborted || prepared?.aborted) return true;
+      if (!prepared?.ok || !prepared.filePath) {
+        sendJson({
+          ok: false,
+          error: `外链视频观看准备失败：${prepared?.error || '超出 14MB 原生观看上限'}`,
+        }, 413);
+        return true;
+      }
+      ctx.appendActivity?.(`${canonicalKey} [video_extract] 已解析 ${extracted.platform} 视频供查看`);
+      sendJson({
+        ok: true,
+        sent: false,
+        key: canonicalKey,
+        platform: extracted.platform,
+        title: extracted.title,
+        author: extracted.author,
+        durationSec: prepared.durationSec || extracted.durationSec,
+        sizeBytes: prepared.bytes,
+        rawSizeBytes: extracted.sizeBytes,
+        filePath: prepared.filePath,
+        cached: Boolean(extracted.cached && prepared.cached),
+        transcoded: Boolean(prepared.transcoded),
+        clipMode: prepared.clipMode || 'full',
+        videoKey: prepared.videoKey || '',
+      });
+      return true;
+    } finally {
+      cleanupDisconnectListeners();
+    }
+  }
+
+  const WECHAT_FILE_SEND_MAX_BYTES = 50 * 1024 * 1024;
+  let wechatVideoPath = extracted.filePath;
+  let wechatVideoBytes = Number(extracted.sizeBytes) || 0;
+  if (platform === 'wechat') {
+    if (!wechatVideoBytes && wechatVideoPath) {
+      try { wechatVideoBytes = fs.statSync(wechatVideoPath).size; } catch {}
+    }
+    if (wechatVideoBytes > WECHAT_FILE_SEND_MAX_BYTES) {
+      if (!resolvedFfmpeg) {
+        cleanupDisconnectListeners();
+        sendJson({
+          ok: false,
+          error: `提取的视频体积 (${Math.round(wechatVideoBytes / 1024 / 1024)}MB) 超过微信 50MB 文件投递上限，且未检测到 ffmpeg 无法自动压缩`,
+        }, 413);
+        return true;
+      }
+      const wxPrep = await prepareLocalVideoWithCache({
+        sourceFilePath: extracted.filePath,
+        stateDir: ctx.STATE_DIR,
+        sessionKey: canonicalKey,
+        messageId: `wxsend_${extracted.cacheKey || path.basename(extracted.filePath, path.extname(extracted.filePath))}`,
+        isOwner: true,
+        forceRewatch: true,
+        durationSec: Number(extracted.durationSec) || 0,
+        ffmpegPath: resolvedFfmpeg,
+        targetMaxBytes: 45 * 1024 * 1024,
+        signal: abortCtrl.signal,
+      });
+      if (abortCtrl.signal.aborted || wxPrep?.aborted) {
+        cleanupDisconnectListeners();
+        return true;
+      }
+      if (!wxPrep?.ok || !wxPrep.filePath || wxPrep.bytes > WECHAT_FILE_SEND_MAX_BYTES) {
+        cleanupDisconnectListeners();
+        sendJson({
+          ok: false,
+          error: `提取的视频体积超过微信 50MB 投递上限且自动压缩失败：${wxPrep?.error || '超出 50MB'}`,
+        }, 413);
+        return true;
+      }
+      wechatVideoPath = wxPrep.filePath;
+      wechatVideoBytes = wxPrep.bytes;
+    }
   }
 
   const quotaRes = typeof reserveGroupImageQuotaSync === 'function'
     ? reserveGroupImageQuotaSync(ctx, kind, id, canonicalKey, Boolean(body?.atUserId))
     : { allowed: true, committed: false };
   if (!quotaRes.allowed) {
+    cleanupDisconnectListeners();
     sendJson({ ok: false, error: quotaRes.reason }, 403);
     return true;
   }
@@ -428,8 +504,8 @@ export async function handleExtractAndSendVideoRoute(ctx, req, url, { readBody, 
         throw new Error('微信 4.x 外部桥当前未在线，无法发送提取的视频文件');
       }
       const cleanTitle = String(extracted.title || extracted.platform || 'video').replace(/[\\/:*?"<>|\r\n]+/g, '_').trim().slice(0, 48) || 'video';
-      const actualExt = path.extname(extracted.filePath) || '.mp4';
-      const qRes = await ctx.whaleWechatAdapter.enqueueFileSend(canonicalKey, extracted.filePath, { fileName: `${cleanTitle}${actualExt}` });
+      const actualExt = path.extname(wechatVideoPath) || '.mp4';
+      const qRes = await ctx.whaleWechatAdapter.enqueueFileSend(canonicalKey, wechatVideoPath, { fileName: `${cleanTitle}${actualExt}` });
       messageId = qRes?.actionId || null;
       if (caption) ctx.whaleWechatAdapter.enqueueAsyncTextMessage(canonicalKey, caption);
     } else {
@@ -491,8 +567,8 @@ export async function handleExtractAndSendVideoRoute(ctx, req, url, { readBody, 
       title: extracted.title,
       author: extracted.author,
       durationSec: extracted.durationSec,
-      sizeBytes: extracted.sizeBytes,
-      filePath: extracted.filePath,
+      sizeBytes: platform === 'wechat' ? wechatVideoBytes : extracted.sizeBytes,
+      filePath: platform === 'wechat' ? wechatVideoPath : extracted.filePath,
       cached: extracted.cached,
       ...(autoMarkedRead ? { markedRead: true, markedCount, unreadCount: st.unread.length, turnCompleted: true } : {}),
     });
@@ -501,25 +577,40 @@ export async function handleExtractAndSendVideoRoute(ctx, req, url, { readBody, 
       ctx.botPermissions?.releaseImageQuota?.({ groupId: String(id), sessionKey: canonicalKey, reservation: quotaRes.reservation });
     }
     sendJson({ ok: false, error: `发送提取视频失败：${err?.message ?? err}` }, 500);
+  } finally {
+    cleanupDisconnectListeners();
   }
   return true;
 }
 
 const BILI_DIGEST_TASK_TTL_MS = 15 * 60 * 1000;
+const BILI_DIGEST_STUCK_IN_PROGRESS_TTL_MS = 30 * 60 * 1000;
 const BILI_DIGEST_TASK_MAX = 128;
-const biliDigestTasks = new Map();
+export const biliDigestTasks = new Map();
 const biliDigestInFlight = new Map();
 
-function pruneBiliDigestTasks(now = Date.now()) {
+export function pruneBiliDigestTasks(now = Date.now()) {
   for (const [tid, entry] of biliDigestTasks.entries()) {
-    if (entry.status !== 'in_progress' && (now - (entry.updatedAt || entry.startedAt || 0)) > BILI_DIGEST_TASK_TTL_MS) {
+    const ageMs = now - (entry.updatedAt || entry.startedAt || 0);
+    if (entry.status !== 'in_progress' && ageMs > BILI_DIGEST_TASK_TTL_MS) {
+      biliDigestTasks.delete(tid);
+    } else if (entry.status === 'in_progress' && ageMs > BILI_DIGEST_STUCK_IN_PROGRESS_TTL_MS) {
       biliDigestTasks.delete(tid);
     }
   }
   while (biliDigestTasks.size > BILI_DIGEST_TASK_MAX) {
-    const oldest = biliDigestTasks.keys().next().value;
-    if (!oldest) break;
-    biliDigestTasks.delete(oldest);
+    let victimKey = '';
+    for (const [tid, entry] of biliDigestTasks.entries()) {
+      if (entry.status !== 'in_progress') {
+        victimKey = tid;
+        break;
+      }
+    }
+    if (!victimKey) {
+      victimKey = biliDigestTasks.keys().next().value || '';
+    }
+    if (!victimKey) break;
+    biliDigestTasks.delete(victimKey);
   }
 }
 
@@ -846,29 +937,29 @@ export async function handleSendBiliDigestForwardRoute(
 
   if (platform !== 'wechat' && kind === 'group' && ctx.botPermissions?.evaluate) {
     if (!videoOnly) {
-      const pFwd = ctx.botPermissions.evaluate({
+      const pFwdPre = ctx.botPermissions.evaluate({
         action: 'sendForward',
         actorRole: 'autonomous',
         groupId: String(id),
         sessionKey: canonicalKey,
-        commit: true,
+        commit: false,
       });
-      if (!pFwd.allowed) {
-        sendJson({ ok: false, error: pFwd.reason || '当前群聊不允许发送合并转发消息' }, 403);
+      if (!pFwdPre.allowed) {
+        sendJson({ ok: false, error: pFwdPre.reason || '当前群聊不允许发送合并转发消息' }, 403);
         return true;
       }
     }
     if (verifiedAtUserId) {
-      const pAtCommit = ctx.botPermissions.evaluate({
+      const pAtPre = ctx.botPermissions.evaluate({
         action: 'atMention',
         actorRole: 'autonomous',
         groupId: String(id),
         sessionKey: canonicalKey,
         atCount: 1,
-        commit: true,
+        commit: false,
       });
-      if (!pAtCommit.allowed) {
-        sendJson({ ok: false, error: pAtCommit.reason || '当前群聊不允许 @ 提及群成员' }, 403);
+      if (!pAtPre.allowed) {
+        sendJson({ ok: false, error: pAtPre.reason || '当前群聊不允许 @ 提及群成员' }, 403);
         return true;
       }
     }
@@ -898,6 +989,7 @@ export async function handleSendBiliDigestForwardRoute(
 
   const inFlightSig = `${canonicalKey}::${parsedTarget.canonicalUrl}#p=${parsedTarget.page}::${videoOnly ? 'videoOnly' : 'full'}`;
   let taskRecord = biliDigestInFlight.get(inFlightSig) || null;
+  const joinedExistingInFlight = Boolean(taskRecord);
   if (!taskRecord) {
     const taskId = `bd_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
     taskRecord = {
@@ -1027,6 +1119,38 @@ export async function handleSendBiliDigestForwardRoute(
         const err = new Error(videoSkippedReason || '未能准备可补发的受控缓存视频文件');
         err.httpStatus = 422;
         throw err;
+      }
+
+      if (platform !== 'wechat' && kind === 'group' && ctx.botPermissions?.evaluate) {
+        if (!videoOnly) {
+          const pFwdCommit = ctx.botPermissions.evaluate({
+            action: 'sendForward',
+            actorRole: 'autonomous',
+            groupId: String(id),
+            sessionKey: canonicalKey,
+            commit: true,
+          });
+          if (!pFwdCommit.allowed) {
+            const fwdPermErr = new Error(pFwdCommit.reason || '当前群聊不允许发送合并转发消息');
+            fwdPermErr.httpStatus = 403;
+            throw fwdPermErr;
+          }
+        }
+        if (verifiedAtUserId) {
+          const pAtCommit = ctx.botPermissions.evaluate({
+            action: 'atMention',
+            actorRole: 'autonomous',
+            groupId: String(id),
+            sessionKey: canonicalKey,
+            atCount: 1,
+            commit: true,
+          });
+          if (!pAtCommit.allowed) {
+            const atPermErr = new Error(pAtCommit.reason || '当前群聊不允许 @ 提及群成员');
+            atPermErr.httpStatus = 403;
+            throw atPermErr;
+          }
+        }
       }
 
       const durationText = durationSec > 0 ? formatDurationClock(durationSec) : redactTokens(callerDurationText);
@@ -1339,7 +1463,34 @@ export async function handleSendBiliDigestForwardRoute(
       }
     }
     const completed = await taskRecord.promise;
-    sendJson(completed.payload, completed.httpStatus || 200);
+    let outPayload = completed.payload;
+    if (
+      joinedExistingInFlight
+      && outPayload
+      && !outPayload.queued
+      && !outPayload.partialSuccess
+      && body?.throughSeq !== undefined
+      && body?.throughSeq !== null
+      && String(body.throughSeq).trim() !== ''
+    ) {
+      const callerAck = finalizeDigestSessionAck(ctx, {
+        key,
+        canonicalKey,
+        body,
+        confirmedBy: 'send_bili_digest_forward_inflight_join_through_seq',
+        summaryLine: '',
+      });
+      if (callerAck.autoMarkedRead) {
+        outPayload = {
+          ...outPayload,
+          markedRead: true,
+          markedCount: Math.max(Number(outPayload.markedCount) || 0, callerAck.markedCount),
+          unreadCount: callerAck.st?.unread?.length ?? 0,
+          turnCompleted: true,
+        };
+      }
+    }
+    sendJson(outPayload, completed.httpStatus || 200);
   } catch (err) {
     const status = taskRecord.httpStatus || err?.httpStatus || (err?._notSentOverWs ? 409 : 500);
     sendJson({ ok: false, taskId: taskRecord.taskId, error: `发送 B 站省流合并转发失败：${err?.message ?? err}` }, status);

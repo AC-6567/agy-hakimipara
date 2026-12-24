@@ -93,7 +93,7 @@ export function cosineSimilarity(vecA, vecB) {
   return Math.max(-1, Math.min(1, dot / denom));
 }
 
-function extractBigramsAndWords(text) {
+export function extractBigramsAndWords(text) {
   const low = String(text ?? '').toLowerCase().trim();
   const set = new Set();
   if (!low) return set;
@@ -116,13 +116,21 @@ function extractBigramsAndWords(text) {
   return set;
 }
 
-export function jaccardBigram(a, b) {
-  const ta = extractBigramsAndWords(a);
-  const tb = extractBigramsAndWords(b);
-  if (ta.size === 0 || tb.size === 0) return 0;
+export function jaccardBigramSets(ta, tb, minThreshold = 0) {
+  if (!(ta instanceof Set) || !(tb instanceof Set) || ta.size === 0 || tb.size === 0) return 0;
+  if (minThreshold > 0) {
+    const minSize = ta.size <= tb.size ? ta.size : tb.size;
+    const maxSize = ta.size <= tb.size ? tb.size : ta.size;
+    if (minSize / maxSize < minThreshold) return 0;
+  }
+  const [small, large] = ta.size <= tb.size ? [ta, tb] : [tb, ta];
   let inter = 0;
-  for (const x of ta) if (tb.has(x)) inter += 1;
-  return inter / (ta.size + tb.size - inter);
+  for (const x of small) if (large.has(x)) inter += 1;
+  return inter === 0 ? 0 : inter / (ta.size + tb.size - inter);
+}
+
+export function jaccardBigram(a, b) {
+  return jaccardBigramSets(extractBigramsAndWords(a), extractBigramsAndWords(b));
 }
 
 const ZH_WORD_SEGMENTER = (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function')

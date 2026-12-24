@@ -51,6 +51,73 @@ function compactOpeningMarkup(raw) {
   });
 }
 
+const MULTI_HTML_OPEN_RE = /^\s*<(?:div|section|article|header|footer|main|aside|nav|ul|ol|li|dl|dt|dd|table|thead|tbody|tr|td|th|form|fieldset|details|summary|span|p|h[1-6]|button|label|svg)\b/i;
+
+function hasOddBackslashesBefore(str, idx) {
+  let count = 0;
+  for (let k = idx - 1; k >= 0 && str[k] === '\\'; k -= 1) count += 1;
+  return (count & 1) === 1;
+}
+
+function compactMultiQuasiHtmlSegment(raw, tplState) {
+  if (!tplState || !tplState.isHtml || tplState.unsafe) return raw;
+  if (/<(?:(?:pre|textarea|script|style)\b|!)|white-space/i.test(raw)) {
+    tplState.unsafe = true;
+    return raw;
+  }
+  let inTag = tplState.inTag;
+  let quote = tplState.quote;
+  let out = '';
+  let i = 0;
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (!inTag) {
+      if (ch === '<') {
+        inTag = true;
+        out += ch;
+        i += 1;
+        continue;
+      }
+      if ((ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') && !hasOddBackslashesBefore(raw, i)) {
+        let j = i + 1;
+        let hasNl = ch === '\r' || ch === '\n';
+        while (j < raw.length && (raw[j] === ' ' || raw[j] === '\t' || raw[j] === '\r' || raw[j] === '\n')) {
+          if (raw[j] === '\r' || raw[j] === '\n') hasNl = true;
+          j += 1;
+        }
+        out += hasNl ? ' ' : raw.slice(i, j);
+        i = j;
+        continue;
+      }
+      out += ch;
+      i += 1;
+    } else if (quote) {
+      if (ch === quote && !hasOddBackslashesBefore(raw, i)) quote = '';
+      out += ch;
+      i += 1;
+    } else if ((ch === '"' || ch === "'") && !hasOddBackslashesBefore(raw, i)) {
+      quote = ch;
+      out += ch;
+      i += 1;
+    } else if (ch === '>') {
+      inTag = false;
+      out += ch;
+      i += 1;
+    } else if ((ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') && !hasOddBackslashesBefore(raw, i)) {
+      let j = i + 1;
+      while (j < raw.length && (raw[j] === ' ' || raw[j] === '\t' || raw[j] === '\r' || raw[j] === '\n')) j += 1;
+      out += ' ';
+      i = j;
+    } else {
+      out += ch;
+      i += 1;
+    }
+  }
+  tplState.inTag = inTag;
+  tplState.quote = quote;
+  return out;
+}
+
 export function compactJsPreservingTemplates(jsText, { tightOperators = false } = {}) {
   const src = String(jsText || '');
   const padSet = tightOperators ? MINIMAL_KEEP_PADDING : KEEP_PADDING;
@@ -59,6 +126,7 @@ export function compactJsPreservingTemplates(jsText, { tightOperators = false } 
   let end = 0;
   let previous = '';
   let markup = false;
+  const tplStack = [];
   // Parsing, rather than tokenizing in isolation, supplies the lexical goal for
   // / after e.g. a control header, a block, a call or a contextual keyword.
   parse(src, {
@@ -83,8 +151,33 @@ export function compactJsPreservingTemplates(jsText, { tightOperators = false } 
           out += ' ';
         }
       }
-      out += markup && type.label === 'template' ? compactOpeningMarkup(token) : token;
-      markup = token === '`' && ['=', 'return', '=>', ':', '(', ','].includes(previous);
+      if (tightOperators) {
+        const top = tplStack.at(-1);
+        if (type.label === '`') {
+          if (top && top.mode === 'after_quasi') {
+            tplStack.pop();
+          } else {
+            const untagged = ['=', 'return', '=>', ':', '(', ',', '?', '||', '&&', '??', '+', '['].includes(previous);
+            tplStack.push({ mode: 'expect_quasi', first: true, untagged, isHtml: false, unsafe: false, inTag: false, quote: '' });
+          }
+          out += token;
+        } else if (type.label === 'template' && top) {
+          if (top.first) {
+            top.first = false;
+            top.isHtml = Boolean(top.untagged && MULTI_HTML_OPEN_RE.test(token));
+          }
+          top.mode = 'after_quasi';
+          out += top.isHtml ? compactMultiQuasiHtmlSegment(token, top) : token;
+        } else {
+          if (type.label === '${' && top && top.mode === 'after_quasi') {
+            top.mode = 'in_expr';
+          }
+          out += token;
+        }
+      } else {
+        out += markup && type.label === 'template' ? compactOpeningMarkup(token) : token;
+        markup = token === '`' && ['=', 'return', '=>', ':', '(', ','].includes(previous);
+      }
       previous = token;
       end = nextEnd;
     },

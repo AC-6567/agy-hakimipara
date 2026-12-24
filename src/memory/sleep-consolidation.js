@@ -32,8 +32,9 @@ import {
   extractMemberFactsFromTexts,
   extractNicknameRoots,
   filterEventsWithAntiFeedbackFirewall,
+  extractBigramsAndWords,
   isCleanTagToken,
-  jaccardBigram,
+  jaccardBigramSets,
   normalizeProfileGroupId,
   sanitizeDisplayName,
   summarizeActiveTimeSlot,
@@ -125,19 +126,19 @@ export function createSleepConsolidationMethods({
           SELECT * FROM memory_facts WHERE scope = ? AND archived = 0
           ORDER BY importance DESC, hits DESC, updated_at DESC
         `).all(sc);
-        const kept = [];
+        const keptBuckets = new Map();
         for (const r of rows) {
-          if (Number(r.no_inject) === 1 || r.kind === 'episodic') {
-            kept.push(r);
-            continue;
+          if (Number(r.no_inject) === 1 || r.kind === 'episodic') continue;
+          const bKey = `${r.visibility || 'public'}\0${String(r.owner_uid || '').trim()}`;
+          let bucket = keptBuckets.get(bKey);
+          if (!bucket) {
+            bucket = [];
+            keptBuckets.set(bKey, bucket);
           }
-          const dup = kept.find(
-            (k) => k.kind !== 'episodic' && Number(k.no_inject) !== 1
-              && (k.visibility || 'public') === (r.visibility || 'public')
-              && String(k.owner_uid || '').trim() === String(r.owner_uid || '').trim()
-              && jaccardBigram(k.content, r.content) >= 0.78,
-          );
-          if (dup) {
+          const rBigrams = extractBigramsAndWords(r.content);
+          const dupEntry = bucket.find((k) => jaccardBigramSets(k.bigrams, rBigrams, 0.78) >= 0.78);
+          if (dupEntry) {
+            const dup = dupEntry.row;
             db.prepareCached(`
               UPDATE memory_facts
               SET hits = hits + ?,
@@ -151,7 +152,7 @@ export function createSleepConsolidationMethods({
             try { db.prepareCached(`DELETE FROM memory_embeddings WHERE fact_id = ?`).run(r.id); } catch {}
             mergedFacts += 1;
           } else {
-            kept.push(r);
+            bucket.push({ row: r, bigrams: rBigrams });
           }
         }
       }
@@ -1675,29 +1676,59 @@ export function createSleepConsolidationMethods({
     }
   }
 
+  function scanScopeConflicts(canonSc, nowMs) {
+    const compat = expandQqCompatibleScopes(canonSc);
+    const rows = db.prepareCached(`
+      SELECT * FROM memory_facts
+      WHERE scope IN (${compat.map(() => '?').join(', ')}) AND archived = 0
+      ORDER BY updated_at DESC LIMIT 120
+    `).all(...compat);
+    if (rows.length < 2) return 0;
+    const bigramMap = new Map();
+    for (const r of rows) bigramMap.set(r.id, extractBigramsAndWords(r.content));
+    let added = 0;
+    for (let i = 0; i < rows.length; i += 1) {
+      added += maybeRecordConflict(rows[i], rows.slice(i + 1), nowMs, bigramMap);
+    }
+    return added;
+  }
+
+  function listCanonicalFactScopes() {
+    const rawScopes = db.prepareCached(`SELECT DISTINCT scope FROM memory_facts WHERE archived = 0`).all()
+      .map((r) => String(r.scope || '').trim())
+      .filter(Boolean);
+    return [...new Set(rawScopes.map((sc) => sc.replace(/^qq:(?=(?:group|private):)/i, '')))];
+  }
+
   function flushBacklog({ nowMs = Date.now() } = {}) {
     if (isClosed()) return { ok: false };
     const sleep = runSleepConsolidation({ nowMs });
     let newConflicts = 0;
-    const rawScopes = db.prepareCached(`SELECT DISTINCT scope FROM memory_facts WHERE archived = 0`).all()
-      .map((r) => String(r.scope || '').trim())
-      .filter(Boolean);
-    const canonScopes = [...new Set(rawScopes.map((sc) => sc.replace(/^qq:(?=(?:group|private):)/i, '')))];
-    for (const canonSc of canonScopes) {
-      const compat = expandQqCompatibleScopes(canonSc);
-      const rows = db.prepareCached(`
-        SELECT * FROM memory_facts
-        WHERE scope IN (${compat.map(() => '?').join(', ')}) AND archived = 0
-        ORDER BY updated_at DESC LIMIT 120
-      `).all(...compat);
-      for (let i = 0; i < rows.length; i += 1) {
-        newConflicts += maybeRecordConflict(rows[i], rows.slice(i + 1), nowMs);
-      }
+    for (const canonSc of listCanonicalFactScopes()) {
+      newConflicts += scanScopeConflicts(canonSc, nowMs);
     }
     writeAudit('flush', 'system', 'global', 'all', `消化积压：更新画像 ${sleep.updatedProfiles}，新发现冲突 ${newConflicts}`, nowMs);
     return { ok: true, sleep, newConflicts };
   }
 
+  async function flushBacklogAsync({ nowMs = Date.now() } = {}) {
+    if (isClosed()) return { ok: false };
+    const sleep = runSleepConsolidation({ nowMs });
+    await new Promise((resolve) => setImmediate(resolve));
+    if (isClosed()) return { ok: false };
+    let newConflicts = 0;
+    const canonScopes = listCanonicalFactScopes();
+    for (let idx = 0; idx < canonScopes.length; idx += 1) {
+      if (isClosed()) return { ok: false };
+      newConflicts += scanScopeConflicts(canonScopes[idx], nowMs);
+      if ((idx + 1) % 3 === 0 && idx + 1 < canonScopes.length) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    }
+    if (isClosed()) return { ok: false };
+    writeAudit('flush', 'system', 'global', 'all', `消化积压：更新画像 ${sleep.updatedProfiles}，新发现冲突 ${newConflicts}`, nowMs);
+    return { ok: true, sleep, newConflicts };
+  }
 
   return {
     runSleepConsolidation,
@@ -1709,5 +1740,6 @@ export function createSleepConsolidationMethods({
     consolidateMember,
     consolidateMemberAsync,
     flushBacklog,
+    flushBacklogAsync,
   };
 }

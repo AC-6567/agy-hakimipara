@@ -572,7 +572,7 @@ export function createWhaleWeChatAdapter({
       return handleWhaleInboundRecallNotice({ body, sessionKey, st: stRecall, senderName, saveSocialV2State });
     }
     const inboundForward = hasForwardInput
-      ? ingestWhaleInboundForward({ body, sessionKey, whaleForwardStore, seenForwardIds })
+      ? ingestWhaleInboundForward({ body, sessionKey, whaleForwardStore, seenForwardIds, stateDir, isLoopback })
       : null;
     if (inboundForward) {
       effectiveText = effectiveText === '[转发消息]' ? inboundForward.summaryTag : `${effectiveText} ${inboundForward.summaryTag}`;

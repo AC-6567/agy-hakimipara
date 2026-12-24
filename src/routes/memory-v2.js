@@ -769,7 +769,9 @@ export function createMemoryV2Routes(ctx) {
     };
 
     if (req.method === 'POST' && url.pathname === '/api/memory-v2/flush') {
-      const base = sqliteMemory.flushBacklog();
+      const base = typeof sqliteMemory.flushBacklogAsync === 'function'
+        ? await sqliteMemory.flushBacklogAsync()
+        : sqliteMemory.flushBacklog();
       const sc = cfg?.semanticAux || {};
       const canUseLlm = typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
         && (sc.backend !== 'openai-compatible' || Boolean(String(sc.openaiBaseUrl || '').trim()));

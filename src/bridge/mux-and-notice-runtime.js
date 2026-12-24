@@ -1,19 +1,12 @@
 import { applyFastAffection } from '../affection-mood.js';
-import { isSuppressedSendToolArgs, isSuppressedSendToolResult } from './bootstrap-fs-and-lock.js';
-import { recordGenerated, rememberGeneratedCallTask, takeGeneratedCallTask } from '../generated-preview.js';
 import { sessionSendConfig } from '../send-limits.js';
 import { buildAssistantStickerRecord, evaluateContinuationRateLimit, hasRecentCrossChannelEcho, raceAutoVoiceWithTimeout, resolveAutoVoiceTimeoutMs } from './outbound-reply-pipeline.js';
-import { createMuxQueue } from '../mux-queue.js';
-import { loadMonitor } from '../load-monitor.js';
 import { canStreamIncomingReply } from './group-member-reply-resolver.js';
 import { TURN_CLOCK } from '../turn-performance.js';
 import { takeReplyTicket } from './reply-ticket.js';
 import { beginTextReceipt } from '../runtime-metrics.js';
-import { createTurnCollector } from '../turn-collector.js';
-import { resolveEffectiveContextGuard } from '../agy-client.js';
 import { truncateText } from '../md-to-plain.js';
-import { sanitizeUntrustedText } from '../qq-model-view.js';
-import { parsePlatformKey, isPrivateSessionKey } from '../platform-key.js';
+import { parsePlatformKey } from '../platform-key.js';
 import {
   parseV2FastEnvelope,
   extractStreamableFastReplyPrefix,
@@ -38,7 +31,7 @@ import {
 } from '../kaomoji-lib.js';
 import { shouldConvertReplyToAutoVoice, pickContextualAutoSticker } from '../group-enhancements.js';
 import { detectEmptyToolPromise, buildEmptyPromiseNudgePrompt } from '../empty-promise-guard.js';
-import { observeFactCheckToolCall, observeFactCheckToolResult, finalizeDeferredFactCheckCache } from '../fact-check.js';
+import { finalizeDeferredFactCheckCache } from '../fact-check.js';
 import { SENSITIVE_RE } from '../sensitive.js';
 
 export function createMuxAndNoticeRuntime({
@@ -170,6 +163,9 @@ export function createMuxAndNoticeRuntime({
     handleTurnPostWakeSettlement,
     handleLegacyOrFallbackTurnEnd,
     handleMuxControlRequestFrame,
+    handleMuxToolEvent,
+    handleFastSilentOrLookupEnvelope,
+    finalizeTurnMetricsAndRollover,
   } = createMuxPendingAndNoticeHelpers({
     ownerContext,
     APPROVE_WORDS,
@@ -321,67 +317,8 @@ export function createMuxAndNoticeRuntime({
               const fcStart = key ? pendingFactCheckByKey?.get(key) : null;
               if (fcStart) fcStart.turnActive = true;
             }
-            if (frame.event.type === 'tool/call') {
-              const toolName = String(frame.event.data?.name ?? '');
-              const callId = frame.event.data?.callId;
-              const rawArgs = frame.event.data?.arguments ?? frame.event.data?.input ?? frame.event.data;
-              const effectiveSendCall = isSendToolName(toolName) && !isSuppressedSendToolArgs(rawArgs);
-              if (toolName && !effectiveSendCall) nonSendToolCounts.set(frame.sessionId, (nonSendToolCounts.get(frame.sessionId) || 0) + 1);
-              if (key) observeFactCheckToolCall(pendingFactCheckByKey?.get(key), toolName, callId, rawArgs);
-              const args = sanitizeToolArgs(rawArgs);
-              appendToolLog({ type: 'call', time: new Date().toISOString(), key, sessionId: frame.sessionId, tool: toolName, args });
-              if (callId != null) {
-                if (effectiveSendCall) {
-                  let pendingSet = pendingSendToolCalls.get(frame.sessionId);
-                  if (!pendingSet) pendingSendToolCalls.set(frame.sessionId, (pendingSet = new Set()));
-                  pendingSet.add(callId);
-                }
-                let nameMap = toolCallNames.get(frame.sessionId);
-                if (!nameMap) toolCallNames.set(frame.sessionId, (nameMap = new Map()));
-                nameMap.set(String(callId), toolName);
-                if (key && toolName === 'generate_image') {
-                  const tSnap = wakeTimings.get(frame.sessionId);
-                  rememberGeneratedCallTask(`${frame.sessionId}:${callId}`, tSnap && 'imageTask' in tSnap ? { activeTask: tSnap.imageTask, lease: tSnap.imageLease } : { activeTask: getSocialV2State?.(key)?._activeImageTask, lease: activeTurnReadOnlyLeases?.get?.(canonicalV2Key(key) || key) });
-                }
-              }
-            }
-            if (frame.event.type === 'tool/result') {
-              const callId = frame.event.data?.message?.source?.callId;
-              const toolName = callId != null ? (toolCallNames.get(frame.sessionId)?.get(String(callId)) ?? '') : '';
-              const resultBlock = frame.event.data?.message?.content?.[0];
-              const resultError = frame.event.data?.message?.isError === true || resultBlock?.isError === true;
-              const errorText = resultError ? String(resultBlock?.text ?? resultBlock?.error ?? frame.event.data?.message?.error ?? '') : '';
-              const genMeta = (callId != null && toolName === 'generate_image') ? takeGeneratedCallTask(`${frame.sessionId}:${callId}`) : null;
-              if (!resultError && key && toolName === 'generate_image') {
-                const canonKey = canonicalV2Key(key) || key;
-                recordGenerated(ROOT, canonKey, resultBlock?.text, Date.now(), genMeta || { strictBinding: true });
-              }
-              if (key) observeFactCheckToolResult(pendingFactCheckByKey?.get(key), toolName, callId, { isError: resultError, outputText: String(resultBlock?.text ?? '') });
-              appendToolLog({
-                type: 'result',
-                time: new Date().toISOString(),
-                key,
-                sessionId: frame.sessionId,
-                tool: toolName,
-                ok: !resultError,
-                error: errorText ? sanitizeToolArgs(errorText) : null,
-              });
-              if (callId != null) {
-                toolCallNames.get(frame.sessionId)?.delete(String(callId));
-                const pendingSet = pendingSendToolCalls.get(frame.sessionId);
-                if (pendingSet?.has(callId)) {
-                  pendingSet.delete(callId);
-                  if (pendingSet.size === 0) pendingSendToolCalls.delete(frame.sessionId);
-                  if (!resultError) {
-                    if (!isSuppressedSendToolResult(resultBlock?.text, toolName)) {
-                      sendToolSucceededSessions.add(frame.sessionId);
-                    }
-                  } else {
-                    const liveClock = wakeTimings.get(frame.sessionId)?.clock;
-                    if (liveClock) liveClock.sendFailed = true;
-                  }
-                }
-              }
+            if (frame.event.type === 'tool/call' || frame.event.type === 'tool/result') {
+              handleMuxToolEvent({ frame, key, ROOT, isSendToolName, sanitizeToolArgs, appendToolLog, nonSendToolCounts, pendingSendToolCalls, toolCallNames, sendToolSucceededSessions, wakeTimings, pendingFactCheckByKey });
             }
             if (frame.event.type === 'assistant/text_delta' && typeof prewarmAutoVoiceV2 === 'function' && currentMode === 'reserved2' && key && wakeTimings.has(frame.sessionId) && isTurnAutoVoiceReserved(frame.sessionId, key) && !socialV2.paused && v2SessionAllowed(key) && !shouldBlockSilentReply(key)) {
               const liveVt = wakeTimings.get(frame.sessionId);
@@ -705,129 +642,18 @@ export function createMuxAndNoticeRuntime({
                   fastEnvelopeMatched = true;
                   const stFast = getSocialV2State(key);
                   const nowFast = Date.now();
-                  if (fastEnv.kind === 'silent') {
-                    let fastPoked = false;
-                    if (fastEnv.pokeTarget && v2SessionAllowed(key) && !socialV2.paused && !shouldBlockSilentReply(key) && typeof sendFastPokeV2 === 'function') {
-                      try {
-                        const pRes = await sendFastPokeV2(key, fastEnv.pokeTarget);
-                        if (pRes?.ok) {
-                          fastPoked = true;
-                          sendToolSucceededSessions.add(frame.sessionId);
-                        }
-                      } catch (pokeErr) {
-                        log(`[reserved2] 极速静默标签顺带拍一拍失败 ${key}: ${pokeErr?.message ?? pokeErr}`);
-                      }
-                    }
-                    const preBlocked = isSleepingConfigV2(stFast.wakeConfig) && preSleepWaitBlockedV2(stFast, key);
-                    if (!preBlocked && v2SessionAllowed(key) && !socialV2.paused) {
-                      const skipUnreadAck = fastEnv.throughSeq === 0 || (Boolean(activeRoamTurn) && fastEnv.throughSeq === null);
-                      let markedCnt = 0;
-                      if (!skipUnreadAck) {
-                        let effSeq = readThroughSeqV2(stFast);
-                        if (fastEnv.throughSeq !== null) {
-                          try {
-                            effSeq = requestedReadThroughSeqV2(stFast, { throughSeq: fastEnv.throughSeq }, true);
-                          } catch {}
-                        }
-                        markedCnt = acknowledgeMessagesV2(stFast, effSeq);
-                      }
-                      stFast.lastActionAt = nowFast;
-                      stFast.wakeConfig.noActionCount = 0;
-                      if (!stFast.wakeConfig.infinite && !stFast.wakeConfig.sleepUntil) stFast.wakeConfig.infinite = true;
-                      ensureWakeableV2(stFast, { key });
-                      stFast.wakeConfig.confirmedAt = nowFast;
-                      if (clock && !fastPoked) clock.silent = true;
-                      stFast.wakeConfig.confirmedBy = fastPoked ? 'fast_tag_poke' : 'fast_tag_silent';
-                      cancelReplyCheckV2(key);
-                      markReadCalledKeys.add(key);
-                      saveSocialV2State({ key });
-                      fastEnvelopeHandled = true;
-                      log(`[reserved2] ⚡ 单轮极速${fastPoked ? '回拍+' : '静默'}标签收尾 ${key}: 标已读 ${markedCnt} 条`);
-                    } else if (preBlocked) {
-                      fastSilentPreBlocked = true;
-                      scheduleReplyCheckV2(key);
-                      log(`[reserved2] ⏳ 极速静默标签命中沉睡前观察窗口，暂缓收尾 (${key})`);
-                    }
-                  } else if (fastEnv.kind === 'lookup' && v2SessionAllowed(key) && !socialV2.paused) {
-                    const canonFastKey = canonicalV2Key(key) || key;
-                    if (!hostLookupUsedKeys.has(canonFastKey)) {
-                      hostLookupUsedKeys.add(canonFastKey);
-                      const lookupAt = Date.now();
-                      let lkp;
-                      if (ownerContext?.isTargetKey?.(key)) {
-                        const lType = String(fastEnv.lookupType || 'memory').trim().toLowerCase();
-                        const q = String(fastEnv.query || '').trim().slice(0, 80);
-                        const activeScopeId = ownerContext.getActiveScopeId(key);
-                        const lines = [];
-                        if (lType === 'history') {
-                          const kw = q.toLowerCase();
-                          const scoped = ownerContext.filterMessagesForScope(key, stFast.recentMessages, activeScopeId);
-                          for (const m of scoped.slice(-20).reverse()) {
-                            const txt = sanitizeUntrustedText(String(m?.plain || m?.text || '')).replace(/\s+/g, ' ').trim().slice(0, 110);
-                            if (!txt) continue;
-                            if (kw && !txt.toLowerCase().includes(kw)) continue;
-                            const who = m.isSelf ? '我' : sanitizeUntrustedText(String(m.sender || '对方')).slice(0, 20);
-                            lines.push(`- ${who}: ${txt}`);
-                            if (lines.length >= 6) break;
-                          }
-                        }
-                        const bodyText = lType === 'history'
-                          ? (lines.length ? lines.reverse().join('\n') : '（当前假面短期对话内未检索到匹配记录）')
-                          : '（当前主人私聊已启用 外部角色适配，本地长期记忆检索已隔离；请直接使用提示词上方注入的【外部记忆】作答）';
-                        const seqHint = String(readThroughSeqV2(stFast));
-                        lkp = {
-                          lookupType: lType,
-                          query: q,
-                          hitCount: lines.length,
-                          bodyText,
-                          continuationPrompt: [
-                            `<lookup-result type="${lType}" query="${q.replace(/"/g, "'")}" hits="${lines.length}">`,
-                            bodyText,
-                            '</lookup-result>',
-                            `以上为宿主在当前假面作用域内的检索结果（本轮查询配额已用完，严禁再次输出 <lookup/>）。请立即单轮输出 <cat-reply seq="${seqHint}">回复正文</cat-reply> 或 <cat-silent seq="${seqHint}"/> 结束本回合！`,
-                          ].join('\n'),
-                        };
-                      } else {
-                        lkp = await runAsyncHostLookupForSession(key, fastEnv, stFast);
-                      }
-                      const prevLease = activeTurnReadOnlyLeases.get(canonFastKey);
-                      if (prevLease) {
-                        activeTurnReadOnlyLeases.set(canonFastKey, { ...prevLease, expiresAt: Date.now() + 90_000 });
-                      }
-                      armPendingWakeLease(key);
-                      v2TurnStartAt.delete(frame.sessionId);
-                      collectors.delete(frame.sessionId);
-                      turnLeaseNoted.delete(frame.sessionId);
-                      sendToolSucceededSessions.delete(frame.sessionId);
-                      pendingSendToolCalls.delete(frame.sessionId);
-                      toolCallNames.delete(frame.sessionId);
-                      keepPendingRoamCover = true;
-                      continuingLookup = true;
-                      log(`[reserved2] 🔍 宿主只读代查 <lookup type="${lkp.lookupType}" query="${lkp.query}"/> (${key}, 来源=${lkp.source || 'local'}, 命中 ${lkp.hitCount} 条)，投递二轮单飞续写`);
-                      void deliverPrompt(key, lkp.continuationPrompt, {
-                        silent: true,
-                        lookupContinuation: priority && priority !== 'background' ? {
-                          priority,
-                          timing: wakeTiming && { ...wakeTiming, originalEnqueuedAt: wakeTiming.enqueuedAt,
-                            lookupAt, lookupDoneAt: Date.now() },
-                        } : undefined,
-                        isProviderContinuation: true,
-                        promptPreview: `[lookup:${lkp.lookupType}] ${lkp.query || '(近期记忆)'}`,
-                      }).catch((lkpErr) => {
-                        clearPendingRoamCover(key);
-                        log(`[reserved2] <lookup/> 续写投递异常 ${key}: ${lkpErr?.message ?? lkpErr}`);
-                      });
-                      return;
-                    } else {
-                      acknowledgeMessagesV2(stFast, readThroughSeqV2(stFast));
-                      stFast.lastActionAt = nowFast;
-                      stFast.wakeConfig.noActionCount = 0;
-                      ensureWakeableV2(stFast, { key });
-                      markReadCalledKeys.add(key);
-                      saveSocialV2State({ key });
-                      fastEnvelopeHandled = true;
-                      log(`[reserved2] ⚠️ 会话 ${key} 重复输出 <lookup/> 已触发单次配额熔断并安全收尾`);
-                    }
+                  const slRes = await handleFastSilentOrLookupEnvelope({
+                    frame, key, fastEnv, stFast, nowFast, activeRoamTurn, clock, priority, wakeTiming,
+                    sendFastPokeV2, sendToolSucceededSessions, isSleepingConfigV2, preSleepWaitBlockedV2,
+                    requestedReadThroughSeqV2, cancelReplyCheckV2, scheduleReplyCheckV2,
+                    v2TurnStartAt, collectors, turnLeaseNoted, pendingSendToolCalls, toolCallNames,
+                  });
+                  if (slRes.matched) {
+                    if (slRes.keepPendingRoamCover) keepPendingRoamCover = true;
+                    if (slRes.continuingLookup) continuingLookup = true;
+                    if (slRes.earlyReturn) return;
+                    if (slRes.fastEnvelopeHandled) fastEnvelopeHandled = true;
+                    if (slRes.fastSilentPreBlocked) fastSilentPreBlocked = true;
                   } else if (fastEnv.kind === 'reply' && v2SessionAllowed(key) && v2ToolEnabled('sendMessage') && !socialV2.paused && !shouldBlockSilentReply(key)) {
                     const alreadyStreamedCnt = Number(streamSt?.sentCount) || 0;
                     const streamedRawCnt = Number(streamSt?.streamedRawCount) || 0;
@@ -1246,110 +1072,10 @@ export function createMuxAndNoticeRuntime({
                 }
               }
               if (currentMode === 'reserved2' && key && !isSilentTurn) {
-                const st = getSocialV2State(key);
-                if (isAgyBackend && typeof api.getSessionContextStats === 'function' && elasticRollover) {
-                  const cStats = api.getSessionContextStats(frame.sessionId);
-                  const effCgPost = resolveEffectiveContextGuard(cfg.agy?.contextGuard, key);
-                  if (cStats?.exists && effCgPost.enabled) {
-                    const stForPreWash = ownerContext?.isTargetKey?.(key)
-                      ? { ...st, recentMessages: ownerContext.filterMessagesForScope(key, st.recentMessages) }
-                      : st;
-                    const scheduledPreWash = elasticRollover.maybeSchedulePreWash({
-                      key,
-                      st: stForPreWash,
-                      convTurns: Number(cStats.convTurns) || 0,
-                      maxTurnsPerConv: effCgPost.maxTurnsPerConv,
-                      rotationCount: Number(cStats.rotationCount) || 0,
-                      promptTokens: Number(cStats.lastPromptTokens) || 0,
-                      maxContextTokens: effCgPost.maxContextTokens,
-                      sanitize: sanitizeUntrustedText,
-                    });
-                    if (scheduledPreWash && typeof api.prepareStandbySession === 'function') {
-                      try {
-                        api.prepareStandbySession(frame.sessionId, { reason: 'turn16_prewash' });
-                      } catch {}
-                    }
-                  }
-                }
-                const turnStart = v2TurnStartAt.get(frame.sessionId) ?? 0;
-                const sendToolHit = sendToolSucceededSessions.has(frame.sessionId);
-                if (turnStart > 0 || sendToolHit || fastSilentPreBlocked) {
-                  const actionTaken = sendToolHit || fastSilentPreBlocked || Boolean(activeRoamTurn) || (turnStart > 0 && st.lastActionAt >= turnStart);
-                  if (actionTaken) {
-                    st.wakeConfig.noActionCount = 0;
-                  } else {
-                    st.wakeConfig.noActionCount = (st.wakeConfig.noActionCount || 0) + 1;
-                    const limit = Number(cfg.socialV2?.wake?.noActionLimit) || 3;
-                    if (st.wakeConfig.noActionCount >= limit) {
-                      log(`[reserved2] ${key} 连续 ${st.wakeConfig.noActionCount} 次唤醒无行动，重置唤醒配置`);
-                      const prevMaxWakePerHour = Number(st.wakeConfig?.maxWakePerHour) > 0 ? Math.min(200, Math.round(Number(st.wakeConfig.maxWakePerHour))) : 0; st.wakeConfig = defaultWakeConfigV2(key); if (!st.wakeConfig.maxWakePerHour && prevMaxWakePerHour > 0) st.wakeConfig.maxWakePerHour = prevMaxWakePerHour;
-                      st.bootstrapSent = true;
-                      st.wakeConfig.noActionCount = 0;
-                    }
-                  }
-                  saveSocialV2State({ key });
-                } else {
-                  log(`[reserved2] ${key} 回合结束但缺少 turn/start（重连补发），跳过无行动计数`);
-                }
-                const turnReplied = Boolean(receipt?.ackAt || sendToolHit || (turnStart > 0 && st.lastAiReplyAt >= turnStart));
-                const turnLatencyMs = turnStart > 0 ? Math.max(0, Date.now() - turnStart) : 0;
-                const streamedFirst = Number(streamSt?.sentCount) > 0;
-                // 只认实际发送确认。拍一拍、语音、工具成功和回合结束都不能代替文字回执。
-                const firstBubbleAt = receipt?.ackAt || streamSt?.firstSentAt || fastReplyFirstSentAt;
-                const firstBubbleMs = turnStart > 0 && firstBubbleAt >= turnStart
-                  ? Math.max(1, firstBubbleAt - turnStart) : 0;
-                if (clock) {
-                  if (receipt?.readyAt) clock.readyAt = Math.min(clock.readyAt || Infinity, receipt.readyAt);
-                  if (receipt?.sendAt) clock.sendAt = receipt.sendAt;
-                  // The comparison uses the same successful V2 send for ready/send/ACK.
-                  // A tool hit or optimistic fallback is not a matching OneBot receipt.
-                  if (receipt?.ackAt && !sendToolHit && parsePlatformKey(key)?.platform === 'qq') {
-                    clock.qqTextReadyAt = receipt.readyAt;
-                  }
-                  if (firstBubbleAt > 0) clock.ackAt = firstBubbleAt;
-                  const reason = ended.reason || {};
-                  const message = String(reason.message || reason.error?.message || '');
-                  clock.sendFailed ||= receipt?.failed;
-                  clock.timedOut = receipt?.timedOut || /timeout|timed out|超时/i.test(message);
-                  clock.rateLimited = receipt?.rateLimited || /\b429\b|限流|rate limit/i.test(message);
-                  const status = reason.kind === 'aborted' ? 'cancelled'
-                    : reason.kind === 'error' || (clock.sendFailed && !clock.ackAt) ? 'failed'
-                    : clock.ackAt ? 'acknowledged' : clock.silent ? 'silent' : 'missingReceipt';
-                  if (status === 'acknowledged') loadMonitor.record(key, clock);
-                  runtimeMetrics.recordPerformance?.(clock, status);
-                }
-                const rawLsTimings = frame.event?.data?.timings || null;
-                runtimeMetrics.recordTurnOutcome({
-                  replied: turnReplied,
-                  latencyMs: turnLatencyMs,
-                  delivery: wakeTiming && firstBubbleMs ? {
-                    intakeMs: wakeTiming.scheduledAt - wakeTiming.receivedAt,
-                    debounceMs: wakeTiming.wakeAt - wakeTiming.scheduledAt - (wakeTiming.retryWaitMs || 0),
-                    retryWaitMs: wakeTiming.retryWaitMs || 0,
-                    retryCount: wakeTiming.retryCount || 0,
-                    chat: wakeTiming.chat,
-                    content: wakeTiming.content,
-                    prepareMs: (wakeTiming.originalEnqueuedAt ?? wakeTiming.enqueuedAt) - wakeTiming.wakeAt,
-                    queueMs: turnStart - wakeTiming.enqueuedAt,
-                    endToEndMs: firstBubbleAt - wakeTiming.receivedAt,
-                    ...(receipt?.ackAt ? {
-                      beforeSendMs: receipt.readyAt - turnStart,
-                      sendQueueMs: receipt.sendAt - receipt.readyAt,
-                      transportMs: receipt.ackAt - receipt.sendAt,
-                    } : {}),
-                  } : null,
-                  key,
-                  backend: String(frame.event?.data?.backend || ''),
-                  stageTimings: rawLsTimings
-                    ? {
-                        ...rawLsTimings,
-                        firstBubbleMs: turnReplied ? firstBubbleMs : 0,
-                        totalTurnMs: turnLatencyMs || rawLsTimings.totalTurnMs || 0,
-                      }
-                    : (turnReplied && turnStart > 0 ? { firstBubbleMs, totalTurnMs: turnLatencyMs } : null),
-                  streamedFirstBubble: streamedFirst,
-                  streamSplitMode: streamedFirst ? String(streamSt?.splitMode || '') : '',
-                  fastTagUsed: Boolean(fastEnvelopeHandled),
+                finalizeTurnMetricsAndRollover({
+                  frame, key, ended, streamSt, fastReplyFirstSentAt, fastEnvelopeHandled, fastSilentPreBlocked,
+                  activeRoamTurn, wakeTiming, receipt, clock, isAgyBackend, elasticRollover, runtimeMetrics,
+                  v2TurnStartAt, sendToolSucceededSessions,
                 });
               }
               const prevTurnStartAt = v2TurnStartAt.get(frame.sessionId) ?? 0;

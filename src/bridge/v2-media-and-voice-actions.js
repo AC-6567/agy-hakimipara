@@ -302,7 +302,7 @@ export function createMediaAndVoiceActions(deps) {
   const recentSpeakDedup = new Map();
   const SPEAK_DEDUP_WINDOW_MS = 30_000;
 
-  async function speakVoiceV2(key, text, { throughSeq = null, instructions = '', signal = null, autoVoiceGuard = null, isAutoVoice = false, allowRepeatText = false, fetchImpl = undefined } = {}) {
+  async function speakVoiceV2(key, text, { throughSeq = null, instructions = '', signal = null, autoVoiceGuard = null, isAutoVoice = false, allowRepeatText = false, fetchImpl = undefined, onBeforeSend = null } = {}) {
     const liveState = typeof getState === 'function' ? getState() : state;
     const ttsCfg = normalizeTtsConfig(cfg.socialV2?.voice?.tts ?? {});
     if (!ttsCfg.enabled) {
@@ -401,6 +401,9 @@ export function createMediaAndVoiceActions(deps) {
     try {
       if (signal?.aborted || avGuard?.cancelled || avGuard?.textFallbackCommitted) throw createAutoVoiceAbortError(signal);
       voiceBudgetCheck(key, vc);
+      if (typeof onBeforeSend === 'function') {
+        await onBeforeSend();
+      }
       const cacheDir = path.join(STATE_DIR, 'voice-cache');
       const synth = await synthesizeSpeech({
         text: safeText,
@@ -455,7 +458,7 @@ export function createMediaAndVoiceActions(deps) {
         || err?.code === 'AUTO_VOICE_ABORTED'
         || err?.code === 'ABORT_ERR'
       );
-      if (isAborted || isAutoVoice || !ttsCfg.fallbackToText) throw err;
+      if (isAborted || isAutoVoice || err?.httpStatus === 403 || err?.code === 'PERMISSION_DENIED' || !ttsCfg.fallbackToText) throw err;
       const reason = err?.message ?? String(err);
       log(`[tts] ${key} 语音合成/发送失败（${reason}），按兜底策略降级改发文字`);
       const fallbackMsg = cleanTextForTtsFallback(safeText);
@@ -704,17 +707,51 @@ export function createMediaAndVoiceActions(deps) {
   }
 
   const selfRefShownSessions = new Set();
+  let roleJsonStatCache = { filePath: '', mtimeMs: -1, size: -1, parsed: null };
+  const roleAvatarMetaCache = new Map();
+
+  function readRoleStateJsonCached() {
+    const roleJsonFp = path.join(STATE_DIR, 'role.json');
+    try {
+      const st = fs.statSync(roleJsonFp);
+      if (
+        roleJsonStatCache.filePath === roleJsonFp
+        && roleJsonStatCache.mtimeMs === st.mtimeMs
+        && roleJsonStatCache.size === st.size
+      ) {
+        return roleJsonStatCache.parsed;
+      }
+      const parsed = JSON.parse(fs.readFileSync(roleJsonFp, 'utf8'));
+      roleJsonStatCache = { filePath: roleJsonFp, mtimeMs: st.mtimeMs, size: st.size, parsed };
+      return parsed;
+    } catch {
+      roleJsonStatCache = { filePath: '', mtimeMs: -1, size: -1, parsed: null };
+      return null;
+    }
+  }
 
   function resolveRoleBoundRasterAvatar(roleName) {
     const rn = String(roleName || '').trim();
     if (!rn || rn.includes('..') || rn.includes('/') || rn.includes('\\')) return '';
     try {
       const roleFp = path.join(ROOT, 'roles', `${rn}.md`);
-      if (!fs.existsSync(roleFp)) return '';
-      const meta = extractRoleMetadata(fs.readFileSync(roleFp, 'utf8'), rn);
-      if (!meta.avatar || !/\.(?:png|jpe?g|webp)$/i.test(meta.avatar)) return '';
+      const st = fs.statSync(roleFp);
+      const cached = roleAvatarMetaCache.get(roleFp);
+      let avatarRel = '';
+      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+        avatarRel = cached.avatar;
+      } else {
+        const meta = extractRoleMetadata(fs.readFileSync(roleFp, 'utf8'), rn);
+        avatarRel = String(meta?.avatar || '');
+        roleAvatarMetaCache.set(roleFp, { mtimeMs: st.mtimeMs, size: st.size, avatar: avatarRel });
+        if (roleAvatarMetaCache.size > 64) {
+          const oldest = roleAvatarMetaCache.keys().next().value;
+          if (oldest) roleAvatarMetaCache.delete(oldest);
+        }
+      }
+      if (!avatarRel || !/\.(?:png|jpe?g|webp)$/i.test(avatarRel)) return '';
       const baseDir = path.resolve(STATE_DIR, 'role-avatars');
-      const avFp = path.resolve(baseDir, meta.avatar);
+      const avFp = path.resolve(baseDir, avatarRel);
       if (avFp.startsWith(baseDir + path.sep) && fs.existsSync(avFp)) return avFp;
     } catch {}
     return '';
@@ -723,16 +760,12 @@ export function createMediaAndVoiceActions(deps) {
   function resolveSelfAvatarPath(sessionKey = '') {
     const ck = sessionKey && typeof canonicalV2Key === 'function' ? canonicalV2Key(sessionKey) : String(sessionKey || '').trim();
     if (ck) {
-      try {
-        const rsRaw = fs.existsSync(path.join(STATE_DIR, 'role.json'))
-          ? JSON.parse(fs.readFileSync(path.join(STATE_DIR, 'role.json'), 'utf8'))
-          : null;
-        const ovRole = rsRaw?.overrides?.[ck];
-        if (ovRole) {
-          const ovAvatar = resolveRoleBoundRasterAvatar(ovRole);
-          if (ovAvatar) return ovAvatar;
-        }
-      } catch {}
+      const rsRaw = readRoleStateJsonCached();
+      const ovRole = rsRaw?.overrides?.[ck];
+      if (ovRole) {
+        const ovAvatar = resolveRoleBoundRasterAvatar(ovRole);
+        if (ovAvatar) return ovAvatar;
+      }
     }
     const customSelf = refImageStore.getSelfEntry();
     if (customSelf?.filePath && fs.existsSync(customSelf.filePath)) {
@@ -1235,15 +1268,15 @@ export function createMediaAndVoiceActions(deps) {
         throw makePreSendError('atUserId 必须是有效的正整数 QQ 号，且不能为 all');
       }
       if (!options.atPermissionChecked && botPermissions?.evaluate) {
-        const pAt = botPermissions.evaluate({
+        const pAtPre = botPermissions.evaluate({
           action: 'atMention',
           actorRole: 'autonomous',
           groupId: String(id),
           sessionKey: key,
           atCount: 1,
-          commit: true,
+          commit: false,
         });
-        if (!pAt.allowed) throw makePreSendError(pAt.reason || '当前群聊不允许 @ 提及群成员');
+        if (!pAtPre.allowed) throw makePreSendError(pAtPre.reason || '当前群聊不允许 @ 提及群成员');
       }
       if (!options.atMemberChecked && typeof assertGroupMember === 'function') {
         const memberErr = await assertGroupMember(id, cleanAtUserId, 'qq');
@@ -1368,6 +1401,18 @@ export function createMediaAndVoiceActions(deps) {
         .map((seg) => String(seg?.data?.text ?? ''))
         .join('\n');
       assertTextSafe(combinedOutText, '合并转发完整文本');
+    }
+
+    if (cleanAtUserId && !options.atPermissionChecked && botPermissions?.evaluate) {
+      const pAtCommit = botPermissions.evaluate({
+        action: 'atMention',
+        actorRole: 'autonomous',
+        groupId: String(id),
+        sessionKey: key,
+        atCount: 1,
+        commit: true,
+      });
+      if (!pAtCommit.allowed) throw makePreSendError(pAtCommit.reason || '当前群聊不允许 @ 提及群成员');
     }
 
     const forwardAction = isPrivate ? 'send_private_forward_msg' : 'send_group_forward_msg';

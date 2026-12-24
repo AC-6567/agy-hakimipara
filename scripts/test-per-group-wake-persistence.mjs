@@ -472,8 +472,9 @@ test('runtime reset paths preserve legacy in-memory maxWakePerHour as defense-in
   const muxRuntime = fs.readFileSync(path.join(repoRoot, 'src/bridge/mux-and-notice-runtime.js'), 'utf8');
   const bridgeJs = fs.readFileSync(path.join(repoRoot, 'src/bridge/lifecycle-and-whale-wiring.js'), 'utf8') + '\n' + fs.readFileSync(path.join(repoRoot, 'src/bridge.js'), 'utf8');
 
-  assert.match(muxNotices, /prevMaxWakePerHour[\s\S]{0,180}st\.wakeConfig = defaultWakeConfigV2\(key\);\s*if \(!st\.wakeConfig\.maxWakePerHour && prevMaxWakePerHour > 0\) st\.wakeConfig\.maxWakePerHour = prevMaxWakePerHour;/);
-  assert.match(muxRuntime, /prevMaxWakePerHour[\s\S]{0,180}st\.wakeConfig = defaultWakeConfigV2\(key\);\s*if \(!st\.wakeConfig\.maxWakePerHour && prevMaxWakePerHour > 0\) st\.wakeConfig\.maxWakePerHour = prevMaxWakePerHour;/);
+  const wakeResetRe = /prevMaxWakePerHour[\s\S]{0,180}st\.wakeConfig = defaultWakeConfigV2\(key\);\s*if \(!st\.wakeConfig\.maxWakePerHour && prevMaxWakePerHour > 0\) st\.wakeConfig\.maxWakePerHour = prevMaxWakePerHour;/g;
+  const muxMatches = `${muxNotices}\n${muxRuntime}`.match(wakeResetRe) || [];
+  assert.equal(muxMatches.length, 2, 'both reminder-miss and noActionLimit wake resets must preserve prevMaxWakePerHour');
   assert.match(bridgeJs, /ensureWakeableV2[\s\S]*?prevMaxWakePerHour[\s\S]{0,180}st\.wakeConfig = defaultWakeConfigV2\(key\);\s*if \(!st\.wakeConfig\.maxWakePerHour && prevMaxWakePerHour > 0\) st\.wakeConfig\.maxWakePerHour = prevMaxWakePerHour;/);
   assert.match(bridgeJs, /resetThinkingGuardWakeConfig[\s\S]*?prevMaxWakePerHour[\s\S]{0,200}guardSt\.wakeConfig = defaultWakeConfigV2\(key\);\s*if \(!guardSt\.wakeConfig\.maxWakePerHour && prevMaxWakePerHour > 0\) guardSt\.wakeConfig\.maxWakePerHour = prevMaxWakePerHour;/);
 });

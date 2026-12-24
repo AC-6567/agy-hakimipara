@@ -482,7 +482,7 @@ export function getExtAppsInlineIife() {
       ? `${JSON.stringify(parts[1].trim())}:${parts[0].trim()}`
       : `${JSON.stringify(parts[0].trim())}:${parts[0].trim()}`;
   });
-  const body = rawCode.slice(0, exportMatch.index).replace(/<\/script/gi, '<\\/script');
+  const body = compactJsPreservingTemplates(rawCode.slice(0, exportMatch.index), { tightOperators: true }).replace(/<\/script/gi, '<\\/script');
   cachedExtAppsIife = `(function(){${body}\nglobalThis.__MCP_EXT_APPS__={${mappings.join(',')}};})();`;
   return cachedExtAppsIife;
 }
@@ -498,12 +498,13 @@ function inlineConsoleStyles(html) {
   const link = /<link\s+rel="stylesheet"\s+href="\/styles\/([a-z0-9-]+\.css)(?:\?[^"]*)?"\s*\/?>/gi;
   const packed = [];
   const result = html.replace(link, (_match, name) => {
-    const css = fs.readFileSync(path.join(CODE_ROOT, 'public', 'styles', name));
+    const cssText = compactCssPreservingStrings(fs.readFileSync(path.join(CODE_ROOT, 'public', 'styles', name), 'utf8'));
     if (!['base.css', 'components.css', 'liquid-glass.css'].includes(name)) {
-      return '<style>' + compactCssPreservingStrings(css).replace(/<\/style/gi, '<\\/style') + '</style>';
+      return '<style>' + cssText.replace(/<\/style/gi, '<\\/style') + '</style>';
     }
-    const data = deflateRawSync(css, { level: 9 }).toString('base64');
-    packed.push('<style data-mcp-css="' + data + '" data-size="' + css.length + '"></style>');
+    const cssBytes = Buffer.from(cssText, 'utf8');
+    const data = deflateRawSync(cssBytes, { level: 9 }).toString('base64');
+    packed.push('<style data-mcp-css="' + data + '" data-size="' + cssBytes.length + '"></style>');
     return '';
   });
   // The pinned CommonJS decoder is self-contained. Scope module.exports to

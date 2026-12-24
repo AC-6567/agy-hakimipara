@@ -108,6 +108,24 @@ function resolveVideoCallerIsOwner(ctx, sessionKey, agentToken) {
   return false;
 }
 
+function expandForwardScopeKeys(ctx, rawKey, targetKey = '') {
+  const seeds = [
+    String(rawKey || '').trim(),
+    String(targetKey || '').trim(),
+    typeof ctx?.canonicalV2Key === 'function' ? String(ctx.canonicalV2Key(rawKey) || '').trim() : '',
+    targetKey && typeof ctx?.canonicalV2Key === 'function' ? String(ctx.canonicalV2Key(targetKey) || '').trim() : '',
+  ].filter(Boolean);
+  const out = new Set(seeds);
+  for (const k of seeds) {
+    if (/^(?:group|private):/i.test(k)) {
+      out.add(`qq:${k}`);
+    } else if (/^qq:(?:group|private):/i.test(k)) {
+      out.add(k.slice(3));
+    }
+  }
+  return [...out];
+}
+
 export function createWaitAndInspectRoutes(ctx) {
   return async function handleWaitAndInspectRoutes(req, res, url, { readBody, sendJson, closedAgentMedia = false }) {
     if (req.method === 'POST' && url.pathname === '/api/socialV2/wait') {
@@ -578,10 +596,16 @@ export function createWaitAndInspectRoutes(ctx) {
         return true;
       }
       // 安全边界：只允许读取本会话确实收到过的 forward id，防止 AI 任意探测/跨会话读取
+      const forwardScopeKeys = expandForwardScopeKeys(ctx, key, target.key);
       const st = ctx.getSocialV2State(key);
-      const seenInRecent = (st?.recentMessages || []).some((m) => Array.isArray(m?.forwardIds) && m.forwardIds.includes(id));
-      const seenInUnread = (st?.unread || []).some((m) => Array.isArray(m?.forwardIds) && m.forwardIds.includes(id));
-      const seenInMemory = ctx.seenForwardIds.get(key)?.has(id) === true;
+      const candidateStates = new Set([st].filter(Boolean));
+      for (const sk of forwardScopeKeys) {
+        const candSt = ctx.socialV2?.conversations?.get?.(sk);
+        if (candSt) candidateStates.add(candSt);
+      }
+      const seenInRecent = [...candidateStates].some((s) => (s?.recentMessages || []).some((m) => Array.isArray(m?.forwardIds) && m.forwardIds.includes(id)));
+      const seenInUnread = [...candidateStates].some((s) => (s?.unread || []).some((m) => Array.isArray(m?.forwardIds) && m.forwardIds.includes(id)));
+      const seenInMemory = forwardScopeKeys.some((sk) => ctx.seenForwardIds?.get?.(sk)?.has(id) === true);
       if (!seenInRecent && !seenInUnread && !seenInMemory) {
         sendJson({ ok: false, error: '该转发消息 id 不在当前会话可见范围内，拒绝读取' }, 404);
         return true;
@@ -591,23 +615,50 @@ export function createWaitAndInspectRoutes(ctx) {
         const data = await fwdBot.raw('get_forward_msg', { id });
         const formatted = formatForwardResponse(data);
         const remember = (fid) => {
-          if (!fid) return;
-          let set = ctx.seenForwardIds.get(key);
-          if (!set) {
-            set = new Set();
-            ctx.seenForwardIds.set(key, set);
+          if (!fid || !ctx.seenForwardIds) return;
+          for (const sk of forwardScopeKeys) {
+            let set = ctx.seenForwardIds.get(sk);
+            if (!set) {
+              set = new Set();
+              ctx.seenForwardIds.set(sk, set);
+            }
+            set.add(fid);
+            if (set.size > 1000) {
+              for (const old of set) {
+                set.delete(old);
+                if (set.size <= 1000) break;
+              }
+            }
           }
-          set.add(fid);
-          if (set.size > 1000) {
-            for (const old of set) {
-              set.delete(old);
-              if (set.size <= 1000) break;
+        };
+        const rememberForwardMediaAcrossScopes = (msgs) => {
+          ctx.rememberForwardMedia?.(key, msgs);
+          if (!(ctx.forwardMediaRefs instanceof Map)) return;
+          let sourceMap = null;
+          for (const sk of forwardScopeKeys) {
+            const m = ctx.forwardMediaRefs.get(sk);
+            if (m && m.size > 0) {
+              sourceMap = m;
+              break;
+            }
+          }
+          if (!sourceMap) return;
+          for (const sk of forwardScopeKeys) {
+            let targetMap = ctx.forwardMediaRefs.get(sk);
+            if (!targetMap) {
+              targetMap = new Map();
+              ctx.forwardMediaRefs.set(sk, targetMap);
+            }
+            if (targetMap !== sourceMap) {
+              for (const [mk, mv] of sourceMap.entries()) {
+                targetMap.set(mk, mv);
+              }
             }
           }
         };
         const registerForwardedAvNodes = (fwdId, msgs) => {
           if (!Array.isArray(msgs) || !ctx.messageMediaStore) return;
-          const storeKeys = [...new Set([key, target.key, ctx.canonicalV2Key?.(key)].filter(Boolean))];
+          const storeKeys = forwardScopeKeys;
           for (const m of msgs) {
             if (!m || typeof m !== 'object' || !Array.isArray(m.media) || m.media.length === 0) continue;
             const syntheticRef = m.messageId ? String(m.messageId) : `fwd_${fwdId}_${m.index}`;
@@ -664,7 +715,7 @@ export function createWaitAndInspectRoutes(ctx) {
               for (const nfid of nm.nestedForwardIds || []) remember(nfid);
             }
             registerForwardedAvNodes(fid, nfmt.messages || []);
-            ctx.rememberForwardMedia(key, nfmt.messages || []);
+            rememberForwardMediaAcrossScopes(nfmt.messages || []);
             nestedPreviews.push({ id: fid, ...nfmt });
           } else {
             ctx.log(`嵌套转发预览失败 ${key} ${item.fid}:`, item.error?.message ?? item.error);
@@ -672,7 +723,7 @@ export function createWaitAndInspectRoutes(ctx) {
           }
         }
         // 把本层出现的媒体登记为「本会话确实见过」，供 forward-media 取图/取视频。
-        ctx.rememberForwardMedia(key, formatted.messages || []);
+        rememberForwardMediaAcrossScopes(formatted.messages || []);
         sendJson({ ok: true, key, id, ...formatted, nestedPreviews });
       } catch (error) {
         ctx.log(`合并转发查询失败 ${key} ${id}: ${error?.message ?? error}`);
@@ -693,11 +744,20 @@ export function createWaitAndInspectRoutes(ctx) {
       if (body.media != null && !Array.isArray(body.media)) { sendJson({ ok: false, error: 'media 必须是数组' }, 400); return true; }
       if (requestedMedia.length > ctx.MAX_MEDIA_COUNT) { sendJson({ ok: false, error: `media 数量超限（最多 ${ctx.MAX_MEDIA_COUNT} 项）` }, 400); return true; }
       const canonKey = ctx.canonicalV2Key(key);
-      const refs = ctx.forwardMediaRefs.get(canonKey);
+      const forwardScopeKeys = expandForwardScopeKeys(ctx, key, canonKey);
       const media = [];
       for (const requested of requestedMedia) {
         const ref = ctx.forwardMediaKey(requested);
-        const record = ref && refs?.get(ref);
+        let record = null;
+        if (ref) {
+          for (const sk of forwardScopeKeys) {
+            const candidateRec = ctx.forwardMediaRefs?.get?.(sk)?.get?.(ref);
+            if (candidateRec) {
+              record = candidateRec;
+              break;
+            }
+          }
+        }
         if (!record || record.until <= Date.now()) {
           sendJson({ ok: false, error: '媒体不在当前会话已读取的转发节点中' }, 403);
           return true;
@@ -1497,45 +1557,106 @@ export function createWaitAndInspectRoutes(ctx) {
       const cacheDir = path.join(ctx.STATE_DIR, 'media-cache');
       const isOwner = resolveVideoCallerIsOwner(ctx, target.key, agentToken);
       const forceRewatch = url.searchParams.get('forceRewatch') === '1' || url.searchParams.get('forceRewatch') === 'true';
+      const targetMedia = mediaList.slice(0, 2);
+      const omittedVideoCount = isVideo ? Math.max(0, mediaList.length - targetMedia.length) : 0;
+      const multiVideoMeta = isVideo
+        ? {
+            totalVideos: mediaList.length,
+            ...(omittedVideoCount > 0
+              ? {
+                  omittedVideoCount,
+                  remainingHint: `本条消息共包含 ${mediaList.length} 个视频，单次最多处理前 2 个（已略过其余 ${omittedVideoCount} 个）`,
+                }
+              : {}),
+          }
+        : {};
 
       if (isVideo && mode !== 'grid') {
         const cachedHits = lookupLocalVideoCacheByMessage({
           stateDir: ctx.STATE_DIR,
           sessionKey: target.key,
           messageId,
+          expectedCount: targetMedia.length,
           isOwner,
           forceRewatch,
           nowMs: typeof ctx.now === 'function' ? ctx.now() : Date.now(),
         });
-        if (cachedHits && cachedHits.length) {
+        if (cachedHits && cachedHits.length >= targetMedia.length) {
           sendJson({
             ok: true,
             messageId,
-            videos: cachedHits,
+            ...multiVideoMeta,
+            videos: cachedHits.slice(0, targetMedia.length),
           });
           return true;
         }
       }
 
+      const routeStartedAt = Date.now();
+      const rawBudgetMs = Number(url.searchParams.get('budgetMs'));
+      const effectiveBudgetMs = Number.isFinite(rawBudgetMs) && rawBudgetMs > 0
+        ? Math.min(165_000, Math.max(1_500, Math.round(rawBudgetMs)))
+        : (agentToken ? 135_000 : 0);
+      const deadlineMs = effectiveBudgetMs > 0 ? routeStartedAt + effectiveBudgetMs : 0;
+      const rawMinTranscodeMs = Number(url.searchParams.get('minTranscodeBudgetMs'));
+      const minTranscodeBudgetMs = Number.isFinite(rawMinTranscodeMs) && rawMinTranscodeMs > 0
+        ? Math.min(60_000, Math.max(2_000, Math.round(rawMinTranscodeMs)))
+        : 15_000;
+      const abortCtrl = new AbortController();
+      const onReqClosed = () => {
+        if (req?.complete === true && !req?.aborted && !req?.socket?.destroyed) return;
+        if (!res?.writableEnded && !abortCtrl.signal.aborted) {
+          abortCtrl.abort(new Error('client_disconnected'));
+        }
+      };
+      const onResClosed = () => {
+        if (!res?.writableEnded && !abortCtrl.signal.aborted) {
+          abortCtrl.abort(new Error('client_disconnected'));
+        }
+      };
+      req?.on?.('close', onReqClosed);
+      res?.on?.('close', onResClosed);
+
       const rawMaxBytes = isVideo
         ? (isOwner ? LOCAL_VIDEO_POLICY_DEFAULTS.ownerRawMaxBytes : LOCAL_VIDEO_POLICY_DEFAULTS.groupRawMaxBytes)
         : 0;
-      const results = [];
-      for (let i = 0; i < Math.min(2, mediaList.length); i += 1) {
-        const item = mediaList[i];
-        try {
-          const fetched = await ctx.fetchOneBotAvBuffer(item, { messageId, sessionKey: target.key, maxBytes: rawMaxBytes });
-          if (!fetched?.buffer) {
-            results.push({ index: i + 1, ok: false, error: fetched?.error || '未能从 OneBot 获取媒体文件' });
-            continue;
+      try {
+        const results = await Promise.all(targetMedia.map(async (item, i) => {
+          if (abortCtrl.signal.aborted) {
+            return { index: i + 1, ok: false, aborted: true, error: '客户端连接已断开' };
           }
-          if (isVideo) {
-            if (mode === 'grid') {
-              const grid = await extractVideoStoryboardGrid({ buffer: fetched.buffer });
-              results.push(grid.ok
-                ? { index: i + 1, ok: true, mode: 'grid', mimeType: grid.mimeType, data: grid.data, bytes: grid.bytes }
-                : { index: i + 1, ok: false, error: grid.error });
-            } else {
+          const remBeforeFetch = deadlineMs > 0 ? deadlineMs - Date.now() : Infinity;
+          if (isVideo && remBeforeFetch < 2_200) {
+            return { index: i + 1, ok: false, budgetExhausted: true, error: '视频读取响应时间预算已耗尽' };
+          }
+          const fetchTimeoutMs = Number.isFinite(remBeforeFetch)
+            ? Math.min(60_000, Math.max(2_000, remBeforeFetch - 2_000))
+            : 45_000;
+          try {
+            const fetched = await ctx.fetchOneBotAvBuffer(item, {
+              messageId,
+              sessionKey: target.key,
+              maxBytes: rawMaxBytes,
+              timeoutMs: fetchTimeoutMs,
+              signal: abortCtrl.signal,
+            });
+            if (abortCtrl.signal.aborted) {
+              return { index: i + 1, ok: false, aborted: true, error: '客户端连接已断开' };
+            }
+            if (!fetched?.buffer) {
+              return { index: i + 1, ok: false, error: fetched?.error || '未能从 OneBot 获取媒体文件' };
+            }
+            if (isVideo) {
+              if (mode === 'grid') {
+                const grid = await extractVideoStoryboardGrid({
+                  buffer: fetched.buffer,
+                  signal: abortCtrl.signal,
+                  deadlineMs,
+                });
+                return grid.ok
+                  ? { index: i + 1, ok: true, mode: 'grid', mimeType: grid.mimeType, data: grid.data, bytes: grid.bytes }
+                  : { index: i + 1, ok: false, error: grid.error };
+              }
               const prep = await prepareLocalVideoWithCache({
                 buffer: fetched.buffer,
                 stateDir: ctx.STATE_DIR,
@@ -1545,32 +1666,55 @@ export function createWaitAndInspectRoutes(ctx) {
                 isOwner,
                 forceRewatch,
                 nowMs: typeof ctx.now === 'function' ? ctx.now() : Date.now(),
+                signal: abortCtrl.signal,
+                deadlineMs,
+                minTranscodeBudgetMs,
               });
               if (prep.ok) {
-                results.push({ index: i + 1, ...prep });
-              } else {
-                const grid = await extractVideoStoryboardGrid({ buffer: fetched.buffer });
-                results.push(grid.ok
-                  ? { index: i + 1, ok: true, mode: 'grid', mimeType: grid.mimeType, data: grid.data, bytes: grid.bytes, fallbackReason: prep.error }
-                  : { index: i + 1, ok: false, error: prep.error || grid.error });
+                return { index: i + 1, ...prep };
               }
+              if (abortCtrl.signal.aborted || prep.aborted) {
+                return { index: i + 1, ok: false, aborted: true, error: prep.error || '客户端连接已断开' };
+              }
+              const grid = await extractVideoStoryboardGrid({
+                buffer: fetched.buffer,
+                signal: abortCtrl.signal,
+                deadlineMs,
+              });
+              return grid.ok
+                ? {
+                    index: i + 1,
+                    ok: true,
+                    mode: 'grid',
+                    mimeType: grid.mimeType,
+                    data: grid.data,
+                    bytes: grid.bytes,
+                    ...(prep.error ? { fallbackReason: prep.error } : {}),
+                    ...(prep.budgetExhausted ? { degradedByBudget: true } : {}),
+                  }
+                : { index: i + 1, ok: false, error: prep.error || grid.error };
             }
-          } else {
             const prep = await prepareNativeAudioFile({ buffer: fetched.buffer, cacheDir });
-            results.push(prep.ok
+            return prep.ok
               ? { index: i + 1, ok: true, filePath: prep.filePath, mimeType: prep.mimeType, bytes: prep.bytes, transcoded: prep.transcoded }
-              : { index: i + 1, ok: false, error: prep.error });
+              : { index: i + 1, ok: false, error: prep.error };
+          } catch (err) {
+            return { index: i + 1, ok: false, error: err?.message ?? String(err) };
           }
-        } catch (err) {
-          results.push({ index: i + 1, ok: false, error: err?.message ?? String(err) });
+        }));
+        if (!abortCtrl.signal.aborted) {
+          sendJson({
+            ok: true,
+            messageId,
+            ...multiVideoMeta,
+            ...(transcript ? { transcript } : {}),
+            [isVideo ? 'videos' : 'audios']: results,
+          });
         }
+      } finally {
+        req?.off?.('close', onReqClosed);
+        res?.off?.('close', onResClosed);
       }
-      sendJson({
-        ok: true,
-        messageId,
-        ...(transcript ? { transcript } : {}),
-        [isVideo ? 'videos' : 'audios']: results,
-      });
       return true;
     }
 
@@ -1676,12 +1820,13 @@ export function createWaitAndInspectRoutes(ctx) {
         sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
         return true;
       }
+      const hasSendAt = atUserId !== undefined && atUserId !== null && String(atUserId).trim() !== '';
       if (kind === 'group') {
-        const pTxt = ctx.botPermissions.evaluate({ action: 'sendText', actorRole: 'autonomous', groupId: String(id), sessionKey: key, commit: true });
-        if (!pTxt.allowed) { sendJson({ ok: false, error: pTxt.reason }, 403); return true; }
-        if (atUserId !== undefined && atUserId !== null && String(atUserId).trim() !== '') {
-          const pAt = ctx.botPermissions.evaluate({ action: 'atMention', actorRole: 'autonomous', groupId: String(id), sessionKey: key, atCount: 1, commit: true });
-          if (!pAt.allowed) { sendJson({ ok: false, error: pAt.reason }, 403); return true; }
+        const pTxtPre = ctx.botPermissions.evaluate({ action: 'sendText', actorRole: 'autonomous', groupId: String(id), sessionKey: key, commit: false });
+        if (!pTxtPre.allowed) { sendJson({ ok: false, error: pTxtPre.reason }, 403); return true; }
+        if (hasSendAt) {
+          const pAtPre = ctx.botPermissions.evaluate({ action: 'atMention', actorRole: 'autonomous', groupId: String(id), sessionKey: key, atCount: 1, commit: false });
+          if (!pAtPre.allowed) { sendJson({ ok: false, error: pAtPre.reason }, 403); return true; }
         }
       }
       if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '' && !/^-?[1-9]\d*$/.test(String(replyToMessageId).trim())) {
@@ -1723,6 +1868,14 @@ export function createWaitAndInspectRoutes(ctx) {
         if ((maxPerMinute > 0 && recentMinute + 1 > maxPerMinute) || (maxPerHour > 0 && recentHour + 1 > maxPerHour)) {
           sendJson({ ok: false, error: '发送频率超限，请稍后再试' }, 429);
           return true;
+        }
+        if (kind === 'group') {
+          const pTxtCommit = ctx.botPermissions.evaluate({ action: 'sendText', actorRole: 'autonomous', groupId: String(id), sessionKey: key, commit: true });
+          if (!pTxtCommit.allowed) { sendJson({ ok: false, error: pTxtCommit.reason }, 403); return true; }
+          if (hasSendAt) {
+            const pAtCommit = ctx.botPermissions.evaluate({ action: 'atMention', actorRole: 'autonomous', groupId: String(id), sessionKey: key, atCount: 1, commit: true });
+            if (!pAtCommit.allowed) { sendJson({ ok: false, error: pAtCommit.reason }, 403); return true; }
+          }
         }
         st.sendTimes.push(now);
         if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);

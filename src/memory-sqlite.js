@@ -95,7 +95,7 @@ import {
   extractNicknameRoots,
   filterEventsWithAntiFeedbackFirewall,
   isCleanTagToken,
-  jaccardBigram,
+  jaccardBigram, jaccardBigramSets,
   normalizeProfileGroupId,
   passesMemoryQualityGate,
   sanitizeDisplayName,
@@ -1037,7 +1037,7 @@ export function createSqliteMemoryEngine({
       log(`[memory-sqlite] 写入 L0 事件失败: ${err?.message ?? err}`);
     }
   }
-  function maybeRecordConflict(newRow, candidates, nowMs = Date.now()) {
+  function maybeRecordConflict(newRow, candidates, nowMs = Date.now(), precomputedBigrams = null) {
     let created = 0;
     const newOwner = String(newRow.owner_uid || '').trim();
     for (const row of candidates) {
@@ -1048,13 +1048,11 @@ export function createSqliteMemoryEngine({
       let reason = '';
       if (newRow.fact_key && row.fact_key && row.fact_key === newRow.fact_key && row.content !== newRow.content) {
         reason = `同属性键「${newRow.fact_key}」存在不同表述`;
-      } else if (
-        (() => {
-          const sim = jaccardBigram(row.content, newRow.content);
-          return sim >= 0.38 && sim < 0.78;
-        })()
-      ) {
-        reason = '同范围内表述部分重叠，疑似状态变更或冲突';
+      } else {
+        const sim = precomputedBigrams instanceof Map
+          ? jaccardBigramSets(precomputedBigrams.get(row.id), precomputedBigrams.get(newRow.id), 0.38)
+          : jaccardBigram(row.content, newRow.content);
+        if (sim >= 0.38 && sim < 0.78) reason = '同范围内表述部分重叠，疑似状态变更或冲突';
       }
       if (!reason) continue;
       const a = Math.min(row.id, newRow.id);
@@ -2994,7 +2992,7 @@ export function createSqliteMemoryEngine({
     listStaleProfilesForConsolidation,
     consolidateMember,
     consolidateMemberAsync,
-    flushBacklog,
+    flushBacklog, flushBacklogAsync,
   } = createSleepConsolidationMethods({
     db,
     isClosed: () => closed,
@@ -3192,7 +3190,7 @@ export function createSqliteMemoryEngine({
     resolveConflict,
     consolidateMember,
     consolidateMemberAsync,
-    flushBacklog,
+    flushBacklog, flushBacklogAsync,
     recall,
     recallAsync,
     touchRecalledFacts,

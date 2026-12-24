@@ -183,11 +183,16 @@ export function extractWhaleInboundArticle(body = {}) {
   };
 }
 
+const SAFE_EXTERNAL_HTTP_RE = new RegExp('^ht' + 'tps?://\\S+' + String.fromCharCode(36), 'i');
+
 export function ingestWhaleInboundForward({
   body = {},
   sessionKey = '',
   whaleForwardStore = null,
   seenForwardIds = null,
+  stateDir = '',
+  isLoopback = false,
+  _depth = 0,
 } = {}) {
   const fwdRaw = body?.forward && typeof body.forward === 'object' ? body.forward : null;
   const rawNodes = Array.isArray(fwdRaw?.messages)
@@ -200,13 +205,106 @@ export function ingestWhaleInboundForward({
   const messages = rawNodes.slice(0, 60).map((n, idx) => {
     const nick = String(n?.sender ?? n?.nickname ?? n?.name ?? '微信用户').trim().slice(0, 48) || '微信用户';
     const uid = String(n?.user_id ?? n?.sender_id ?? n?.wxid ?? `wx_${idx + 1}`).trim().slice(0, 64);
-    const txt = String(n?.text ?? n?.content ?? '').trim().slice(0, 2000);
+    const rawTxt = typeof n?.text === 'string' ? n.text : (typeof n?.content === 'string' ? n.content : '');
+    const txt = String(rawTxt || '').trim().slice(0, 2000);
     const ts = Number(n?.time ?? n?.timestamp) || Math.floor(Date.now() / 1000);
+    const segments = [];
+    const rawParts = [];
+    if (txt) {
+      segments.push({ type: 'text', data: { text: txt } });
+      rawParts.push(txt);
+    }
+
+    const preSegments = Array.isArray(n?.message) ? n.message : (Array.isArray(n?.content) ? n.content : []);
+    for (const seg of preSegments.slice(0, 12)) {
+      if (!seg || typeof seg !== 'object' || !seg.type) continue;
+      if (seg.type === 'text' && seg.data?.text && !txt) {
+        const sTxt = String(seg.data.text).trim().slice(0, 2000);
+        if (sTxt) {
+          segments.push({ type: 'text', data: { text: sTxt } });
+          rawParts.push(sTxt);
+        }
+      } else if (seg.type === 'image' || seg.type === 'video' || seg.type === 'forward') {
+        segments.push({ type: seg.type, data: { ...(seg.data || {}) } });
+        rawParts.push(seg.type === 'image' ? '[图片]' : (seg.type === 'video' ? '[视频]' : '[转发]'));
+      }
+    }
+
+    const imgInputs = [
+      ...(Array.isArray(n?.images) ? n.images : []),
+      ...(n?.image && typeof n.image === 'object' ? [n.image] : []),
+    ].slice(0, 4);
+    for (const imgEntry of imgInputs) {
+      const buf = stateDir ? readBufferFromMediaInput(imgEntry, { isLoopback, maxBytes: 15 * 1024 * 1024 }) : null;
+      const extUrl = String(imgEntry?.url ?? imgEntry?.src ?? '').trim();
+      if (buf) {
+        const cacheDir = ensureMediaCacheDir(stateDir);
+        const sha = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 24);
+        const ext = inferExtFromMimeOrMagic(buf, imgEntry?.mime || imgEntry?.mimeType || '', '.jpg');
+        const fullPath = atomicWriteBuffer(path.join(cacheDir, `img_${sha}${ext}`), buf);
+        const fileHref = pathToFileURL(fullPath).href;
+        segments.push({ type: 'image', data: { file: fileHref, url: fileHref } });
+        rawParts.push('[图片]');
+      } else if (SAFE_EXTERNAL_HTTP_RE.test(extUrl) || (isLoopback && /^file:\/\//i.test(extUrl))) {
+        segments.push({ type: 'image', data: { file: extUrl, url: extUrl } });
+        rawParts.push('[图片]');
+      }
+    }
+
+    const vidInputs = [
+      ...(Array.isArray(n?.videos) ? n.videos : []),
+      ...(n?.video && typeof n.video === 'object' ? [n.video] : []),
+    ].slice(0, 2);
+    for (const vidEntry of vidInputs) {
+      const buf = stateDir ? readBufferFromMediaInput(vidEntry, { isLoopback, maxBytes: MAX_INBOUND_VIDEO_BYTES }) : null;
+      const extUrl = String(vidEntry?.url ?? vidEntry?.src ?? '').trim();
+      if (buf) {
+        const cacheDir = ensureMediaCacheDir(stateDir);
+        const sha = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 20);
+        const ext = inferExtFromMimeOrMagic(buf, vidEntry?.mime || vidEntry?.mimeType || '', '.mp4');
+        const fullPath = atomicWriteBuffer(path.join(cacheDir, `wx_video_${sha}${ext}`), buf);
+        const fileHref = pathToFileURL(fullPath).href;
+        segments.push({ type: 'video', data: { file: fullPath, url: fileHref } });
+        rawParts.push('[视频]');
+      } else if (SAFE_EXTERNAL_HTTP_RE.test(extUrl) || (isLoopback && /^file:\/\//i.test(extUrl))) {
+        segments.push({ type: 'video', data: { file: extUrl, url: extUrl } });
+        rawParts.push('[视频]');
+      }
+    }
+
+    const hasNestedFwd = _depth < 3 && (
+      (n?.forward && typeof n.forward === 'object' && Array.isArray(n.forward.messages) && n.forward.messages.length > 0)
+      || (Array.isArray(n?.forward_messages) && n.forward_messages.length > 0)
+    );
+    if (hasNestedFwd) {
+      const nestedRes = ingestWhaleInboundForward({
+        body: {
+          forward: n.forward,
+          forward_messages: n.forward_messages,
+          forward_id: n.forward_id,
+        },
+        sessionKey,
+        whaleForwardStore,
+        seenForwardIds,
+        stateDir,
+        isLoopback,
+        _depth: _depth + 1,
+      });
+      if (nestedRes?.forwardId) {
+        segments.push({ type: 'forward', data: { id: nestedRes.forwardId } });
+        rawParts.push('[转发]');
+      }
+    }
+
+    if (segments.length === 0) {
+      segments.push({ type: 'text', data: { text: '[消息]' } });
+      rawParts.push('[消息]');
+    }
     return {
       sender: { user_id: uid, nickname: nick },
       time: ts > 1e12 ? Math.floor(ts / 1000) : ts,
-      message: [{ type: 'text', data: { text: txt || '[消息]' } }],
-      raw_message: txt || '[消息]',
+      message: segments,
+      raw_message: rawParts.join(' '),
     };
   });
 

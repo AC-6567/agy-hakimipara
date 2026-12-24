@@ -2,68 +2,26 @@ import { sessionSendConfig } from '../send-limits.js';
 import { ImageRateLimitError } from '../image-send-limits.js';
 import { createWaitAndInspectRoutes } from './social-v2-wait-and-inspect.js';
 import { handleExtractAndSendVideoRoute, handleSendBiliDigestForwardRoute, handleWechatSendFileRoute, reserveGroupImageQuotaSync, reserveImagegenGuardOrReject, shouldRollbackImageQuota } from './social-v2-wechat-file.js';
-/**
- * 二代社交贴图/语音/长等待/工具日志/记忆/转发/媒体拉取与统一发送 HTTP 路由模块 (src/routes/social-v2-media.js)
- */
+/** 二代社交贴图/语音与媒体发送 HTTP 路由模块 (src/routes/social-v2-media.js) */
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { generateImageWithCodex } from '../codex-imagegen.js';
-import { getBeijingParts } from '../agy-daily-schedule.js';
 import { generateImageViaComfyUi, generateImageViaOpenAiCompat } from '../ref-image-lib.js';
-import { formatForwardResponse } from '../forward.js';
 import { getImageDimensions, mimeFromBuffer, mimeFromUrl } from '../bridge/media-pipeline.js';
 import { truncateText } from '../md-to-plain.js';
-import { extractVideoStoryboardGrid, prepareNativeAudioFile, prepareNativeVideoFile } from '../native-media.js';
 import { SENSITIVE_RE } from '../sensitive.js';
-import { sanitizeCanonicalFactKey } from '../semantic-backend.js';
 import { normalizeGeneratedTaskSessionKey, verifyGeneratedImageResend } from '../generated-preview.js';
 import { evaluateReplyGuard, extractAndStripHakimiScoreBlocks, resolveTurnComposerOwnerContext, sniffWakePromptIntents } from '../v2-hybrid-speedup.js';
-import {
-  buildSlangContext,
-  createSlangEntry,
-  mergeEvidence,
-  normalizeSlangScope,
-  SLANG_STATUS,
-} from '../slang-learner.js';
 import { refreshClientLsOnebotMcp } from '../client-ls-runner.js';
 import { evaluateStickerTurnGate, filterStickerEntries, formatStickerList, stickerForScope } from '../sticker-lib.js';
-import {
-  DEFAULT_TTS_CONFIG,
-  DOUBAO_TTS_VOICES,
-  EDGE_TTS_VOICES,
-  GOOGLECLOUD_TTS_VOICES,
-  maskTtsConfig,
-  normalizeTtsConfig,
-  synthesizeSpeech,
-} from '../tts-engine.js';
-import {
-  describeAudio,
-  inspectAudio,
-  listAudioFiles,
-  parseTargetKey,
-  resolveAudioProcessing,
-} from '../send-voice-lib.js';
+import { DOUBAO_TTS_VOICES, EDGE_TTS_VOICES, GOOGLECLOUD_TTS_VOICES, maskTtsConfig, normalizeTtsConfig, synthesizeSpeech } from '../tts-engine.js';
+import { describeAudio, inspectAudio, listAudioFiles, parseTargetKey, resolveAudioProcessing } from '../send-voice-lib.js';
 import { normalizeSmartChimeConfig } from '../group-enhancements.js';
-import { looksLikeUnfinished } from '../v2-wait.js';
-import {
-  parsePlatformKey,
-  isGroupSessionKey,
-  validateRouteSessionTarget,
-} from '../platform-key.js';
-
-
-
-/**
- * 创建二代贴图、语音、长等待、工具日志、记忆、转发与媒体发送路由处理器。
- * @param {object} ctx - 共享桥接上下文
- */
+import { validateRouteSessionTarget } from '../platform-key.js';
 export function createSocialV2MediaRoutes(ctx) {
   const handleWaitAndInspectRoutes = createWaitAndInspectRoutes(ctx);
   let lastForcedAgentStickerSync = 0; // AI 强制刷新表情库的最小间隔保护
-
   return async function handleSocialV2MediaRoutes(req, res, url, { readBody, sendJson, closedAgentMedia = false }) {
-    // ── 表情包体系（reserved2） ──────────────────────────────────────
     if (req.method === 'GET' && url.pathname === '/api/socialV2/sticker-image') {
       if (!ctx.stickerEnabled()) { sendJson({ ok: false, error: '表情包体系已关闭' }, 403); return true; }
       const key = String(url.searchParams.get('key') ?? '').trim();
@@ -360,7 +318,6 @@ export function createSocialV2MediaRoutes(ctx) {
         st.preSleepWaitSatisfiedAt = 0;
         st.preSleepWaitObservedAt = 0;
         st.preSleepWaitAccumMs = 0;
-
         let autoMarkedRead = false;
         let markedCount = 0;
         if (body.throughSeq !== undefined && body.throughSeq !== null) {
@@ -436,7 +393,6 @@ export function createSocialV2MediaRoutes(ctx) {
         sendJson({ ok: false, error: codexReserve.reason }, 403);
         return true;
       }
-
       let outFile = '';
       let qqSendStarted = false;
       try {
@@ -460,7 +416,6 @@ export function createSocialV2MediaRoutes(ctx) {
           }
           if (refBuffers.length >= 3) break;
         }
-
         const studioCfg = ctx.refImageStore?.getStudioConfig?.({ maskSecret: false });
         const appliedRefImages = [];
         if (refBuffers.length < 3 && body.disableAutoRef !== true && ctx.refImageStore) {
@@ -485,7 +440,6 @@ export function createSocialV2MediaRoutes(ctx) {
           const explicitTagIds = Array.isArray(body.referenceTagIds)
             ? body.referenceTagIds.map((x) => String(x ?? '').trim()).filter(Boolean)
             : [];
-
           let pinnedSelfId = '';
           if (wantSelfRef && studioCfg?.autoSelfRefInImages !== false && refBuffers.length < 3) {
             const selfEntry = typeof ctx.refImageStore.getSelfEntry === 'function' ? ctx.refImageStore.getSelfEntry() : null;
@@ -531,7 +485,6 @@ export function createSocialV2MediaRoutes(ctx) {
               }
             }
           }
-
           const matchedRefs = ctx.refImageStore.matchByText(matchText, {
             maxCount: Math.max(0, 3 - refBuffers.length + (pinnedSelfId ? 1 : 0)),
             explicitIds: explicitTagIds,
@@ -593,7 +546,6 @@ export function createSocialV2MediaRoutes(ctx) {
                 timeoutMs: 160_000,
               }));
         outFile = genRes.outputPath;
-
         qqSendStarted = true;
         const sendRes = await ctx.sendGeneratedImageV2(canonicalKey, outFile, {
           replyToMessageId: body.replyToMessageId,
@@ -666,16 +618,11 @@ export function createSocialV2MediaRoutes(ctx) {
       }
       return true;
     }
-    // ── 语音发送（操作者通道：CLI / 控制台，凭 consoleToken） ──────────────
-    //
-    // 与 /api/send/* 的 agent 通道分开：操作者可能不在任何 QQ 会话里，
-    // 所以不套「会话/模式」闸门，但白名单 + 语音限流 + 文件名审计一个都不少。
     if (req.method === 'POST' && (url.pathname === '/api/voice/send' || url.pathname === '/api/send/voice')) {
       const body = await readBody();
       const agentToken = String(req.headers['x-agent-token'] ?? '').trim();
       const isAgentCall = Boolean(agentToken) || req.headers['x-agent-call'] !== undefined;
       const voice = ctx.voiceCfg();
-      // 严禁任何智能体调用（含仅带 x-agent-call 的无 token 调用）借用操作者语音发送通道读宿主机任意路径！
       if (isAgentCall) {
         sendJson({
           ok: false,
@@ -701,7 +648,6 @@ export function createSocialV2MediaRoutes(ctx) {
         sendJson({ ok: false, error: error?.message ?? String(error) }, 400);
         return true;
       }
-      // 音量参数先校验（写错了当场告诉你，不要等到发的时候才炸）
       try {
         resolveAudioProcessing({
           volume: body.volume ?? voice.defaultVolume,
@@ -741,7 +687,6 @@ export function createSocialV2MediaRoutes(ctx) {
         ctx.voiceBudgetCommit('operator:cli', now);
         ctx.log(`[voice] (操作者) ${key} 已发送语音 ${path.basename(resolved.path)} (${sent.detail}${sent.audioMode === 'original' ? '' : '，' + sent.audioProcessing}, messageId=${sent.messageId ?? '?'})`);
         ctx.appendActivity(`${key} [voice] (操作者) 发送语音 ${path.basename(resolved.path)} (${sent.detail})`);
-        // CLI 默认要落地校验（--verify 之外也能给出可信证据）；readback 仅在做"收到的语音"实验时用。
         const verification = body.verify === false ? null : await ctx.verifyVoiceMessageSent(sent.messageId);
         let readbackText = null;
         if (body.readback === true && sent.messageId) {
@@ -771,8 +716,6 @@ export function createSocialV2MediaRoutes(ctx) {
       }
       return true;
     }
-
-    // ── 语音发送（AI 通道：reserved2 + agent token，只能发自己那个会话） ────
     if (req.method === 'POST' && url.pathname === '/api/socialV2/send-voice') {
       const body = await readBody();
       const token = String(body.token ?? req.headers['x-agent-token'] ?? '').trim();
@@ -798,19 +741,18 @@ export function createSocialV2MediaRoutes(ctx) {
         return true;
       }
       if (kind === 'group' && typeof ctx.botPermissions?.evaluate === 'function') {
-        const pVoice = ctx.botPermissions.evaluate({
+        const pVoicePre = ctx.botPermissions.evaluate({
           action: 'sendVoice',
           actorRole: 'autonomous',
           groupId: String(id),
           sessionKey: key,
-          commit: body.dryRun !== true,
+          commit: false,
         });
-        if (!pVoice.allowed) {
-          sendJson({ ok: false, error: pVoice.reason || '权限矩阵禁止发送语音' }, 403);
+        if (!pVoicePre.allowed) {
+          sendJson({ ok: false, error: pVoicePre.reason || '权限矩阵禁止发送语音' }, 403);
           return true;
         }
       }
-      // 只要名字（解析）不要内容（预览）：dry-run 也必须经过与真发相同的解析与校验。
       let resolved;
       try {
         resolved = ctx.resolveVoicePathForV2(body.voice ?? body.file ?? '');
@@ -826,11 +768,23 @@ export function createSocialV2MediaRoutes(ctx) {
           sendJson({ ok: true, dryRun: true, key, file: resolved.path, detail: describeAudio(probe) });
           return true;
         }
+        if (kind === 'group' && typeof ctx.botPermissions?.evaluate === 'function') {
+          const pVoiceCommit = ctx.botPermissions.evaluate({
+            action: 'sendVoice',
+            actorRole: 'autonomous',
+            groupId: String(id),
+            sessionKey: key,
+            commit: true,
+          });
+          if (!pVoiceCommit.allowed) {
+            sendJson({ ok: false, error: pVoiceCommit.reason || '权限矩阵禁止发送语音' }, 403);
+            return true;
+          }
+        }
         const sent = await ctx.sendVoiceForV2(key, body.voice ?? body.file, {
           label: body.label ? String(body.label).slice(0, 100) : '',
           verify: body.verify,
           readback: body.readback === true,
-          // AI 也可以调音量（默认走 config 的 defaultVolume）
           audio: (body.volume !== undefined || body.normalize === true || body.loudness !== undefined)
             ? { volume: body.volume, normalize: body.normalize === true, loudness: body.loudness }
             : null
@@ -842,13 +796,11 @@ export function createSocialV2MediaRoutes(ctx) {
           file: path.basename(sent.file),
           detail: sent.detail,
           audioProcessing: sent.audioProcessing,
-          // verified=true 表示已用 get_msg 回读到这条消息的 record 段（"真的发出去了"的硬证据）
           verified: sent.verification?.confirmed === true,
           readback: sent.readback,
           warnings: sent.warnings
         });
       } catch (error) {
-        // 额度只在真正发出后才记账（voiceBudgetCommit），所以失败路径无需回滚。
         if (error instanceof ctx.VoiceRateLimitError) {
           sendJson({ ok: false, error: error.message }, 429);
           return true;
@@ -857,8 +809,6 @@ export function createSocialV2MediaRoutes(ctx) {
       }
       return true;
     }
-
-    // ── TTS 语音合成配置、网页一键试听与 AI 发语音条接口 ──────────────────
     if (url.pathname === '/api/voice/tts/config') {
       if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
         sendJson({ ok: false, error: '该语音合成管理接口仅控制台管理员可用' }, 403);
@@ -949,7 +899,6 @@ export function createSocialV2MediaRoutes(ctx) {
         return true;
       }
     }
-
     if (req.method === 'POST' && url.pathname === '/api/voice/tts/preview') {
       if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
         sendJson({ ok: false, error: '试听接口仅控制台管理员可用' }, 403);
@@ -983,7 +932,6 @@ export function createSocialV2MediaRoutes(ctx) {
       }
       return true;
     }
-
     if (req.method === 'POST' && url.pathname === '/api/socialV2/speak') {
       const body = await readBody();
       const token = String(body.token ?? req.headers['x-agent-token'] ?? '').trim();
@@ -1009,23 +957,49 @@ export function createSocialV2MediaRoutes(ctx) {
         sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
         return true;
       }
-      if (target.kind === 'group' && typeof ctx.botPermissions?.evaluate === 'function') {
-        const pVoice = ctx.botPermissions.evaluate({
+      const needGroupVoicePerm = target.kind === 'group' && typeof ctx.botPermissions?.evaluate === 'function';
+      if (needGroupVoicePerm) {
+        const pVoicePre = ctx.botPermissions.evaluate({
+          action: 'sendVoice',
+          actorRole: 'autonomous',
+          groupId: String(target.id),
+          sessionKey: key,
+          commit: false,
+        });
+        if (!pVoicePre.allowed) {
+          sendJson({ ok: false, error: pVoicePre.reason || '权限矩阵禁止发送语音' }, 403);
+          return true;
+        }
+      }
+      let voicePermCommitted = false;
+      const commitGroupVoicePerm = () => {
+        if (!needGroupVoicePerm || voicePermCommitted) return;
+        const pVoiceCommit = ctx.botPermissions.evaluate({
           action: 'sendVoice',
           actorRole: 'autonomous',
           groupId: String(target.id),
           sessionKey: key,
           commit: true,
         });
-        if (!pVoice.allowed) {
-          sendJson({ ok: false, error: pVoice.reason || '权限矩阵禁止发送语音' }, 403);
-          return true;
+        if (!pVoiceCommit.allowed) {
+          const permErr = new Error(pVoiceCommit.reason || '权限矩阵禁止发送语音');
+          permErr.httpStatus = 403;
+          permErr.code = 'PERMISSION_DENIED';
+          throw permErr;
         }
-      }
+        voicePermCommitted = true;
+      };
       try {
-        const res = await ctx.speakVoiceV2(key, text, { throughSeq, instructions });
+        const res = await ctx.speakVoiceV2(key, text, { throughSeq, instructions, onBeforeSend: commitGroupVoicePerm });
+        if (needGroupVoicePerm && !voicePermCommitted && res?.ok && !res?.deduplicated) {
+          commitGroupVoicePerm();
+        }
         sendJson(res);
       } catch (error) {
+        if (error?.httpStatus === 403) {
+          sendJson({ ok: false, error: error.message }, 403);
+          return true;
+        }
         if (error instanceof ctx.VoiceRateLimitError) {
           sendJson({ ok: false, error: error.message }, 429);
           return true;
@@ -1034,7 +1008,6 @@ export function createSocialV2MediaRoutes(ctx) {
       }
       return true;
     }
-
     if (req.method === 'POST' && url.pathname === '/api/socialV2/send-sticker') {
       if (!ctx.stickerEnabled()) { sendJson({ ok: false, error: '表情包体系已关闭' }, 403); return true; }
       const body = await readBody();
@@ -1044,7 +1017,6 @@ export function createSocialV2MediaRoutes(ctx) {
       const replyToMessageId = body.replyToMessageId;
       const atUserId = body.atUserId ?? null;
       if (!key || !stickerId) { sendJson({ ok: false, error: 'key 和 stickerId 不能为空' }, 400); return true; }
-      // 仿真常识：表情消息只能是一张表情，不能在同一气泡里附带文字说明。
       if (caption) {
         sendJson({ ok: false, error: '表情消息不能附带文字；请先用 qq_send_message / qq_reply 把想说的话作为单独气泡发送，再单独 qq_send_sticker 发表情' }, 400);
         return true;
@@ -1079,14 +1051,15 @@ export function createSocialV2MediaRoutes(ctx) {
         quotedInfo = resolved.info;
         actualReplyToMessageId = resolved.messageId;
       }
-      if (kind === 'group' && atUserId !== undefined && atUserId !== null && String(atUserId).trim() !== '') {
-        const pAt = ctx.botPermissions.evaluate({ action: 'atMention', actorRole: 'autonomous', groupId: String(id), sessionKey: key, atCount: 1, commit: true });
-        if (!pAt.allowed) { sendJson({ ok: false, error: pAt.reason }, 403); return true; }
+      const hasStickerAt = kind === 'group' && atUserId !== undefined && atUserId !== null && String(atUserId).trim() !== '';
+      if (hasStickerAt) {
+        const pAtPre = ctx.botPermissions.evaluate({ action: 'atMention', actorRole: 'autonomous', groupId: String(id), sessionKey: key, atCount: 1, commit: false });
+        if (!pAtPre.allowed) { sendJson({ ok: false, error: pAtPre.reason }, 403); return true; }
       }
       const sendCfg = sessionSendConfig(ctx.cfg, key, ctx.isOwnerChatSessionKey);
       const now = Date.now();
       try {
-      const st = ctx.getSocialV2State(key);
+        const st = ctx.getSocialV2State(key);
         const stickerGate = evaluateStickerTurnGate(st, ctx.cfg.socialV2?.sticker?.sendProbability);
         if (!stickerGate.allowed) {
           ctx.log(`[sticker] 工具发送表情被概率门控略过 ${key}: ${stickerId} (prob=${Math.round(stickerGate.probability * 100)}%)`);
@@ -1109,13 +1082,16 @@ export function createSocialV2MediaRoutes(ctx) {
           sendJson({ ok: false, error: '发送频率超限，请稍后再试' }, 429);
           return true;
         }
+        if (hasStickerAt) {
+          const pAtCommit = ctx.botPermissions.evaluate({ action: 'atMention', actorRole: 'autonomous', groupId: String(id), sessionKey: key, atCount: 1, commit: true });
+          if (!pAtCommit.allowed) { sendJson({ ok: false, error: pAtCommit.reason }, 403); return true; }
+        }
         st.sendTimes.push(now);
         if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
         const sent = await ctx.sendStickerV2(key, stickerId, {
           replyToMessageId: actualReplyToMessageId,
           atUserId
         });
-        // 记录到二代会话的 recentMessages，让 AI 知道自己发过这个表情
         const label = sent.entry?.desc || sent.entry?.localNote || '表情包';
         const text = `[表情包:${label}]`;
         st.recentMessages.push({
@@ -1192,7 +1168,6 @@ export function createSocialV2MediaRoutes(ctx) {
         sendJson({ ok: false, error: '收藏表情太频繁了，请过一会儿再偷图' }, 429);
         return true;
       }
-      // 先预占收藏次数，避免并发调用绕过限频；失败时回滚。
       st.stickerCollectTimes = st.stickerCollectTimes || [];
       st.stickerCollectTimes.push(now);
       if (st.stickerCollectTimes.length > 500) st.stickerCollectTimes = st.stickerCollectTimes.slice(-500);
@@ -1240,15 +1215,10 @@ export function createSocialV2MediaRoutes(ctx) {
       }
       return true;
     }
-    // 语音库列表。两条通道共用：
-    //   - 带 agent token（AI 的 qq_list_voices）→ 必须带 key，校验会话白名单/工具开关；
-    //   - 不带 agent token（控制台调试面板 / CLI）→ 只需控制台令牌，不需要 key。
-    // 返回一律只有文件名/大小/时长，**不含绝对路径**（AI 侧防路径外泄，控制台侧由试发接口解析）。
     if (req.method === 'GET' && (url.pathname === '/api/socialV2/voices' || url.pathname === '/api/voice/list')) {
       const key = String(url.searchParams.get('key') ?? '').trim();
       const voice = ctx.voiceCfg();
       const agentCall = Boolean(req.headers['x-agent-token']);
-      // 与发送接口同样的分层：voice.enabled 只关 AI 通道；操作者（控制台面板）仍可列语音库。
       if (agentCall && !voice.enabled) { sendJson({ ok: false, error: '语音功能已关闭' }, 403); return true; }
       if (agentCall && !key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return true; }
       if (agentCall && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return true; }
@@ -1256,20 +1226,26 @@ export function createSocialV2MediaRoutes(ctx) {
       if (agentCall && !ctx.v2ToolEnabled('sendVoice')) { sendJson({ ok: false, error: '工具未启用：qq_send_voice' }, 403); return true; }
       const wantProbe = url.searchParams.get('probe') !== '0';
       try {
-        const files = listAudioFiles(voice.dir);
-        const items = [];
-        for (const f of files.slice(0, 100)) {
-          const entry = { name: path.relative(voice.dir, f).split(path.sep).join('/') };
-          if (wantProbe) {
-            const info = await inspectAudio(f, { maxBytes: voice.maxBytes, maxSeconds: voice.maxSeconds });
-            entry.ok = info.ok;
-            entry.bytes = info.size;
-            entry.detail = info.ok ? describeAudio(info) : null;
-            entry.seconds = info.duration ?? null;
-            if (!info.ok) entry.error = info.error;
+        const targetFiles = listAudioFiles(voice.dir).slice(0, 100);
+        const items = new Array(targetFiles.length);
+        let probeCursor = 0;
+        const workerCount = Math.min(wantProbe ? 6 : 1, Math.max(1, targetFiles.length));
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+          while (probeCursor < targetFiles.length) {
+            const idx = probeCursor++;
+            const f = targetFiles[idx];
+            const entry = { name: path.relative(voice.dir, f).split(path.sep).join('/') };
+            if (wantProbe) {
+              const info = await inspectAudio(f, { maxBytes: voice.maxBytes, maxSeconds: voice.maxSeconds });
+              entry.ok = info.ok;
+              entry.bytes = info.size;
+              entry.detail = info.ok ? describeAudio(info) : null;
+              entry.seconds = info.duration ?? null;
+              if (!info.ok) entry.error = info.error;
+            }
+            items[idx] = entry;
           }
-          items.push(entry);
-        }
+        }));
         sendJson({
           ok: true,
           key: key || null,
@@ -1277,8 +1253,6 @@ export function createSocialV2MediaRoutes(ctx) {
           count: items.length,
           voices: items,
           limits: { maxSeconds: voice.maxSeconds, maxBytes: voice.maxBytes, maxPerMinute: voice.maxPerMinute, maxPerHour: voice.maxPerHour },
-          // ⚠️ 提示语里也不能出现绝对路径：AI 通道下同样要脱敏（dir 字段已经抑制了，
-          // 但这里的模板字符串曾无条件插值 voice.dir —— 等于从旁边的字段又漏出去一次）。
           hint: items.length
             ? '用 qq_send_voice 传 name 即可把其中一个当语音发出去'
             : (agentCall ? '语音库为空：请让管理员先把音频放进语音库' : `语音库为空：把音频文件放进 ${voice.dir} 后重试`)
@@ -1288,7 +1262,6 @@ export function createSocialV2MediaRoutes(ctx) {
       }
       return true;
     }
-
     if (req.method === 'GET' && url.pathname === '/api/socialV2/sticker-list') {
       if (!ctx.stickerEnabled()) { sendJson({ ok: false, error: '表情包体系已关闭' }, 403); return true; }
       const key = String(url.searchParams.get('key') ?? '').trim();
@@ -1301,9 +1274,6 @@ export function createSocialV2MediaRoutes(ctx) {
       const count = compact
         ? Math.min(Math.min(maxCount, 40), Math.max(1, Number(rawCount) || (query ? 15 : 20)))
         : Math.min(500, Math.max(1, Math.min(Number(rawCount) || 30, maxCount)));
-      // GET 上**不再支持** refresh：强制同步是有副作用的写操作（拉 OneBot 收藏表情并落盘），
-      // 挂在 GET 上会绕开「非 GET 必须 application/json + 同源 Origin」的 CSRF 防护。
-      // 需要强制同步时请用同一路径的 POST，或控制台的 POST /api/stickers/sync。
       const force = false;
       if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return true; }
       if (req.headers['x-agent-token'] && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return true; }
@@ -1340,7 +1310,6 @@ export function createSocialV2MediaRoutes(ctx) {
       if (req.headers['x-agent-token'] && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('listStickers')) { sendJson({ ok: false, error: '工具未启用：qq_list_stickers' }, 403); return true; }
-      // AI 强制刷新加最小间隔，避免反复调用 OneBot 表情接口造成限频/负载。
       if (req.headers['x-agent-token'] && force) {
         const now = Date.now();
         if (now - lastForcedAgentStickerSync < 10000) force = false;
@@ -1359,7 +1328,6 @@ export function createSocialV2MediaRoutes(ctx) {
       }
       return true;
     }
-    // ── AI 编曲工坊受控结构化乐谱提交路由（Issue #66） ──────────────────────
     if (req.method === 'POST' && url.pathname === '/api/socialV2/compose-music') {
       const body = await readBody();
       const key = String(body?.key ?? '').trim();
@@ -1383,7 +1351,6 @@ export function createSocialV2MediaRoutes(ctx) {
         sendJson({ ok: false, code: 'extension_unavailable', error: '扩展管理器未初始化，无法调用 AI 编曲工坊' }, 503);
         return true;
       }
-
       const st = ctx.getSocialV2State(canonicalKey);
       const isOwnerPrivate = typeof ctx.isOwnerChatSessionKey === 'function'
         ? Boolean(ctx.isOwnerChatSessionKey(canonicalKey))
@@ -1391,7 +1358,6 @@ export function createSocialV2MediaRoutes(ctx) {
       const liveTurnOwner = (st?.lastWakeOwnerCtx && (Date.now() - (Number(st.lastWakeOwnerCtx.at) || 0)) < 15 * 60_000)
         ? st.lastWakeOwnerCtx
         : resolveTurnComposerOwnerContext({ st, cfg: ctx.cfg, key: canonicalKey, isOwnerSession: isOwnerPrivate });
-
       const rawReplyText = typeof body?.replyText === 'string' ? extractAndStripHakimiScoreBlocks(body.replyText).cleanText.trim() : '';
       if (rawReplyText) {
         const guard = evaluateReplyGuard(rawReplyText, {
@@ -1403,7 +1369,6 @@ export function createSocialV2MediaRoutes(ctx) {
           return true;
         }
       }
-
       const actRes = await ctx.extensionManager.runAction('fluidsynth-composer', 'composeScore', {
         score: body?.score,
         sessionKey: canonicalKey,
@@ -1411,7 +1376,6 @@ export function createSocialV2MediaRoutes(ctx) {
         callerUserId: String(liveTurnOwner?.triggerUserId || ''),
         waitRender: body?.waitRender !== false,
       });
-
       if (!actRes?.ok) {
         const status = actRes?.status || 400;
         sendJson({
@@ -1421,14 +1385,12 @@ export function createSocialV2MediaRoutes(ctx) {
         }, status);
         return true;
       }
-
       const inner = actRes.result && typeof actRes.result === 'object' ? actRes.result : { ok: true, code: 'ok' };
       if (inner.ok === false) {
         const httpCode = inner.code === 'forbidden_not_owner' ? 403 : (inner.code === 'engine_not_ready' ? 503 : 400);
         sendJson({ ...inner, key: canonicalKey }, httpCode);
         return true;
       }
-
       let replySent = false;
       if (rawReplyText && !ctx.shouldBlockSilentReply?.(canonicalKey)) {
         const permOk = kind !== 'group' || !ctx.botPermissions
@@ -1441,7 +1403,6 @@ export function createSocialV2MediaRoutes(ctx) {
           replySent = Array.isArray(sent) && sent.length > 0;
         }
       }
-
       let markedRead = false;
       let markedCount = 0;
       const doneTs = Date.now();
@@ -1479,14 +1440,12 @@ export function createSocialV2MediaRoutes(ctx) {
       });
       return true;
     }
-    // 管理端表情库接口（控制台）
     if (req.method === 'GET' && url.pathname === '/api/stickers') {
       const query = String(url.searchParams.get('query') ?? '').trim();
       const pack = String(url.searchParams.get('pack') ?? '').trim();
       const maxCount = Math.max(1, Number(ctx.cfg.socialV2?.sticker?.maxListCount) || 250);
       const rawCount = url.searchParams.get('count') ?? url.searchParams.get('limit');
       const count = Math.min(500, Math.max(1, Math.min(Number(rawCount) || 30, maxCount)));
-      // GET 不再触发强制同步（写副作用不能挂在读接口上）：请用 POST /api/stickers/sync。
       try {
         const synced = await ctx.syncStickerLibrary(false);
         const visible = typeof ctx.getVisibleStickerEntries === 'function'
@@ -1533,7 +1492,7 @@ export function createSocialV2MediaRoutes(ctx) {
       return true;
     }
     if (await handleWechatSendFileRoute(ctx, req, url, { readBody, sendJson, reserveGroupImageQuotaSync })) return true;
-    if (await handleExtractAndSendVideoRoute(ctx, req, url, { readBody, sendJson, reserveGroupImageQuotaSync })) return true;
+    if (await handleExtractAndSendVideoRoute(ctx, req, url, { readBody, sendJson, reserveGroupImageQuotaSync, res })) return true;
     if (await handleSendBiliDigestForwardRoute(ctx, req, url, { readBody, sendJson, reserveGroupImageQuotaSync })) return true;
     return await handleWaitAndInspectRoutes(req, res, url, { readBody, sendJson, closedAgentMedia });
   };

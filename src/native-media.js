@@ -464,6 +464,66 @@ function buildMessageRefKey(sessionKey, messageId) {
   return `${sk}#${mid}`;
 }
 
+let localVideoCacheMemo = {
+  cacheFile: '',
+  mtimeMs: -1,
+  size: -1,
+  nextExpiryAt: 0,
+  filePaths: [],
+  snapshot: null,
+};
+
+function cloneLocalVideoCacheSnapshot(snapshot) {
+  const entriesOut = {};
+  const srcEntries = snapshot?.entries && typeof snapshot.entries === 'object' ? snapshot.entries : {};
+  for (const [k, v] of Object.entries(srcEntries)) {
+    if (!v || typeof v !== 'object') continue;
+    entriesOut[k] = {
+      ...v,
+      ...(v.watchedBySessions && typeof v.watchedBySessions === 'object'
+        ? { watchedBySessions: { ...v.watchedBySessions } }
+        : {}),
+      ...(Array.isArray(v.messageRefs) ? { messageRefs: [...v.messageRefs] } : {}),
+    };
+  }
+  const msgIndexOut = {};
+  const srcIdx = snapshot?.messageIndex && typeof snapshot.messageIndex === 'object' ? snapshot.messageIndex : {};
+  for (const [rk, arr] of Object.entries(srcIdx)) {
+    if (Array.isArray(arr)) msgIndexOut[rk] = [...arr];
+  }
+  return { entries: entriesOut, messageIndex: msgIndexOut };
+}
+
+function updateLocalVideoCacheMemo(cacheFile, snapshot) {
+  try {
+    const st = fs.statSync(cacheFile);
+    let nextExpiryAt = Infinity;
+    const filePaths = [];
+    for (const item of Object.values(snapshot?.entries || {})) {
+      if (!item || typeof item !== 'object') continue;
+      const noteExp = Number(item.noteExpiresAt || item.expiresAt) || 0;
+      if (noteExp > 0 && noteExp < nextExpiryAt) nextExpiryAt = noteExp;
+      if (item.filePath) {
+        filePaths.push(item.filePath);
+        const fileExp = Number(item.fileExpiresAt) || 0;
+        if (fileExp > 0 && fileExp < nextExpiryAt) nextExpiryAt = fileExp;
+      }
+    }
+    localVideoCacheMemo = {
+      cacheFile,
+      mtimeMs: st.mtimeMs,
+      size: st.size,
+      nextExpiryAt,
+      filePaths,
+      snapshot: cloneLocalVideoCacheSnapshot(snapshot),
+    };
+  } catch {
+    if (localVideoCacheMemo.cacheFile === cacheFile) {
+      localVideoCacheMemo = { cacheFile: '', mtimeMs: -1, size: -1, nextExpiryAt: 0, filePaths: [], snapshot: null };
+    }
+  }
+}
+
 export function loadAndPruneLocalVideoCache({
   stateDir,
   noteTtlMs = LOCAL_VIDEO_POLICY_DEFAULTS.watchNoteTtlMs,
@@ -471,7 +531,34 @@ export function loadAndPruneLocalVideoCache({
   nowMs = Date.now(),
 } = {}) {
   const cacheFile = path.join(stateDir, 'local-video-cache.json');
-  const raw = readJsonSafe(cacheFile, null);
+  let fileStat = null;
+  try {
+    fileStat = fs.statSync(cacheFile);
+  } catch {
+    fileStat = null;
+  }
+  if (!fileStat) {
+    if (localVideoCacheMemo.cacheFile === cacheFile) {
+      localVideoCacheMemo = { cacheFile: '', mtimeMs: -1, size: -1, nextExpiryAt: 0, filePaths: [], snapshot: null };
+    }
+    return { entries: {}, messageIndex: {} };
+  }
+  if (
+    localVideoCacheMemo.snapshot
+    && localVideoCacheMemo.cacheFile === cacheFile
+    && localVideoCacheMemo.mtimeMs === fileStat.mtimeMs
+    && localVideoCacheMemo.size === fileStat.size
+    && nowMs < localVideoCacheMemo.nextExpiryAt
+    && localVideoCacheMemo.filePaths.every((fpItem) => fs.existsSync(fpItem))
+  ) {
+    return cloneLocalVideoCacheSnapshot(localVideoCacheMemo.snapshot);
+  }
+  let raw = null;
+  try {
+    raw = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+  } catch {
+    raw = null;
+  }
   const rawEntries = (raw && typeof raw === 'object' && raw.entries && typeof raw.entries === 'object')
     ? raw.entries
     : {};
@@ -559,21 +646,27 @@ export function loadAndPruneLocalVideoCache({
     }
   }
 
+  const resultSnapshot = { entries: keptEntries, messageIndex: keptMsgIndex };
   if (dirty) {
     try {
       atomicWriteJson(cacheFile, { version: 1, entries: keptEntries, messageIndex: keptMsgIndex });
     } catch {}
   }
-  return { entries: keptEntries, messageIndex: keptMsgIndex };
+  updateLocalVideoCacheMemo(cacheFile, resultSnapshot);
+  return cloneLocalVideoCacheSnapshot(resultSnapshot);
 }
 
 function saveLocalVideoCache(stateDir, cacheObj) {
   const cacheFile = path.join(stateDir, 'local-video-cache.json');
-  atomicWriteJson(cacheFile, {
-    version: 1,
+  const normalized = {
     entries: cacheObj?.entries && typeof cacheObj.entries === 'object' ? cacheObj.entries : {},
     messageIndex: cacheObj?.messageIndex && typeof cacheObj.messageIndex === 'object' ? cacheObj.messageIndex : {},
+  };
+  atomicWriteJson(cacheFile, {
+    version: 1,
+    ...normalized,
   });
+  updateLocalVideoCacheMemo(cacheFile, normalized);
 }
 
 /**
@@ -703,6 +796,7 @@ export function lookupLocalVideoCacheByMessage({
   stateDir,
   sessionKey = '',
   messageId = '',
+  expectedCount = 0,
   isOwner = false,
   forceRewatch = false,
   noteTtlMs = LOCAL_VIDEO_POLICY_DEFAULTS.watchNoteTtlMs,
@@ -715,9 +809,10 @@ export function lookupLocalVideoCacheByMessage({
   if (!stateDir) return null;
   const refKey = buildMessageRefKey(sessionKey, messageId);
   if (!refKey) return null;
+  const minCount = Math.max(0, Math.round(Number(expectedCount) || 0));
   const cacheObj = loadAndPruneLocalVideoCache({ stateDir, noteTtlMs, fileTtlMs, nowMs });
   const hashes = cacheObj.messageIndex[refKey];
-  if (!Array.isArray(hashes) || hashes.length === 0) return null;
+  if (!Array.isArray(hashes) || hashes.length === 0 || (minCount > 0 && hashes.length < minCount)) return null;
   const results = [];
   for (let i = 0; i < hashes.length; i += 1) {
     const h = hashes[i];
@@ -829,6 +924,7 @@ export function saveLocalVideoWatchNote({
  */
 export async function prepareLocalVideoWithCache({
   buffer,
+  sourceFilePath = '',
   stateDir,
   cacheDir = '',
   sessionKey = '',
@@ -852,10 +948,24 @@ export async function prepareLocalVideoWithCache({
   if (signal?.aborted) {
     return { ok: false, aborted: true, error: '客户端连接已断开，已中止视频处理' };
   }
-  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+  const cleanSourcePath = typeof sourceFilePath === 'string' && sourceFilePath.trim()
+    ? path.resolve(sourceFilePath.trim())
+    : '';
+  let videoBuf = Buffer.isBuffer(buffer) && buffer.length > 0 ? buffer : null;
+  if (!videoBuf && cleanSourcePath) {
+    try {
+      videoBuf = await fs.promises.readFile(cleanSourcePath);
+    } catch (err) {
+      return { ok: false, error: `读取视频源文件失败：${err?.message ?? err}` };
+    }
+    if (signal?.aborted) {
+      return { ok: false, aborted: true, error: '客户端连接已断开，已中止视频处理' };
+    }
+  }
+  if (!Buffer.isBuffer(videoBuf) || videoBuf.length === 0) {
     return { ok: false, error: '视频内容为空' };
   }
-  const detectedExt = detectVideoFormat(buffer);
+  const detectedExt = detectVideoFormat(videoBuf);
   if (!detectedExt) {
     return { ok: false, error: '不支持的视频容器格式（未命中 MP4/MOV/WebM/AVI 魔数）' };
   }
@@ -867,7 +977,7 @@ export async function prepareLocalVideoWithCache({
 
   fs.mkdirSync(resolvedCacheDir, { recursive: true });
   const cacheObj = loadAndPruneLocalVideoCache({ stateDir: resolvedStateDir, noteTtlMs, fileTtlMs, nowMs });
-  const contentHash = createHash('sha1').update(buffer).digest('hex').slice(0, 16);
+  const contentHash = createHash('sha1').update(videoBuf).digest('hex').slice(0, 16);
   const refKey = buildMessageRefKey(sessionKey, messageId);
   const existing = cacheObj.entries[contentHash] || null;
 
@@ -927,19 +1037,28 @@ export async function prepareLocalVideoWithCache({
   let durationSec = Number(explicitDurationSec) > 0 ? Math.round(Number(explicitDurationSec)) : (Number(existing?.durationSec) || 0);
   let tmpDir = '';
   let tmpInFile = '';
+  const canReuseSourceInput = Boolean(cleanSourcePath && fs.existsSync(cleanSourcePath));
 
-  const ensureTmpInput = () => {
+  const ensureTmpDir = () => {
     if (!tmpDir) {
       tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-lvid-'));
-      tmpInFile = path.join(tmpDir, `in${detectedExt}`);
-      fs.writeFileSync(tmpInFile, buffer);
+    }
+    return tmpDir;
+  };
+
+  const ensureTmpInput = () => {
+    if (canReuseSourceInput) return cleanSourcePath;
+    const dir = ensureTmpDir();
+    if (!tmpInFile) {
+      tmpInFile = path.join(dir, `in${detectedExt}`);
+      fs.writeFileSync(tmpInFile, videoBuf);
     }
     return tmpInFile;
   };
 
   try {
     const isZeroTranscodeCandidate = (detectedExt === '.mp4' || detectedExt === '.webm' || detectedExt === '.mov')
-      && buffer.length <= targetMaxBytes;
+      && videoBuf.length <= targetMaxBytes;
     if (!durationSec && ff) {
       if (signal?.aborted) return { ok: false, aborted: true, error: '客户端连接已断开，已中止视频处理' };
       if (!isZeroTranscodeCandidate && remainingBudgetMs() < effectiveMinTranscodeMs) {
@@ -990,7 +1109,7 @@ export async function prepareLocalVideoWithCache({
         };
       }
       const inPath = ensureTmpInput();
-      const outPath = path.join(tmpDir, 'head_tail.mp4');
+      const outPath = path.join(ensureTmpDir(), 'head_tail.mp4');
       const ht = await encodeHeadTailVideoClip({
         ffmpegPath: ff,
         inputPath: inPath,
@@ -1021,7 +1140,7 @@ export async function prepareLocalVideoWithCache({
       transcoded = true;
     } else if (isZeroTranscodeCandidate) {
       // 完整点播模式下体积 <=14MB 且容器原生受支持：零转码直存（与 B 站一致）
-      finalBuf = buffer;
+      finalBuf = videoBuf;
       finalExt = detectedExt;
       finalMime = detectedExt === '.webm' ? 'video/webm' : (detectedExt === '.mov' ? 'video/quicktime' : 'video/mp4');
       transcoded = false;
@@ -1032,7 +1151,7 @@ export async function prepareLocalVideoWithCache({
           ok: false,
           clipMode,
           durationSec,
-          error: `视频体积 (${Math.round(buffer.length / 1024 / 1024)}MB) 超过原生直看上限 (${Math.round(targetMaxBytes / 1024 / 1024)}MB) 且未检测到 ffmpeg 压缩`,
+          error: `视频体积 (${Math.round(videoBuf.length / 1024 / 1024)}MB) 超过原生直看上限 (${Math.round(targetMaxBytes / 1024 / 1024)}MB) 且未检测到 ffmpeg 压缩`,
         };
       }
       if (signal?.aborted) return { ok: false, aborted: true, clipMode, durationSec, error: '客户端连接已断开，已中止视频压制' };
@@ -1046,7 +1165,7 @@ export async function prepareLocalVideoWithCache({
         };
       }
       const inPath = ensureTmpInput();
-      const outPath = path.join(tmpDir, 'out.mp4');
+      const outPath = path.join(ensureTmpDir(), 'out.mp4');
       const baseCap = durationSec > 0
         ? computeDynamicVideoRateCap({ targetMaxBytes, durationSec, audioKbps: 40 })
         : null;
@@ -1261,7 +1380,8 @@ export async function prepareNativeVideoFile({
   if (fs.existsSync(cachedDirect)) {
     const st = fs.statSync(cachedDirect);
     if (st.size > 0 && st.size <= maxBytes) {
-      return { ok: true, filePath: cachedDirect, mimeType: detectedExt === '.webm' ? 'video/webm' : 'video/mp4', bytes: st.size, fromCache: true, transcoded: false };
+      const cachedMime = detectedExt === '.webm' ? 'video/webm' : (detectedExt === '.mov' ? 'video/quicktime' : 'video/mp4');
+      return { ok: true, filePath: cachedDirect, mimeType: cachedMime, bytes: st.size, fromCache: true, transcoded: false };
     }
   }
 
